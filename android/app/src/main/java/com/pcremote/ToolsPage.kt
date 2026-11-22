@@ -49,8 +49,6 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -216,7 +214,6 @@ private fun ActGrid(acts: List<Act>) {
 private fun UtilTab() {
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
     val micOff = audio.mic == "off"
-    val camOff = audio.cam == "off"
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -232,15 +229,6 @@ private fun UtilTab() {
                 active = micOff,
                 sub = when (audio.mic) { "on" -> "Aktif (semua aplikasi)"; "off" -> "Dimatikan"; else -> "Tidak ada mic" },
             ) { Core.conn.send("mic.toggle") }
-        }
-        item(key = "cam") {
-            Tile(
-                label = "Kamera",
-                icon = if (camOff) Icons.Default.VideocamOff else Icons.Default.Videocam,
-                modifier = Modifier.height(96.dp),
-                active = camOff,
-                sub = if (camOff) "Dimatikan" else "Aktif (semua aplikasi)",
-            ) { Core.conn.send("cam.toggle") }
         }
         items(util, key = { it.label }) { a ->
             Tile(a.label, a.icon, Modifier.height(96.dp)) { Core.conn.combo(a.key, *a.mods.toTypedArray()) }

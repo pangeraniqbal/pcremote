@@ -2,9 +2,11 @@ package com.pcremote
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,17 +30,21 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +55,204 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+private data class LyricLine(val sec: Double, val text: String)
+
+private sealed interface LyricsState {
+    data object Idle : LyricsState
+    data object Loading : LyricsState
+    data class Loaded(val lines: List<LyricLine>, val synced: Boolean, val source: String) : LyricsState
+    data class Error(val msg: String) : LyricsState
+}
+
+private val lyricsCache = object : LinkedHashMap<String, LyricsState.Loaded>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsState.Loaded>?) = size > 30
+}
+
+private val lyricsHttp = OkHttpClient.Builder()
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(6, TimeUnit.SECONDS)
+    .build()
+
+private val EXT_RX = Regex("(?i)\\.(mp3|flac|wav|m4a|ogg|aac|mp4|mkv|webm)$")
+private val YT_SUFFIX_RX = Regex("(?i)\\s*[-–|]\\s*(youtube music|youtube)\\s*$")
+private val NOISE_TAG_RX = Regex("(?i)\\s*[(\\[][^)\\]]*(official|lyric|video|audio|visualizer|live|hd|4k|mv|remaster|karaoke)[^)\\]]*[)\\]]")
+private val ARTIST_SUFFIX_RX = Regex("(?i)\\s*(-\\s*topic|vevo|official)\\s*$")
+private val LRC_LINE_RX = Regex("^((?:\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?])+)(.*)$")
+private val LRC_TAG_RX = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]")
+
+private fun cleanTrack(rawTitle: String, rawArtist: String): Pair<String, String> {
+    var title = rawTitle.trim()
+        .replace(EXT_RX, "")
+        .replace(YT_SUFFIX_RX, "")
+        .replace(NOISE_TAG_RX, "")
+        .trim()
+
+    val rawArtistClean = rawArtist.trim()
+    var artist = rawArtistClean.replace(ARTIST_SUFFIX_RX, "").trim()
+
+    val sep = title.indexOf(" - ")
+    if (sep > 0 && sep + 3 < title.length) {
+        val left = title.substring(0, sep).trim()
+        val right = title.substring(sep + 3).trim()
+        val artistIsChannel = !rawArtistClean.equals(artist, ignoreCase = true)
+        if (artist.isBlank() || left.equals(artist, ignoreCase = true) || artist.contains(left, ignoreCase = true) || artistIsChannel) {
+            artist = left.replace(ARTIST_SUFFIX_RX, "").trim()
+            title = right
+        }
+    }
+    return title to artist
+}
+
+private fun encQuery(s: String): String = URLEncoder.encode(s, "UTF-8")
+private fun encPath(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+private fun httpGet(url: String, userAgent: String? = null): String? = runCatching {
+    val rb = Request.Builder().url(url)
+    if (userAgent != null) rb.header("User-Agent", userAgent)
+    lyricsHttp.newCall(rb.build()).execute().use { r ->
+        if (r.isSuccessful) r.body?.string() else null
+    }
+}.getOrNull()
+
+private fun parseSynced(raw: String): List<LyricLine> {
+    val out = ArrayList<LyricLine>()
+    for (line in raw.lines()) {
+        val m = LRC_LINE_RX.matchEntire(line.trim()) ?: continue
+        val tags = LRC_TAG_RX.findAll(m.groupValues[1]).toList()
+        val text = m.groupValues[2].trim().ifEmpty { "♪" }
+        for (t in tags) {
+            val min = t.groupValues[1].toDoubleOrNull() ?: continue
+            val sec = t.groupValues[2].toDoubleOrNull() ?: continue
+            val fracStr = t.groupValues[3]
+            val frac = when (fracStr.length) {
+                0 -> 0.0
+                1 -> (fracStr.toDoubleOrNull() ?: 0.0) / 10.0
+                2 -> (fracStr.toDoubleOrNull() ?: 0.0) / 100.0
+                else -> (fracStr.toDoubleOrNull() ?: 0.0) / 1000.0
+            }
+            out.add(LyricLine(min * 60.0 + sec + frac, text))
+        }
+    }
+    out.sortBy { it.sec }
+    return out
+}
+
+private fun parsePlain(raw: String): List<LyricLine> =
+    raw.lines()
+        .map { it.trim() }
+        .dropWhile { it.isEmpty() || it.startsWith("Paroles de la chanson", ignoreCase = true) }
+        .filter { it.isNotEmpty() }
+        .map { LyricLine(0.0, it) }
+
+private fun parseLrclibObject(o: JSONObject, source: String): LyricsState.Loaded? {
+    val synced = o.optString("syncedLyrics").trim()
+    if (synced.isNotEmpty()) {
+        val lines = parseSynced(synced)
+        if (lines.isNotEmpty()) return LyricsState.Loaded(lines, true, source)
+    }
+    val plain = o.optString("plainLyrics").trim()
+    if (plain.isNotEmpty()) {
+        val lines = parsePlain(plain)
+        if (lines.isNotEmpty()) return LyricsState.Loaded(lines, false, source)
+    }
+    return null
+}
+
+private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double): LyricsState {
+    val key = "${rawTitle.trim().lowercase()}|${rawArtist.trim().lowercase()}"
+    synchronized(lyricsCache) { lyricsCache[key] }?.let { return it }
+
+    val (track, artist) = cleanTrack(rawTitle, rawArtist)
+    if (track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
+
+    val ua = "PCRemote/1.0 (https://github.com/pcremote)"
+    val loaded = withContext(Dispatchers.IO) {
+        // 1. LRCLIB exact
+        if (artist.isNotBlank()) {
+            val durPart = if (dur > 1.0) "&duration=${dur.toInt()}" else ""
+            val exactUrl = "https://lrclib.net/api/get?track_name=${encQuery(track)}&artist_name=${encQuery(artist)}$durPart"
+            httpGet(exactUrl, ua)?.let { body ->
+                runCatching { parseLrclibObject(JSONObject(body), "LRCLIB") }.getOrNull()
+            }?.let { return@withContext it }
+        }
+
+        // 2. LRCLIB search (parameterized -> artist+track -> track/split title)
+        val searchUrls = buildList {
+            if (artist.isNotBlank()) {
+                add("https://lrclib.net/api/search?track_name=${encQuery(track)}&artist_name=${encQuery(artist)}")
+                add("https://lrclib.net/api/search?q=${encQuery("$artist $track")}")
+            }
+            val dash = track.indexOf(" - ")
+            if (dash > 0 && dash + 3 < track.length) {
+                val pArtist = track.substring(0, dash).trim()
+                val pTrack = track.substring(dash + 3).trim()
+                add("https://lrclib.net/api/search?track_name=${encQuery(pTrack)}&artist_name=${encQuery(pArtist)}")
+            }
+            add("https://lrclib.net/api/search?q=${encQuery(track)}")
+        }.distinct()
+        for (url in searchUrls) {
+            val body = httpGet(url, ua) ?: continue
+            val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
+            val items = (0 until arr.length()).mapNotNull { runCatching { arr.getJSONObject(it) }.getOrNull() }
+            val withSync = items.filter { it.optString("syncedLyrics").isNotBlank() }
+            val bestSync = if (dur > 1.0) withSync.minByOrNull { abs(it.optDouble("duration", dur) - dur) } else withSync.firstOrNull()
+            if (bestSync != null) {
+                parseLrclibObject(bestSync, "LRCLIB")?.let { return@withContext it }
+            }
+            val withPlain = items.filter { it.optString("plainLyrics").isNotBlank() }
+            val bestPlain = if (dur > 1.0) withPlain.minByOrNull { abs(it.optDouble("duration", dur) - dur) } else withPlain.firstOrNull()
+            if (bestPlain != null) {
+                parseLrclibObject(bestPlain, "LRCLIB")?.let { return@withContext it }
+            }
+        }
+
+        // 3. Lyrist
+        val lyristUrl = if (artist.isNotBlank()) {
+            "https://lyrist.vercel.app/api/${encPath(track)}/${encPath(artist)}"
+        } else {
+            "https://lyrist.vercel.app/api/${encPath(track)}"
+        }
+        httpGet(lyristUrl)?.let { body ->
+            runCatching {
+                val raw = JSONObject(body).optString("lyrics").trim()
+                val lines = parsePlain(raw)
+                if (lines.isNotEmpty()) LyricsState.Loaded(lines, false, "Lyrist") else null
+            }.getOrNull()
+        }?.let { return@withContext it }
+
+        // 4. Lyrics.ovh
+        if (artist.isNotBlank()) {
+            val ovhUrl = "https://api.lyrics.ovh/v1/${encPath(artist)}/${encPath(track)}"
+            httpGet(ovhUrl)?.let { body ->
+                runCatching {
+                    val raw = JSONObject(body).optString("lyrics").trim()
+                    val lines = parsePlain(raw)
+                    if (lines.isNotEmpty()) LyricsState.Loaded(lines, false, "Lyrics.ovh") else null
+                }.getOrNull()
+            }?.let { return@withContext it }
+        }
+
+        null
+    }
+
+    return if (loaded != null) {
+        synchronized(lyricsCache) { lyricsCache[key] = loaded }
+        loaded
+    } else {
+        LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
+    }
+}
 
 @Composable
 fun MusicPage() {
@@ -68,20 +274,56 @@ fun MusicPage() {
     var drag by remember { mutableStateOf<Float?>(null) }
     var vdrag by remember { mutableStateOf<Float?>(null) }
     var lastVol by remember { mutableLongStateOf(0L) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
+    var retryTick by remember { mutableIntStateOf(0) }
+    var lyricsState by remember { mutableStateOf<LyricsState>(LyricsState.Idle) }
+    val lyricsListState = rememberLazyListState()
+
+    LaunchedEffect(m.title, m.artist, m.active, showLyrics, retryTick) {
+        if (!showLyrics || !m.active || m.title.isBlank()) {
+            lyricsState = LyricsState.Idle
+            return@LaunchedEffect
+        }
+        val key = "${m.title.trim().lowercase()}|${m.artist.trim().lowercase()}"
+        val cached = synchronized(lyricsCache) { lyricsCache[key] }
+        if (cached != null) {
+            lyricsState = cached
+            return@LaunchedEffect
+        }
+        lyricsState = LyricsState.Loading
+        lyricsState = fetchLyrics(m.title, m.artist, m.dur)
+    }
+
+    val loadedLyrics = lyricsState as? LyricsState.Loaded
+    val activeIdx = if (loadedLyrics != null && loadedLyrics.synced) {
+        loadedLyrics.lines.indexOfLast { it.sec <= pos + 0.25 }
+    } else {
+        -1
+    }
+
+    LaunchedEffect(loadedLyrics) {
+        if (loadedLyrics != null) lyricsListState.scrollToItem(0)
+    }
+
+    LaunchedEffect(activeIdx, loadedLyrics) {
+        if (loadedLyrics != null && loadedLyrics.synced && activeIdx >= 0) {
+            lyricsListState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        // Info lagu
+        // Info lagu + tombol lirik
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Surf).padding(24.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Surf).padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.size(96.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(44.dp))
+            Box(Modifier.size(84.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(40.dp))
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
                 if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
                 style = MaterialTheme.typography.titleLarge, color = Ink, fontWeight = FontWeight.SemiBold,
@@ -89,6 +331,68 @@ fun MusicPage() {
             )
             if (m.artist.isNotBlank()) Text(m.artist, color = Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (m.app.isNotBlank()) Text(m.app, color = Muted, fontSize = 12.sp)
+            if (m.active && m.title.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Pill(if (showLyrics) "Tutup Lirik" else "Lirik", showLyrics) { showLyrics = !showLyrics }
+            }
+        }
+
+        // Panel Lirik
+        if (showLyrics && m.active && m.title.isNotBlank()) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Surf).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (val st = lyricsState) {
+                    LyricsState.Idle, LyricsState.Loading -> {
+                        Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Ink, modifier = Modifier.size(28.dp))
+                        }
+                    }
+                    is LyricsState.Error -> {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(st.msg, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
+                            TextButton(onClick = { retryTick++ }) { Text("Coba lagi", color = Ink) }
+                        }
+                    }
+                    is LyricsState.Loaded -> {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (st.synced) "Lirik tersinkronisasi" else "Lirik",
+                                color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                            )
+                            Text(st.source, color = Muted, fontSize = 11.sp)
+                        }
+                        LazyColumn(
+                            state = lyricsListState,
+                            modifier = Modifier.fillMaxWidth().height(240.dp),
+                            contentPadding = PaddingValues(vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            itemsIndexed(st.lines) { i, line ->
+                                val isCurrent = st.synced && i == activeIdx
+                                val rowMod = if (st.synced && m.canSeek) {
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { c.seek(line.sec) }.padding(vertical = 2.dp, horizontal = 4.dp)
+                                } else {
+                                    Modifier.fillMaxWidth().padding(vertical = 2.dp, horizontal = 4.dp)
+                                }
+                                Text(
+                                    line.text,
+                                    color = if (isCurrent || !st.synced) Ink else Muted,
+                                    fontSize = if (isCurrent) 17.sp else 14.sp,
+                                    lineHeight = if (isCurrent) 23.sp else 20.sp,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = rowMod,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Durasi / seek

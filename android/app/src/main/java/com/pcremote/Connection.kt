@@ -266,7 +266,7 @@ class ConnectionManager(
                 o.optBoolean("playing"), o.optDouble("pos", 0.0), o.optDouble("dur", 0.0),
                 o.optBoolean("canSeek"), SystemClock.elapsedRealtime(),
             )
-            "audio" -> audio.value = AudioInfo(o.optInt("vol"), o.optBoolean("muted"), o.optString("mic", "none"), o.optString("cam", "on"))
+            "audio" -> audio.value = AudioInfo(o.optInt("vol"), o.optBoolean("muted"), o.optString("mic", "none"))
             "sys" -> sys.value = SysInfo(o.optString("wifi", "none"), o.optString("bt", "none"), o.optInt("brightness", -1), true)
             "apps" -> pcApps.value = list(o.optJSONArray("items")) { AppItem(it.optString("id"), it.optString("name")) }
             "mixer" -> mixer.value = list(o.optJSONArray("items")) {
