@@ -1,5 +1,9 @@
+using System.Collections;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using Windows.Devices.Radios;
+using static PCRemote.Native;
 
 namespace PCRemote;
 
@@ -154,5 +158,405 @@ sealed class MacroRunner
             catch (OperationCanceledException) { }
             catch (Exception ex) { onError("Macro gagal: " + ex.Message); }
         });
+    }
+}
+
+/// <summary>Berpindah jendela (pengganti Alt+Tab yang tidak diblokir UIPI) & minimize jendela aktif.</summary>
+static class WindowControl
+{
+    static readonly object Gate = new();
+    static List<IntPtr> cycle = new();
+    static int cycleIdx;
+    static long lastSwitch;
+
+    static bool IsAltTabWindow(IntPtr h, IntPtr shell)
+    {
+        if (h == IntPtr.Zero || h == shell) return false;
+        if (!IsWindowVisible(h)) return false;
+        if (GetWindowTextLengthW(h) <= 0) return false;
+
+        int ex = GetWindowLongW(h, GWL_EXSTYLE);
+        if ((ex & WS_EX_TOOLWINDOW) != 0 || (ex & WS_EX_NOACTIVATE) != 0) return false;
+        if ((ex & WS_EX_APPWINDOW) == 0 && GetWindow(h, GW_OWNER) != IntPtr.Zero) return false;
+
+        if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+            return false;
+
+        return true;
+    }
+
+    static List<IntPtr> ListWindows()
+    {
+        var list = new List<IntPtr>();
+        var shell = GetShellWindow();
+        EnumWindows((h, _) =>
+        {
+            if (IsAltTabWindow(h, shell)) list.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    static IntPtr ActiveRoot()
+    {
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return IntPtr.Zero;
+        var root = GetAncestor(fg, GA_ROOT);
+        return root != IntPtr.Zero ? root : fg;
+    }
+
+    static void BringToFront(IntPtr target)
+    {
+        if (target == IntPtr.Zero) return;
+        if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
+
+        var fg = GetForegroundWindow();
+        if (fg == target) return;
+
+        uint curTid = GetCurrentThreadId();
+        uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+        uint tgtTid = GetWindowThreadProcessId(target, out _);
+        bool attFg = false, attTgt = false;
+
+        try
+        {
+            if (fgTid != 0 && fgTid != curTid) attFg = AttachThreadInput(curTid, fgTid, true);
+            if (tgtTid != 0 && tgtTid != curTid && tgtTid != fgTid) attTgt = AttachThreadInput(curTid, tgtTid, true);
+            SetForegroundWindow(target);
+            SwitchToThisWindow(target, true);
+        }
+        finally
+        {
+            if (attTgt) AttachThreadInput(curTid, tgtTid, false);
+            if (attFg) AttachThreadInput(curTid, fgTid, false);
+        }
+    }
+
+    public static void Switch(bool reverse = false)
+    {
+        IntPtr target = IntPtr.Zero;
+        lock (Gate)
+        {
+            long now = Environment.TickCount64;
+            var fg = ActiveRoot();
+
+            if (now - lastSwitch > 2500 || cycle.Count < 2)
+            {
+                cycle = ListWindows();
+                int idx = cycle.IndexOf(fg);
+                cycleIdx = idx >= 0 ? idx : 0;
+            }
+            else
+            {
+                cycle.RemoveAll(h => !IsWindow(h));
+                if (cycle.Count < 2)
+                {
+                    cycle = ListWindows();
+                    int idx = cycle.IndexOf(fg);
+                    cycleIdx = idx >= 0 ? idx : 0;
+                }
+            }
+
+            if (cycle.Count == 0) return;
+            if (cycle.Count == 1)
+            {
+                target = cycle[0];
+            }
+            else
+            {
+                int step = reverse ? -1 : 1;
+                cycleIdx = (cycleIdx + step + cycle.Count) % cycle.Count;
+                if (cycle[cycleIdx] == fg)
+                    cycleIdx = (cycleIdx + step + cycle.Count) % cycle.Count;
+                target = cycle[cycleIdx];
+            }
+            lastSwitch = now;
+        }
+        BringToFront(target);
+    }
+
+    public static void MinimizeActive()
+    {
+        var hwnd = ActiveRoot();
+        if (hwnd != IntPtr.Zero && hwnd != GetShellWindow())
+            ShowWindow(hwnd, SW_MINIMIZE);
+    }
+}
+
+record SysSnap(string Wifi, string Bt, int Brightness);
+
+/// <summary>Kontrol Wi-Fi, Bluetooth (WinRT Radio API) & kecerahan layar (WMI laptop + DDC/CI monitor eksternal).</summary>
+static class SystemControl
+{
+    static readonly object BrightGate = new();
+    static int pendingBrightness = -1;
+    static bool brightRunning;
+    static int wmiState;        // 0 = belum dicek, 1 = tersedia, -1 = tidak tersedia
+    static long wmiCheckedAt;
+
+    public static async Task<SysSnap> SnapshotAsync()
+    {
+        string wifi = "none", bt = "none";
+        try
+        {
+            var access = await Radio.RequestAccessAsync();
+            if (access == RadioAccessStatus.Allowed)
+            {
+                var radios = await Radio.GetRadiosAsync();
+                bool hasW = false, wOn = false, hasB = false, bOn = false;
+                foreach (var r in radios)
+                {
+                    if (r.Kind == RadioKind.WiFi) { hasW = true; if (r.State == RadioState.On) wOn = true; }
+                    else if (r.Kind == RadioKind.Bluetooth) { hasB = true; if (r.State == RadioState.On) bOn = true; }
+                }
+                if (hasW) wifi = wOn ? "on" : "off";
+                if (hasB) bt = bOn ? "on" : "off";
+            }
+        }
+        catch { }
+
+        int brightness = await Task.Run(GetBrightness);
+        return new SysSnap(wifi, bt, brightness);
+    }
+
+    public static Task<(bool Ok, string? Err)> ToggleWifiAsync() => ToggleRadioAsync(RadioKind.WiFi, "Wi-Fi");
+    public static Task<(bool Ok, string? Err)> ToggleBluetoothAsync() => ToggleRadioAsync(RadioKind.Bluetooth, "Bluetooth");
+
+    static async Task<(bool Ok, string? Err)> ToggleRadioAsync(RadioKind kind, string label)
+    {
+        try
+        {
+            var access = await Radio.RequestAccessAsync();
+            if (access != RadioAccessStatus.Allowed)
+                return (false, $"Izin mengubah {label} ditolak Windows");
+
+            var radios = await Radio.GetRadiosAsync();
+            var list = new List<Radio>();
+            foreach (var r in radios)
+                if (r.Kind == kind) list.Add(r);
+
+            if (list.Count == 0)
+                return (false, $"{label} tidak tersedia di PC");
+
+            bool anyOn = list.Any(r => r.State == RadioState.On);
+            var target = anyOn ? RadioState.Off : RadioState.On;
+            bool ok = false;
+            foreach (var r in list)
+            {
+                var st = await r.SetStateAsync(target);
+                if (st == RadioAccessStatus.Allowed) ok = true;
+            }
+            if (!ok) return (false, $"Gagal mengubah status {label}");
+            await Task.Delay(250);
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Gagal mengubah {label}: {ex.Message}");
+        }
+    }
+
+    // ---- Kecerahan layar (WMI + DDC/CI dengan antrean tunggal agar slider mulus) ----
+    public static void QueueBrightness(int pct)
+    {
+        pct = Math.Clamp(pct, 0, 100);
+        lock (BrightGate)
+        {
+            pendingBrightness = pct;
+            if (brightRunning) return;
+            brightRunning = true;
+        }
+        _ = Task.Run(() =>
+        {
+            while (true)
+            {
+                int target;
+                lock (BrightGate)
+                {
+                    target = pendingBrightness;
+                    pendingBrightness = -1;
+                    if (target < 0) { brightRunning = false; return; }
+                }
+                ApplyBrightness(target);
+            }
+        });
+    }
+
+    static bool WmiAllowed() =>
+        Volatile.Read(ref wmiState) != -1 || Environment.TickCount64 - Volatile.Read(ref wmiCheckedAt) > 30_000;
+
+    static void SetWmiState(bool ok)
+    {
+        Volatile.Write(ref wmiState, ok ? 1 : -1);
+        Volatile.Write(ref wmiCheckedAt, Environment.TickCount64);
+    }
+
+    static int GetBrightness()
+    {
+        if (WmiAllowed() && TryGetWmiBrightness(out int w)) return w;
+        if (TryGetDdcBrightness(out int d)) return d;
+        return -1;
+    }
+
+    static void ApplyBrightness(int pct)
+    {
+        bool didWmi = WmiAllowed() && TrySetWmiBrightness(pct);
+        if (!didWmi) TrySetDdcBrightness(pct);
+    }
+
+    static bool TryGetWmiBrightness(out int value)
+    {
+        value = -1;
+        object? locObj = null, svcObj = null, itemsObj = null;
+        try
+        {
+            var t = Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
+            if (t == null) { SetWmiState(false); return false; }
+            locObj = Activator.CreateInstance(t);
+            if (locObj == null) { SetWmiState(false); return false; }
+            dynamic loc = locObj;
+            svcObj = loc.ConnectServer(".", @"root\wmi");
+            if (svcObj == null) { SetWmiState(false); return false; }
+            dynamic svc = svcObj;
+            itemsObj = svc.ExecQuery("SELECT CurrentBrightness FROM WmiMonitorBrightness");
+            if (itemsObj is IEnumerable seq)
+            {
+                foreach (var raw in seq)
+                {
+                    try
+                    {
+                        if (raw == null) continue;
+                        dynamic item = raw;
+                        value = Math.Clamp(Convert.ToInt32(item.CurrentBrightness), 0, 100);
+                        SetWmiState(true);
+                        return true;
+                    }
+                    finally
+                    {
+                        if (raw != null && Marshal.IsComObject(raw)) Marshal.ReleaseComObject(raw);
+                    }
+                }
+            }
+            SetWmiState(false);
+            return false;
+        }
+        catch
+        {
+            SetWmiState(false);
+            return false;
+        }
+        finally
+        {
+            if (itemsObj != null && Marshal.IsComObject(itemsObj)) Marshal.ReleaseComObject(itemsObj);
+            if (svcObj != null && Marshal.IsComObject(svcObj)) Marshal.ReleaseComObject(svcObj);
+            if (locObj != null && Marshal.IsComObject(locObj)) Marshal.ReleaseComObject(locObj);
+        }
+    }
+
+    static bool TrySetWmiBrightness(int pct)
+    {
+        object? locObj = null, svcObj = null, itemsObj = null;
+        try
+        {
+            var t = Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
+            if (t == null) { SetWmiState(false); return false; }
+            locObj = Activator.CreateInstance(t);
+            if (locObj == null) { SetWmiState(false); return false; }
+            dynamic loc = locObj;
+            svcObj = loc.ConnectServer(".", @"root\wmi");
+            if (svcObj == null) { SetWmiState(false); return false; }
+            dynamic svc = svcObj;
+            itemsObj = svc.ExecQuery("SELECT * FROM WmiMonitorBrightnessMethods");
+            bool any = false;
+            if (itemsObj is IEnumerable seq)
+            {
+                foreach (var raw in seq)
+                {
+                    try
+                    {
+                        if (raw == null) continue;
+                        dynamic item = raw;
+                        item.WmiSetBrightness(0, pct);
+                        any = true;
+                    }
+                    finally
+                    {
+                        if (raw != null && Marshal.IsComObject(raw)) Marshal.ReleaseComObject(raw);
+                    }
+                }
+            }
+            SetWmiState(any);
+            return any;
+        }
+        catch
+        {
+            SetWmiState(false);
+            return false;
+        }
+        finally
+        {
+            if (itemsObj != null && Marshal.IsComObject(itemsObj)) Marshal.ReleaseComObject(itemsObj);
+            if (svcObj != null && Marshal.IsComObject(svcObj)) Marshal.ReleaseComObject(svcObj);
+            if (locObj != null && Marshal.IsComObject(locObj)) Marshal.ReleaseComObject(locObj);
+        }
+    }
+
+    static bool TryGetDdcBrightness(out int value)
+    {
+        int found = -1;
+        try
+        {
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (hMon, _, _, _) =>
+            {
+                if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out uint n) || n == 0) return true;
+                var arr = new PHYSICAL_MONITOR[n];
+                if (!GetPhysicalMonitorsFromHMONITOR(hMon, n, arr)) return true;
+                try
+                {
+                    foreach (var pm in arr)
+                    {
+                        if (GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out uint cur, out uint max) && max > min)
+                        {
+                            found = Math.Clamp((int)Math.Round((cur - min) * 100.0 / (max - min)), 0, 100);
+                            return false;
+                        }
+                    }
+                }
+                finally { DestroyPhysicalMonitors(n, arr); }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        value = found;
+        return found >= 0;
+    }
+
+    static bool TrySetDdcBrightness(int pct)
+    {
+        bool any = false;
+        try
+        {
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (hMon, _, _, _) =>
+            {
+                if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out uint n) || n == 0) return true;
+                var arr = new PHYSICAL_MONITOR[n];
+                if (!GetPhysicalMonitorsFromHMONITOR(hMon, n, arr)) return true;
+                try
+                {
+                    foreach (var pm in arr)
+                    {
+                        if (GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out _, out uint max) && max > min)
+                        {
+                            uint v = min + (uint)Math.Round((max - min) * (pct / 100.0));
+                            if (SetMonitorBrightness(pm.hPhysicalMonitor, v)) any = true;
+                        }
+                    }
+                }
+                finally { DestroyPhysicalMonitors(n, arr); }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        return any;
     }
 }

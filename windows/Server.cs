@@ -368,8 +368,33 @@ sealed class RemoteServer : IDisposable
             case "mouse.scroll":
                 Input.Scroll(J.Int(r, "dx"), J.Int(r, "dy"));
                 break;
+            case "win.minimize":
+                WindowControl.MinimizeActive();
+                break;
 
-            // ---- power & macro
+            // ---- sistem PC (Wi-Fi, Bluetooth, kecerahan) & power & macro
+            case "sys.get":
+                _ = Task.Run(async () => await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())));
+                break;
+            case "pc.wifi":
+                _ = Task.Run(async () =>
+                {
+                    var (ok, err) = await SystemControl.ToggleWifiAsync();
+                    if (!ok && err != null) await SendAsync(c, new { t = "err", msg = err });
+                    Broadcast(SysMsg(await SystemControl.SnapshotAsync()));
+                });
+                break;
+            case "pc.bt":
+                _ = Task.Run(async () =>
+                {
+                    var (ok, err) = await SystemControl.ToggleBluetoothAsync();
+                    if (!ok && err != null) await SendAsync(c, new { t = "err", msg = err });
+                    Broadcast(SysMsg(await SystemControl.SnapshotAsync()));
+                });
+                break;
+            case "pc.brightness":
+                SystemControl.QueueBrightness(J.Int(r, "v"));
+                break;
             case "pc.power":
             {
                 var a = J.Str(r, "a") ?? "";
@@ -400,6 +425,7 @@ sealed class RemoteServer : IDisposable
     };
 
     static object AudioMsg(AudioSnap a) => new { t = "audio", vol = a.Vol, muted = a.Muted, mic = a.Mic };
+    static object SysMsg(SysSnap s) => new { t = "sys", wifi = s.Wifi, bt = s.Bt, brightness = s.Brightness };
 
     async Task SendInitial(Client c)
     {
@@ -407,6 +433,7 @@ sealed class RemoteServer : IDisposable
         var a = await Task.Run(AudioController.Snapshot);
         await SendAsync(c, MediaMsg(m));
         await SendAsync(c, AudioMsg(a));
+        _ = Task.Run(async () => await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())));
     }
 
     void Kick(int delayMs = 0)

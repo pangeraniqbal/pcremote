@@ -43,7 +43,7 @@ sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(400, 560);
+        ClientSize = new Size(420, 620);
         Font = new Font("Segoe UI", 10f);
 
         var t = new TableLayoutPanel
@@ -82,7 +82,7 @@ sealed class MainForm : Form
         Row(Btn("PIN baru", (_, _) => pin.Regenerate()), 4);
 
         Row(Cap("Alamat PC (untuk input manual di HP)"), 20);
-        addr.AutoSize = true; addr.Font = new Font("Consolas", 11f); addr.ForeColor = Ink;
+        addr.AutoSize = true; addr.Font = new Font("Consolas", 11f); addr.ForeColor = Ink; addr.MaximumSize = new Size(372, 0);
         Row(addr, 2);
 
         Row(Cap("Perangkat terpasang"), 20);
@@ -100,7 +100,7 @@ sealed class MainForm : Form
         Row(new Label
         {
             Text = "Menutup jendela tidak menghentikan PC Remote. Keluar lewat ikon di system tray.",
-            AutoSize = true, ForeColor = Muted, MaximumSize = new Size(350, 0), Font = new Font("Segoe UI", 8.5f),
+            AutoSize = true, ForeColor = Muted, MaximumSize = new Size(372, 0), Font = new Font("Segoe UI", 8.5f),
         }, 14);
         Controls.Add(t);
 

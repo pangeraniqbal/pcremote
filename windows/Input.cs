@@ -26,23 +26,34 @@ static class Input
     static readonly HashSet<ushort> Extended = new()
     { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E, 0x5B, 0x5C, 0xA3, 0xA5 };
 
-    public static ushort Resolve(string? key)
+    static bool ResolveKey(string? key, out ushort vk, out byte extraMods)
     {
-        if (string.IsNullOrEmpty(key)) return 0;
-        if (Named.TryGetValue(key, out var n)) return n;
+        vk = 0; extraMods = 0;
+        if (string.IsNullOrEmpty(key)) return false;
+        if (Named.TryGetValue(key, out var n)) { vk = n; return true; }
         if (key.Length >= 2 && (key[0] == 'F' || key[0] == 'f')
             && int.TryParse(key.AsSpan(1), out int f) && f is >= 1 and <= 24)
-            return (ushort)(0x6F + f);
+        {
+            vk = (ushort)(0x6F + f);
+            return true;
+        }
         if (key.Length == 1)
         {
             char c = key[0];
-            if (c is >= 'a' and <= 'z') return (ushort)(c - 32);
-            if (c is (>= 'A' and <= 'Z') or (>= '0' and <= '9')) return c;
+            if (c is >= 'a' and <= 'z') { vk = (ushort)(c - 32); return true; }
+            if (c is (>= 'A' and <= 'Z') or (>= '0' and <= '9')) { vk = c; return true; }
             short r = VkKeyScanW(c);
-            if (r != -1) return (ushort)(r & 0xFF);
+            if (r != -1)
+            {
+                vk = (ushort)(r & 0xFF);
+                extraMods = (byte)((r >> 8) & 0xFF);
+                return true;
+            }
         }
-        return 0;
+        return false;
     }
+
+    public static ushort Resolve(string? key) => ResolveKey(key, out var vk, out _) ? vk : (ushort)0;
 
     static INPUT K(ushort vk, bool up)
     {
@@ -71,15 +82,34 @@ static class Input
         if (l.Count > 0) SendInput((uint)l.Count, l.ToArray(), Size);
     }
 
-    /// <summary>Tekan kombinasi (mis. Ctrl+Shift+S) dalam satu batch SendInput.</summary>
+    /// <summary>Tekan kombinasi (mis. Ctrl+Shift+S, Ctrl+/, Alt+Tab) dalam satu batch SendInput.</summary>
     public static bool Combo(IEnumerable<string>? mods, string? key)
     {
-        ushort vk = Resolve(key);
-        if (vk == 0) return false;
         var down = new List<ushort>();
         if (mods != null)
             foreach (var m in mods)
                 if (Mods.TryGetValue(m, out var mv) && !down.Contains(mv)) down.Add(mv);
+
+        // Windows 10/11 memblokir Alt+Tab via SendInput tanpa UIAccess -> tangani langsung lewat Win32.
+        if (string.Equals(key, "Tab", StringComparison.OrdinalIgnoreCase))
+        {
+            if (down.Count == 1 && down[0] == 0xA4) { WindowControl.Switch(false); return true; }
+            if (down.Count == 2 && down.Contains(0xA4) && down.Contains(0xA0)) { WindowControl.Switch(true); return true; }
+        }
+
+        if (!ResolveKey(key, out ushort vk, out byte extra))
+        {
+            if (down.Count == 0 && key is { Length: 1 })
+            {
+                Send(new List<INPUT> { U(key[0], false), U(key[0], true) });
+                return true;
+            }
+            return false;
+        }
+
+        if ((extra & 1) != 0 && !down.Contains(0xA0)) down.Add(0xA0);
+        if ((extra & 2) != 0 && !down.Contains(0xA2)) down.Add(0xA2);
+        if ((extra & 4) != 0 && !down.Contains(0xA4)) down.Add(0xA4);
 
         var l = new List<INPUT>();
         foreach (var m in down) l.Add(K(m, false));
