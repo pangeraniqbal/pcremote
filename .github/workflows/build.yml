@@ -28,7 +28,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Terima lisensi Android SDK & pasang platform (tanpa interaksi)
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(command -v sdkmanager)"
+          echo "sdkmanager: $SDKM"
+          # Jawab 'y' otomatis untuk semua lisensi (|| true: abaikan sinyal SIGPIPE dari 'yes')
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;34.0.0" > /dev/null || true
+          ls "$ANDROID_HOME/licenses"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
