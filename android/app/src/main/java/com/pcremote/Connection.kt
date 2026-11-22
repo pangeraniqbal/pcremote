@@ -75,6 +75,7 @@ class ConnectionManager(
     val serverName = MutableStateFlow("")
     val media = MutableStateFlow(MediaInfo())
     val audio = MutableStateFlow(AudioInfo())
+    val sys = MutableStateFlow(SysInfo())
     val pcApps = MutableStateFlow<List<AppItem>?>(null)
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -266,6 +267,7 @@ class ConnectionManager(
                 o.optBoolean("canSeek"), SystemClock.elapsedRealtime(),
             )
             "audio" -> audio.value = AudioInfo(o.optInt("vol"), o.optBoolean("muted"), o.optString("mic", "none"))
+            "sys" -> sys.value = SysInfo(o.optString("wifi", "none"), o.optString("bt", "none"), o.optInt("brightness", -1), true)
             "apps" -> pcApps.value = list(o.optJSONArray("items")) { AppItem(it.optString("id"), it.optString("name")) }
             "mixer" -> mixer.value = list(o.optJSONArray("items")) {
                 MixerItem(it.optInt("pid"), it.optString("name"), it.optInt("vol"), it.optBoolean("muted"))
@@ -362,6 +364,15 @@ class ConnectionManager(
     fun requestApps(force: Boolean = false) = send("apps.list") { put("force", force) }
     fun launch(id: String) = send("app.launch") { put("id", id) }
     fun power(a: String) = send("pc.power") { put("a", a) }
+    fun requestSys() = send("sys.get")
+    fun toggleWifi() = send("pc.wifi")
+    fun toggleBluetooth() = send("pc.bt")
+
+    fun setBrightness(v: Int) {
+        val x = v.coerceIn(0, 100)
+        sys.value = sys.value.copy(brightness = x)
+        send("pc.brightness") { put("v", x) }
+    }
 
     fun mixerSet(pid: Int, vol: Int? = null, mute: Boolean? = null) {
         mixer.value = mixer.value.map {

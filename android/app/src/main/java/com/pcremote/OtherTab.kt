@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -76,7 +79,10 @@ import java.util.UUID
 fun OtherTab() {
     var sec by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Pill("App Mixer", sec == 0) { sec = 0 }
             Pill("Macro", sec == 1) { sec = 1 }
             Pill("Hotkey", sec == 2) { sec = 2 }
@@ -173,7 +179,8 @@ private fun MacroSection() {
             columns = GridCells.Fixed(2),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(macros, key = { it.id }) { m ->
                 Tile(m.name, Icons.Default.Bolt, Modifier.height(96.dp), sub = "${m.steps.size} langkah", onLong = { editing = m }) {
@@ -181,7 +188,7 @@ private fun MacroSection() {
                     Core.toasts.tryEmit("Menjalankan ${m.name}…")
                 }
             }
-            item { Tile("Macro baru", Icons.Default.Add, Modifier.height(96.dp)) { creating = true } }
+            item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(96.dp)) { creating = true } }
         }
     }
 
@@ -204,43 +211,107 @@ private fun MacroSection() {
     }
 }
 
+private data class EditStep(val uid: String = UUID.randomUUID().toString(), val step: Step)
+
 @Composable
 private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
-    val steps = remember { mutableStateListOf<Step>().also { l -> initial?.let { l.addAll(it.steps) } } }
+    val steps = remember {
+        mutableStateListOf<EditStep>().also { l ->
+            initial?.steps?.forEach { l.add(EditStep(step = it)) }
+        }
+    }
     var pick by remember { mutableIntStateOf(-1) }
+    val listState = rememberLazyListState()
+    var addedCount by remember { mutableIntStateOf(0) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    LaunchedEffect(addedCount) {
+        if (addedCount > 0 && steps.isNotEmpty()) listState.animateScrollToItem(steps.lastIndex)
+    }
+
+    fun addStep(s: Step) {
+        steps.add(EditStep(step = s))
+        addedCount++
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
         Surface(Modifier.fillMaxSize(), color = Bg) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (initial == null) "Macro baru" else "Ubah macro", style = MaterialTheme.typography.titleLarge, color = Ink, modifier = Modifier.weight(1f))
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (initial == null) "Macro baru" else "Ubah macro",
+                        style = MaterialTheme.typography.titleLarge, color = Ink,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     TextButton(onClick = onDismiss) { Text("Batal") }
                     Button(
-                        onClick = { onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.ifBlank { "Macro" }, steps.filter { validStep(it) }.map { st -> if (st.kind == "key") st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods)) else st })) },
+                        onClick = {
+                            val clean = steps.map { it.step }.filter { validStep(it) }.map { st ->
+                                if (st.kind == "key") st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods)) else st
+                            }
+                            onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.ifBlank { "Macro" }, clean))
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Bg),
                     ) { Text("Simpan") }
                 }
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama macro") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                LazyColumn(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(steps) { i, s ->
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, label = { Text("Nama macro") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                ) {
+                    if (steps.isEmpty()) {
+                        item(key = "empty") {
+                            Text(
+                                "Belum ada langkah. Pilih salah satu tombol di bawah untuk menambahkan aksi.",
+                                color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                        }
+                    }
+                    itemsIndexed(steps, key = { _, item -> item.uid }) { i, item ->
                         StepRow(
-                            s = s, index = i, last = i == steps.lastIndex,
-                            onChange = { steps[i] = it },
+                            s = item.step, index = i, last = i == steps.lastIndex,
+                            onChange = { steps[i] = item.copy(step = it) },
                             onDelete = { steps.removeAt(i) },
-                            onMove = { d -> val j = i + d; if (j in steps.indices) { val t = steps[i]; steps[i] = steps[j]; steps[j] = t } },
+                            onMove = { d ->
+                                val j = i + d
+                                if (j in steps.indices) {
+                                    val t = steps[i]; steps[i] = steps[j]; steps[j] = t
+                                }
+                            },
                             onPickApp = { pick = i },
                         )
                     }
                 }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("+ Aplikasi", false) { steps.add(Step("launch")) }
-                    Pill("+ URL", false) { steps.add(Step("url", v = "https://")) }
-                    Pill("+ Hotkey", false) { steps.add(Step("key", mods = listOf("ctrl"))) }
-                    Pill("+ Teks", false) { steps.add(Step("text")) }
-                    Pill("+ Jeda", false) { steps.add(Step("delay", ms = 1000)) }
+                Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Tambah langkah", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (onDelete != null) {
+                            TextButton(
+                                onClick = onDelete,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) { Text("Hapus macro", color = Danger, fontSize = 13.sp) }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Pill("+ Aplikasi", false) { addStep(Step("launch")) }
+                        Pill("+ URL", false) { addStep(Step("url", v = "https://")) }
+                        Pill("+ Hotkey", false) { addStep(Step("key", mods = listOf("ctrl"))) }
+                        Pill("+ Teks", false) { addStep(Step("text")) }
+                        Pill("+ Jeda", false) { addStep(Step("delay", ms = 1000)) }
+                    }
                 }
-                if (onDelete != null) TextButton(onClick = onDelete) { Text("Hapus macro", color = Danger) }
             }
         }
     }
@@ -249,7 +320,7 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
         AppPickerDialog(
             selected = emptySet(),
             onPick = { a ->
-                if (pick in steps.indices) steps[pick] = steps[pick].copy(v = a.id, name = a.name)
+                if (pick in steps.indices) steps[pick] = steps[pick].copy(step = steps[pick].step.copy(v = a.id, name = a.name))
                 pick = -1
             },
             onDismiss = { pick = -1 },
@@ -302,7 +373,7 @@ fun HotkeyEditor(mods: List<String>, key: String, onChange: (List<String>, Strin
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = key, onValueChange = { onChange(mods, it.take(12)) },
-                label = { Text("Tombol (huruf/angka)") }, singleLine = true, modifier = Modifier.weight(1f),
+                label = { Text("Tombol (huruf/angka/simbol)") }, singleLine = true, modifier = Modifier.weight(1f),
             )
             Box {
                 OutlinedButton(onClick = { open = true }) { Text("Khusus") }
@@ -313,7 +384,7 @@ fun HotkeyEditor(mods: List<String>, key: String, onChange: (List<String>, Strin
                 }
             }
         }
-        if (key.isNotEmpty() && canonicalKey(key) == null) Text("Tombol tidak dikenal. Pakai satu huruf/angka atau pilih dari \"Khusus\".", color = Danger, fontSize = 12.sp)
+        if (key.isNotEmpty() && canonicalKey(key) == null) Text("Tombol tidak dikenal. Pakai satu huruf, angka, simbol (mis. @, *, /), atau pilih dari \"Khusus\".", color = Danger, fontSize = 12.sp)
     }
 }
 
@@ -325,19 +396,20 @@ private fun HotkeySection() {
     var creating by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        Text("Buat tombol pintasan sendiri (Ctrl / Alt / Shift / Win + huruf atau angka) tanpa mengubah kode PC. Tekan lama untuk mengubah.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
+        Text("Buat tombol pintasan sendiri (Ctrl / Alt / Shift / Win + huruf, angka, atau simbol) tanpa mengubah kode PC. Tekan lama untuk mengubah.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(keys) { h ->
                 Tile(h.label, Icons.Default.Keyboard, Modifier.height(96.dp), sub = comboText(h.mods, h.key), onLong = { editing = h }) {
                     Core.conn.combo(h.key, *h.mods.toTypedArray())
                 }
             }
-            item { Tile("Hotkey baru", Icons.Default.Add, Modifier.height(96.dp)) { creating = true } }
+            item(key = "add_hotkey") { Tile("Hotkey baru", Icons.Default.Add, Modifier.height(96.dp)) { creating = true } }
         }
     }
 
@@ -369,8 +441,8 @@ private fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Hotkey baru" else "Ubah hotkey") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it.take(24) }, label = { Text("Nama tombol") }, singleLine = true)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it.take(24) }, label = { Text("Nama tombol") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 HotkeyEditor(mods, key) { m, k -> mods = m; key = k }
                 if (ck != null) Text("Akan menekan: " + comboText(mods, ck), color = Muted, fontSize = 13.sp)
             }

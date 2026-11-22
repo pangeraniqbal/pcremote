@@ -10,12 +10,16 @@ private val MOD_ORDER = listOf("ctrl", "alt", "shift", "win")
 
 fun sortMods(m: List<String>): List<String> = MOD_ORDER.filter { it in m }
 
-/** Huruf/angka tunggal -> huruf besar; nama khusus (F5, Enter, ...) -> bentuk baku; selain itu null. */
+/** Huruf/angka/simbol tunggal atau nama khusus (F5, Enter, ...) -> bentuk baku; selain itu null. */
 fun canonicalKey(k: String): String? {
     val t = k.trim()
     if (t.isEmpty()) return null
     SPECIAL_KEYS.firstOrNull { it.equals(t, ignoreCase = true) }?.let { return it }
-    if (t.length == 1 && t[0].isLetterOrDigit()) return t.uppercase()
+    if (t.length == 1) {
+        val c = t[0]
+        if (c.isLetter()) return t.uppercase()
+        if (!c.isISOControl() && !c.isWhitespace()) return t
+    }
     return null
 }
 

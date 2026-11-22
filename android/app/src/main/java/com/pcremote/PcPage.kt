@@ -1,58 +1,210 @@
 package com.pcremote
 
+import android.os.SystemClock
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BluetoothDisabled
+import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+private fun radioLabel(state: String, loaded: Boolean): String = when {
+    !loaded && state.isEmpty() -> "Memuat…"
+    state == "on" -> "Aktif"
+    state == "off" -> "Nonaktif"
+    else -> "Tidak tersedia"
+}
 
 @Composable
 fun PcPage() {
-    var confirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }  // aksi, judul, pesan
-    val h = Modifier.height(150.dp)
+    val c = Core.conn
+    val st by c.state.collectAsStateWithLifecycle()
+    val sys by c.sys.collectAsStateWithLifecycle()
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    LaunchedEffect(st) {
+        if (st is Conn.Online) c.requestSys()
+    }
+
+    var confirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }  // aksi, judul, pesan
+    var confirmWifiOff by remember { mutableStateOf(false) }
+    var bdrag by remember { mutableStateOf<Float?>(null) }
+    var lastBright by remember { mutableLongStateOf(0L) }
+
+    val brightOk = sys.brightness >= 0
+    val displayBright = (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()).toInt()
+    val wifiOn = sys.wifi == "on"
+    val btOn = sys.bt == "on"
+    val powerMod = Modifier.height(116.dp)
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Header("PC")
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Tile("Shutdown", Icons.Default.PowerSettingsNew, h.weight(1f), danger = true) {
-                    confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
-                }
-                Tile("Restart", Icons.Default.RestartAlt, h.weight(1f)) {
-                    confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
-                }
+
+        // Kecerahan layar PC
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Surf)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Brightness6, null, tint = Ink, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Kecerahan layar", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text(
+                    when {
+                        brightOk -> "$displayBright%"
+                        !sys.loaded -> "Memuat…"
+                        else -> "Tidak didukung"
+                    },
+                    color = Muted, fontSize = 13.sp,
+                )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Tile("Sleep", Icons.Default.Bedtime, h.weight(1f)) {
-                    confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = brightOk,
+                    onClick = { c.setBrightness((displayBright - 10).coerceIn(0, 100)) },
+                ) {
+                    Icon(Icons.Default.BrightnessLow, "Kurangi kecerahan", tint = if (brightOk) Ink else Line)
                 }
-                Tile("Lock", Icons.Default.Lock, h.weight(1f)) {
-                    Core.conn.power("lock")
-                    Core.toasts.tryEmit("PC dikunci")
+                Slider(
+                    value = if (brightOk) (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()) else 0f,
+                    onValueChange = {
+                        bdrag = it
+                        val t = SystemClock.elapsedRealtime()
+                        if (t - lastBright > 90) {
+                            lastBright = t
+                            c.setBrightness(it.toInt())
+                        }
+                    },
+                    onValueChangeFinished = {
+                        bdrag?.let { c.setBrightness(it.toInt()) }
+                        bdrag = null
+                    },
+                    valueRange = 0f..100f,
+                    enabled = brightOk,
+                    colors = sliderColors(),
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    enabled = brightOk,
+                    onClick = { c.setBrightness((displayBright + 10).coerceIn(0, 100)) },
+                ) {
+                    Icon(Icons.Default.BrightnessHigh, "Tambah kecerahan", tint = if (brightOk) Ink else Line)
                 }
             }
         }
+
+        // Wi-Fi & Bluetooth PC
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile(
+                label = "Wi-Fi",
+                icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
+                modifier = Modifier.height(104.dp).weight(1f),
+                active = wifiOn,
+                sub = radioLabel(sys.wifi, sys.loaded),
+            ) {
+                when {
+                    sys.wifi == "none" -> Core.toasts.tryEmit("Wi-Fi tidak tersedia di PC")
+                    wifiOn -> confirmWifiOff = true
+                    else -> c.toggleWifi()
+                }
+            }
+            Tile(
+                label = "Bluetooth",
+                icon = if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
+                modifier = Modifier.height(104.dp).weight(1f),
+                active = btOn,
+                sub = radioLabel(sys.bt, sys.loaded),
+            ) {
+                if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
+                else c.toggleBluetooth()
+            }
+        }
+
+        // Daya PC
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile("Shutdown", Icons.Default.PowerSettingsNew, powerMod.weight(1f), danger = true) {
+                confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
+            }
+            Tile("Restart", Icons.Default.RestartAlt, powerMod.weight(1f)) {
+                confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile("Sleep", Icons.Default.Bedtime, powerMod.weight(1f)) {
+                confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+            }
+            Tile("Lock", Icons.Default.Lock, powerMod.weight(1f)) {
+                c.power("lock")
+                Core.toasts.tryEmit("PC dikunci")
+            }
+        }
+
         Text(
             "Koneksi tersambung lagi otomatis setelah PC menyala dan PC Remote berjalan.",
-            color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp),
+            color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+
+    if (confirmWifiOff) {
+        AlertDialog(
+            onDismissRequest = { confirmWifiOff = false },
+            title = { Text("Matikan Wi-Fi PC?") },
+            text = { Text("Jika PC terhubung lewat Wi-Fi, koneksi ke HP akan terputus.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    c.toggleWifi()
+                    confirmWifiOff = false
+                }) { Text("Matikan", color = Danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmWifiOff = false }) { Text("Batal") } },
         )
     }
 
@@ -63,7 +215,7 @@ fun PcPage() {
             text = { Text(msg) },
             confirmButton = {
                 TextButton(onClick = {
-                    Core.conn.power(action)
+                    c.power(action)
                     confirm = null
                 }) { Text("Ya", color = if (action == "shutdown") Danger else Ink) }
             },

@@ -26,6 +26,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,10 +68,16 @@ fun Tile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(28.dp))
+        Icon(icon, null, tint = fg, modifier = Modifier.size(26.dp))
         Spacer(Modifier.height(6.dp))
-        Text(label, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 2)
-        if (sub != null) Text(sub, color = if (active) Bg.copy(alpha = 0.7f) else Muted, fontSize = 11.sp)
+        Text(
+            label, color = fg, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        if (sub != null) Text(
+            sub, color = if (active) Bg.copy(alpha = 0.7f) else Muted, fontSize = 11.sp,
+            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -103,7 +110,7 @@ fun Pill(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (selected) Bg else Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(text, color = if (selected) Bg else Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
     }
 }
 
