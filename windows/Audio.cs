@@ -150,8 +150,7 @@ static class AudioController
                 using var k = root.OpenSubKey(subKey, false);
                 return string.Equals(k?.GetValue("Value") as string, "Deny", StringComparison.OrdinalIgnoreCase);
             }
-            if (IsDenied(Registry.LocalMachine, CamKey) ||
-                IsDenied(Registry.CurrentUser, CamKey) ||
+            if (IsDenied(Registry.CurrentUser, CamKey) ||
                 IsDenied(Registry.CurrentUser, CamDesktopKey))
                 return "off";
             return "on";

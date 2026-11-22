@@ -87,7 +87,7 @@ private val work = listOf(
 
 private val movie = listOf(
     Act("Pause / Resume", Icons.Default.PlayCircle, "Space"),
-    Act("Mute", Icons.Default.VolumeOff, "VolumeMute"),
+    Act("Mute", Icons.Default.VolumeOff, "M"),
     Act("Backward", Icons.Default.FastRewind, "Left"),
     Act("Forward", Icons.Default.FastForward, "Right"),
     Act("Full screen", Icons.Default.Fullscreen, "F"),

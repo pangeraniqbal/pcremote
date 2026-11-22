@@ -141,14 +141,100 @@ static class Input
     }
 
     // ---- Mouse ----
+    static readonly object MoveGate = new();
+    static double remX, remY;
+    static bool moveRunning;
+
+    static void RawMove(int dx, int dy)
+    {
+        if (dx == 0 && dy == 0) return;
+        var inp = new[] { M(MOUSEEVENTF_MOVE, dx, dy) };
+        if (SendInput(1, inp, Size) == 0 && GetCursorPos(out var p))
+            SetCursorPos(p.X + dx, p.Y + dy);
+    }
+
+    static void FlushMove()
+    {
+        int ix, iy;
+        lock (MoveGate)
+        {
+            ix = (int)Math.Round(remX);
+            iy = (int)Math.Round(remY);
+            remX = 0;
+            remY = 0;
+        }
+        RawMove(ix, iy);
+    }
+
     public static void Move(int dx, int dy)
     {
         if (dx == 0 && dy == 0) return;
-        if (GetCursorPos(out var p)) SetCursorPos(p.X + dx, p.Y + dy);
+        int stepX, stepY;
+        bool startWorker = false;
+        lock (MoveGate)
+        {
+            remX += dx;
+            remY += dy;
+            // Langkah pertama langsung dieksekusi saat paket tiba (0 ms latensi tambahan),
+            // sisanya dihaluskan oleh worker 250 Hz di sela paket Wi-Fi.
+            if (Math.Abs(remX) <= 2.0 && Math.Abs(remY) <= 2.0)
+            {
+                stepX = (int)Math.Round(remX);
+                stepY = (int)Math.Round(remY);
+            }
+            else
+            {
+                stepX = (int)Math.Round(remX * 0.5);
+                stepY = (int)Math.Round(remY * 0.5);
+            }
+            remX -= stepX;
+            remY -= stepY;
+
+            if ((Math.Abs(remX) >= 0.5 || Math.Abs(remY) >= 0.5) && !moveRunning)
+            {
+                moveRunning = true;
+                startWorker = true;
+            }
+        }
+        RawMove(stepX, stepY);
+        if (startWorker) _ = Task.Run(SmoothMoveLoop);
+    }
+
+    static async Task SmoothMoveLoop()
+    {
+        while (true)
+        {
+            await Task.Delay(3);
+            int sx, sy;
+            lock (MoveGate)
+            {
+                if (Math.Abs(remX) < 0.5 && Math.Abs(remY) < 0.5)
+                {
+                    remX = 0;
+                    remY = 0;
+                    moveRunning = false;
+                    return;
+                }
+                if (Math.Abs(remX) <= 2.0 && Math.Abs(remY) <= 2.0)
+                {
+                    sx = (int)Math.Round(remX);
+                    sy = (int)Math.Round(remY);
+                }
+                else
+                {
+                    sx = (int)Math.Round(remX * 0.55);
+                    sy = (int)Math.Round(remY * 0.55);
+                }
+                remX -= sx;
+                remY -= sy;
+            }
+            RawMove(sx, sy);
+        }
     }
 
     public static void Button(string? b, string? s)
     {
+        FlushMove();
         uint down, up;
         switch (b)
         {

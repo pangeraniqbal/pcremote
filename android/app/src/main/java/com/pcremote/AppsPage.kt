@@ -72,6 +72,7 @@ fun AppsPage() {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 16.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(apps, key = { it.id }) { a ->
                 AppTile(
@@ -147,7 +148,7 @@ private fun AppTile(app: AppItem, onClick: () -> Unit, onLong: () -> Unit) {
             Text(app.name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?", color = Bg, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(8.dp))
-        Text(app.name, color = Ink, fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(app.name, color = Ink, fontSize = 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

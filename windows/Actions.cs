@@ -173,7 +173,7 @@ static class WindowControl
     static bool IsAltTabWindow(IntPtr h, IntPtr shell)
     {
         if (h == IntPtr.Zero || h == shell) return false;
-        if (!IsWindowVisible(h)) return false;
+        if (!IsWindowVisible(h) || !IsWindowEnabled(h)) return false;
         if (GetWindowTextLengthW(h) <= 0) return false;
 
         int ex = GetWindowLongW(h, GWL_EXSTYLE);

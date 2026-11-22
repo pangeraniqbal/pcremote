@@ -75,8 +75,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Menampung delta gerakan dan mengirimnya maksimal tiap 10 ms (≈100 Hz) sebagai satu paket.
- * Pecahan piksel disimpan (carry) sehingga gerakan pelan tetap halus, bukan hilang karena pembulatan.
+ * Menampung delta gerakan dan mengirimkannya selaras dengan touch VSYNC (maksimal ~200 Hz).
+ * Pecahan piksel dan kecepatan disaring sehingga gerakan pelan maupun cepat tetap halus.
  */
 class PadSender(private val c: ConnectionManager) {
     @Volatile var sens = 1.4f
@@ -85,10 +85,17 @@ class PadSender(private val c: ConnectionManager) {
     private var my = 0f
     private var sx = 0f
     private var sy = 0f
+    private var smoothSpeed = 0f
+    private var lastFlush = 0L
+
+    fun resetSpeed() {
+        smoothSpeed = 0f
+    }
 
     fun move(dx: Float, dy: Float) {
         val speed = hypot(dx, dy)
-        val gain = sens * (1f + min(speed, 30f) * 0.045f)   // akselerasi ringan: cepat = lebih jauh
+        smoothSpeed = smoothSpeed * 0.55f + speed * 0.45f
+        val gain = sens * (1f + min(smoothSpeed, 32f) * 0.042f)   // akselerasi halus: cepat = lebih jauh
         mx += dx * gain
         my += dy * gain
     }
@@ -99,18 +106,22 @@ class PadSender(private val c: ConnectionManager) {
         sx -= dx * k
     }
 
-    fun flush() {
+    fun flush(force: Boolean = false) {
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastFlush < 5L) return
         val ix = mx.roundToInt()
         val iy = my.roundToInt()
+        val jx = sx.roundToInt()
+        val jy = sy.roundToInt()
         if (ix != 0 || iy != 0) {
             mx -= ix; my -= iy
             c.send("mouse.move") { put("dx", ix); put("dy", iy) }
+            lastFlush = now
         }
-        val jx = sx.roundToInt()
-        val jy = sy.roundToInt()
         if (jx != 0 || jy != 0) {
             sx -= jx; sy -= jy
             c.send("mouse.scroll") { put("dx", jx); put("dy", jy) }
+            lastFlush = now
         }
     }
 
@@ -137,8 +148,8 @@ fun PadPage() {
     }
     LaunchedEffect(Unit) {
         while (isActive) {
-            delay(10)
-            pad.flush()
+            delay(16)
+            pad.flush(force = true)
         }
     }
 
@@ -238,7 +249,10 @@ private fun TouchArea(pad: PadSender, modifier: Modifier) {
                                 dx /= pressed.size; dy /= pressed.size
                                 sTotal += Offset(dx, dy)
                                 if (!scrolled && sTotal.getDistance() > slop) scrolled = true
-                                if (scrolled) pad.scroll(dx, dy)
+                                if (scrolled) {
+                                    pad.scroll(dx, dy)
+                                    pad.flush()
+                                }
                             } else if (maxPtr == 1) {
                                 val d = pressed[0].positionChange()
                                 total += d
@@ -249,11 +263,16 @@ private fun TouchArea(pad: PadSender, modifier: Modifier) {
                                         pad.down("left")
                                     }
                                 }
-                                if (moved) pad.move(d.x, d.y)
+                                if (moved) {
+                                    pad.move(d.x, d.y)
+                                    pad.flush()
+                                }
                             }
                             ev.changes.forEach { it.consume() }
                         }
                     } finally {
+                        pad.flush(force = true)
+                        pad.resetSpeed()
                         if (dragging) pad.up("left")
                     }
                     val dur = lastT - t0
@@ -278,9 +297,13 @@ private fun ScrollStrip(pad: PadSender, modifier: Modifier) {
             .clip(RoundedCornerShape(20.dp))
             .background(Surf)
             .pointerInput(Unit) {
-                detectVerticalDragGestures { change, dy ->
+                detectVerticalDragGestures(
+                    onDragEnd = { pad.flush(force = true) },
+                    onDragCancel = { pad.flush(force = true) },
+                ) { change, dy ->
                     change.consume()
                     pad.scroll(0f, dy)
+                    pad.flush()
                 }
             },
         verticalArrangement = Arrangement.Center,

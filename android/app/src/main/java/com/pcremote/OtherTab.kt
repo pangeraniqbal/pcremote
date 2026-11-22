@@ -237,6 +237,8 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
         addedCount++
     }
 
+    val canSave = steps.isNotEmpty() && steps.all { validStep(it.step) }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -252,13 +254,17 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                     )
                     TextButton(onClick = onDismiss) { Text("Batal") }
                     Button(
+                        enabled = canSave,
                         onClick = {
                             val clean = steps.map { it.step }.filter { validStep(it) }.map { st ->
                                 if (st.kind == "key") st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods)) else st
                             }
                             onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.ifBlank { "Macro" }, clean))
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Bg),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Ink, contentColor = Bg,
+                            disabledContainerColor = Surf2, disabledContentColor = Muted,
+                        ),
                     ) { Text("Simpan") }
                 }
                 OutlinedTextField(
