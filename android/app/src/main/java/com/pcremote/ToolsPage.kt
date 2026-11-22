@@ -41,7 +41,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.Minimize
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Slideshow
@@ -49,6 +49,8 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -68,42 +70,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-private data class Act(
-    val label: String,
-    val icon: ImageVector,
-    val key: String = "",
-    val mods: List<String> = emptyList(),
-    val cmd: String? = null,
-)
+private data class Act(val label: String, val icon: ImageVector, val key: String, val mods: List<String> = emptyList())
 
 private val work = listOf(
     Act("Copy", Icons.Default.ContentCopy, "C", listOf("ctrl")),
     Act("Paste", Icons.Default.ContentPaste, "V", listOf("ctrl")),
     Act("Undo", Icons.Default.Undo, "Z", listOf("ctrl")),
     Act("Redo", Icons.Default.Redo, "Y", listOf("ctrl")),
-    Act("Desktop", Icons.Default.DesktopWindows, "D", listOf("win")),
     Act("Switch tab", Icons.Default.Tab, "Tab", listOf("ctrl")),
     Act("Switch window", Icons.Default.FlipToFront, "Tab", listOf("alt")),
     Act("All windows", Icons.Default.Dashboard, "Tab", listOf("win")),
+    Act("Desktop", Icons.Default.DesktopWindows, "D", listOf("win")),
     Act("Snip", Icons.Default.Crop, "S", listOf("win", "shift")),
     Act("Close window", Icons.Default.Close, "F4", listOf("alt")),
 )
 
 private val movie = listOf(
     Act("Pause / Resume", Icons.Default.PlayCircle, "Space"),
+    Act("Mute", Icons.Default.VolumeOff, "VolumeMute"),
     Act("Backward", Icons.Default.FastRewind, "Left"),
     Act("Forward", Icons.Default.FastForward, "Right"),
-    Act("Mute", Icons.Default.VolumeOff, "VolumeMute"),
     Act("Full screen", Icons.Default.Fullscreen, "F"),
-    Act("Minimize", Icons.Default.Minimize, cmd = "win.minimize"),
+    Act("Minimize", Icons.Default.PictureInPictureAlt, "I"),
 )
 
 private val present = listOf(
-    Act("Next", Icons.Default.ArrowForward, "Right"),
     Act("Back", Icons.Default.ArrowBack, "Left"),
+    Act("Next", Icons.Default.ArrowForward, "Right"),
     Act("Start", Icons.Default.Slideshow, "F5"),
-    Act("Black screen", Icons.Default.DarkMode, "B"),
     Act("End", Icons.Default.Stop, "Esc"),
+    Act("Black screen", Icons.Default.DarkMode, "B"),
 )
 
 private val util = listOf(
@@ -114,11 +110,6 @@ private val util = listOf(
 )
 
 private val TABS = listOf("Work", "Movie", "Present", "Util", "Other")
-
-private fun runAct(a: Act) {
-    if (a.cmd != null) Core.conn.send(a.cmd)
-    else Core.conn.combo(a.key, *a.mods.toTypedArray())
-}
 
 @Composable
 fun ToolsPage() {
@@ -151,7 +142,7 @@ private fun WorkTab() {
         modifier = Modifier.fillMaxSize(),
     ) {
         items(work, key = { it.label }) { a ->
-            Tile(a.label, a.icon, Modifier.height(96.dp)) { runAct(a) }
+            Tile(a.label, a.icon, Modifier.height(96.dp)) { Core.conn.combo(a.key, *a.mods.toTypedArray()) }
         }
         item(key = "nav_pad", span = { GridItemSpan(2) }) {
             NavPad()
@@ -216,7 +207,7 @@ private fun ActGrid(acts: List<Act>) {
         modifier = Modifier.fillMaxSize(),
     ) {
         items(acts, key = { it.label }) { a ->
-            Tile(a.label, a.icon, Modifier.height(96.dp)) { runAct(a) }
+            Tile(a.label, a.icon, Modifier.height(96.dp)) { Core.conn.combo(a.key, *a.mods.toTypedArray()) }
         }
     }
 }
@@ -224,7 +215,8 @@ private fun ActGrid(acts: List<Act>) {
 @Composable
 private fun UtilTab() {
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
-    val muted = audio.mic == "off"
+    val micOff = audio.mic == "off"
+    val camOff = audio.cam == "off"
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -235,14 +227,23 @@ private fun UtilTab() {
         item(key = "mic") {
             Tile(
                 label = "Mikrofon",
-                icon = if (muted) Icons.Default.MicOff else Icons.Default.Mic,
+                icon = if (micOff) Icons.Default.MicOff else Icons.Default.Mic,
                 modifier = Modifier.height(96.dp),
-                active = muted,
+                active = micOff,
                 sub = when (audio.mic) { "on" -> "Aktif (semua aplikasi)"; "off" -> "Dimatikan"; else -> "Tidak ada mic" },
             ) { Core.conn.send("mic.toggle") }
         }
+        item(key = "cam") {
+            Tile(
+                label = "Kamera",
+                icon = if (camOff) Icons.Default.VideocamOff else Icons.Default.Videocam,
+                modifier = Modifier.height(96.dp),
+                active = camOff,
+                sub = if (camOff) "Dimatikan" else "Aktif (semua aplikasi)",
+            ) { Core.conn.send("cam.toggle") }
+        }
         items(util, key = { it.label }) { a ->
-            Tile(a.label, a.icon, Modifier.height(96.dp)) { runAct(a) }
+            Tile(a.label, a.icon, Modifier.height(96.dp)) { Core.conn.combo(a.key, *a.mods.toTypedArray()) }
         }
     }
 }

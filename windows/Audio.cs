@@ -1,10 +1,11 @@
 using System.Diagnostics;
+using Microsoft.Win32;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 
 namespace PCRemote;
 
-record AudioSnap(int Vol, bool Muted, string Mic);
+record AudioSnap(int Vol, bool Muted, string Mic, string Cam);
 record MixerItem(int Pid, string Name, int Vol, bool Muted);
 
 /// <summary>
@@ -39,7 +40,7 @@ static class AudioController
                 }
             }
             catch { }
-            return new AudioSnap(vol, muted, MicState());
+            return new AudioSnap(vol, muted, MicState(), CameraState());
         }
     }
 
@@ -130,6 +131,55 @@ static class AudioController
                     try { d.AudioEndpointVolume.Mute = anyOn; } catch { }
                     d.Dispose();
                 }
+                return true;
+            }
+            catch { return false; }
+        }
+    }
+
+    // ---- Kamera: aktif/nonaktif untuk SEMUA aplikasi (Windows ConsentStore) ----
+    const string CamKey = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
+    const string CamDesktopKey = CamKey + @"\NonPackaged";
+
+    static string CameraState()
+    {
+        try
+        {
+            static bool IsDenied(RegistryKey root, string subKey)
+            {
+                using var k = root.OpenSubKey(subKey, false);
+                return string.Equals(k?.GetValue("Value") as string, "Deny", StringComparison.OrdinalIgnoreCase);
+            }
+            if (IsDenied(Registry.LocalMachine, CamKey) ||
+                IsDenied(Registry.CurrentUser, CamKey) ||
+                IsDenied(Registry.CurrentUser, CamDesktopKey))
+                return "off";
+            return "on";
+        }
+        catch { return "on"; }
+    }
+
+    public static bool ToggleCamera()
+    {
+        lock (Gate)
+        {
+            try
+            {
+                bool currentlyOn = CameraState() == "on";
+                string target = currentlyOn ? "Deny" : "Allow";
+
+                using (var k = Registry.CurrentUser.CreateSubKey(CamKey, true))
+                    k?.SetValue("Value", target, RegistryValueKind.String);
+                using (var k = Registry.CurrentUser.CreateSubKey(CamDesktopKey, true))
+                    k?.SetValue("Value", target, RegistryValueKind.String);
+
+                try
+                {
+                    using var lm = Registry.LocalMachine.CreateSubKey(CamKey, true);
+                    lm?.SetValue("Value", target, RegistryValueKind.String);
+                }
+                catch { }
+
                 return true;
             }
             catch { return false; }

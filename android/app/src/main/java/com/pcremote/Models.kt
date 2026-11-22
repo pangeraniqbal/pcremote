@@ -20,7 +20,7 @@ data class MediaInfo(
     val at: Long = 0L,            // SystemClock.elapsedRealtime() saat pesan diterima
 )
 
-data class AudioInfo(val vol: Int = 0, val muted: Boolean = false, val mic: String = "none")
+data class AudioInfo(val vol: Int = 0, val muted: Boolean = false, val mic: String = "none", val cam: String = "on")
 data class SysInfo(val wifi: String = "", val bt: String = "", val brightness: Int = -1, val loaded: Boolean = false)
 data class MixerItem(val pid: Int, val name: String, val vol: Int, val muted: Boolean)
 data class AppItem(val id: String, val name: String)

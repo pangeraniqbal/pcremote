@@ -5,6 +5,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -213,6 +215,7 @@ private fun MacroSection() {
 
 private data class EditStep(val uid: String = UUID.randomUUID().toString(), val step: Step)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
@@ -236,7 +239,7 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = Bg) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -262,16 +265,46 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                     value = name, onValueChange = { name = it }, label = { Text("Nama macro") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Surf)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Tambah langkah", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        if (onDelete != null) {
+                            TextButton(
+                                onClick = onDelete,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) { Text("Hapus macro", color = Danger, fontSize = 13.sp) }
+                        }
+                    }
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Pill("+ Aplikasi", false) { addStep(Step("launch")) }
+                        Pill("+ URL", false) { addStep(Step("url", v = "https://")) }
+                        Pill("+ Hotkey", false) { addStep(Step("key", mods = listOf("ctrl"))) }
+                        Pill("+ Teks", false) { addStep(Step("text")) }
+                        Pill("+ Jeda", false) { addStep(Step("delay", ms = 1000)) }
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 48.dp),
                 ) {
                     if (steps.isEmpty()) {
                         item(key = "empty") {
                             Text(
-                                "Belum ada langkah. Pilih salah satu tombol di bawah untuk menambahkan aksi.",
+                                "Belum ada langkah. Pilih salah satu tombol di atas untuk menambahkan aksi.",
                                 color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp),
                             )
                         }
@@ -289,27 +322,6 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                             },
                             onPickApp = { pick = i },
                         )
-                    }
-                }
-                Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Tambah langkah", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        if (onDelete != null) {
-                            TextButton(
-                                onClick = onDelete,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            ) { Text("Hapus macro", color = Danger, fontSize = 13.sp) }
-                        }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Pill("+ Aplikasi", false) { addStep(Step("launch")) }
-                        Pill("+ URL", false) { addStep(Step("url", v = "https://")) }
-                        Pill("+ Hotkey", false) { addStep(Step("key", mods = listOf("ctrl"))) }
-                        Pill("+ Teks", false) { addStep(Step("text")) }
-                        Pill("+ Jeda", false) { addStep(Step("delay", ms = 1000)) }
                     }
                 }
             }

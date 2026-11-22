@@ -168,22 +168,22 @@ fun PcPage() {
             }
         }
 
-        // Daya PC
+        // Daya PC (non-destruktif di atas, destruktif di bawah)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Tile("Shutdown", Icons.Default.PowerSettingsNew, powerMod.weight(1f), danger = true) {
-                confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
-            }
-            Tile("Restart", Icons.Default.RestartAlt, powerMod.weight(1f)) {
-                confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Tile("Sleep", Icons.Default.Bedtime, powerMod.weight(1f)) {
-                confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
-            }
             Tile("Lock", Icons.Default.Lock, powerMod.weight(1f)) {
                 c.power("lock")
                 Core.toasts.tryEmit("PC dikunci")
+            }
+            Tile("Sleep", Icons.Default.Bedtime, powerMod.weight(1f)) {
+                confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile("Restart", Icons.Default.RestartAlt, powerMod.weight(1f)) {
+                confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
+            }
+            Tile("Shutdown", Icons.Default.PowerSettingsNew, powerMod.weight(1f), danger = true) {
+                confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
             }
         }
 

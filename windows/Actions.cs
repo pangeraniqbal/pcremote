@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Diagnostics;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Windows.Devices.Radios;
@@ -161,7 +162,7 @@ sealed class MacroRunner
     }
 }
 
-/// <summary>Berpindah jendela (pengganti Alt+Tab yang tidak diblokir UIPI) & minimize jendela aktif.</summary>
+/// <summary>Berpindah jendela (pengganti Alt+Tab yang tidak diblokir UIPI).</summary>
 static class WindowControl
 {
     static readonly object Gate = new();
@@ -274,18 +275,11 @@ static class WindowControl
         }
         BringToFront(target);
     }
-
-    public static void MinimizeActive()
-    {
-        var hwnd = ActiveRoot();
-        if (hwnd != IntPtr.Zero && hwnd != GetShellWindow())
-            ShowWindow(hwnd, SW_MINIMIZE);
-    }
 }
 
 record SysSnap(string Wifi, string Bt, int Brightness);
 
-/// <summary>Kontrol Wi-Fi, Bluetooth (WinRT Radio API) & kecerahan layar (WMI laptop + DDC/CI monitor eksternal).</summary>
+/// <summary>Kontrol Wi-Fi, Bluetooth (WinRT Radio API) & kecerahan layar (WMI laptop + DDC/CI monitor eksternal + Gamma fallback).</summary>
 static class SystemControl
 {
     static readonly object BrightGate = new();
@@ -293,6 +287,7 @@ static class SystemControl
     static bool brightRunning;
     static int wmiState;        // 0 = belum dicek, 1 = tersedia, -1 = tidak tersedia
     static long wmiCheckedAt;
+    static volatile int softBrightness = 100;
 
     public static async Task<SysSnap> SnapshotAsync()
     {
@@ -395,18 +390,36 @@ static class SystemControl
     {
         if (WmiAllowed() && TryGetWmiBrightness(out int w)) return w;
         if (TryGetDdcBrightness(out int d)) return d;
-        return -1;
+        return softBrightness;
     }
 
     static void ApplyBrightness(int pct)
     {
-        bool didWmi = WmiAllowed() && TrySetWmiBrightness(pct);
-        if (!didWmi) TrySetDdcBrightness(pct);
+        softBrightness = pct;
+        if (WmiAllowed() && TrySetWmiBrightness(pct)) return;
+        if (TrySetDdcBrightness(pct)) return;
+        TrySetGammaBrightness(pct);
     }
 
     static bool TryGetWmiBrightness(out int value)
     {
         value = -1;
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
+            using var col = searcher.Get();
+            foreach (ManagementObject m in col)
+            {
+                using (m)
+                {
+                    value = Math.Clamp(Convert.ToInt32(m["CurrentBrightness"]), 0, 100);
+                    SetWmiState(true);
+                    return true;
+                }
+            }
+        }
+        catch { }
+
         object? locObj = null, svcObj = null, itemsObj = null;
         try
         {
@@ -419,22 +432,23 @@ static class SystemControl
             if (svcObj == null) { SetWmiState(false); return false; }
             dynamic svc = svcObj;
             itemsObj = svc.ExecQuery("SELECT CurrentBrightness FROM WmiMonitorBrightness");
-            if (itemsObj is IEnumerable seq)
+            dynamic items = itemsObj;
+            int count = items.Count;
+            for (int i = 0; i < count; i++)
             {
-                foreach (var raw in seq)
+                object? raw = null;
+                try
                 {
-                    try
-                    {
-                        if (raw == null) continue;
-                        dynamic item = raw;
-                        value = Math.Clamp(Convert.ToInt32(item.CurrentBrightness), 0, 100);
-                        SetWmiState(true);
-                        return true;
-                    }
-                    finally
-                    {
-                        if (raw != null && Marshal.IsComObject(raw)) Marshal.ReleaseComObject(raw);
-                    }
+                    raw = items.ItemIndex(i);
+                    if (raw == null) continue;
+                    dynamic item = raw;
+                    value = Math.Clamp(Convert.ToInt32(item.CurrentBrightness), 0, 100);
+                    SetWmiState(true);
+                    return true;
+                }
+                finally
+                {
+                    if (raw != null && Marshal.IsComObject(raw)) Marshal.ReleaseComObject(raw);
                 }
             }
             SetWmiState(false);
@@ -455,6 +469,23 @@ static class SystemControl
 
     static bool TrySetWmiBrightness(int pct)
     {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT * FROM WmiMonitorBrightnessMethods");
+            using var col = searcher.Get();
+            bool any = false;
+            foreach (ManagementObject m in col)
+            {
+                using (m)
+                {
+                    m.InvokeMethod("WmiSetBrightness", new object[] { (uint)0, (byte)pct });
+                    any = true;
+                }
+            }
+            if (any) { SetWmiState(true); return true; }
+        }
+        catch { }
+
         object? locObj = null, svcObj = null, itemsObj = null;
         try
         {
@@ -467,22 +498,23 @@ static class SystemControl
             if (svcObj == null) { SetWmiState(false); return false; }
             dynamic svc = svcObj;
             itemsObj = svc.ExecQuery("SELECT * FROM WmiMonitorBrightnessMethods");
+            dynamic items = itemsObj;
+            int count = items.Count;
             bool any = false;
-            if (itemsObj is IEnumerable seq)
+            for (int i = 0; i < count; i++)
             {
-                foreach (var raw in seq)
+                object? raw = null;
+                try
                 {
-                    try
-                    {
-                        if (raw == null) continue;
-                        dynamic item = raw;
-                        item.WmiSetBrightness(0, pct);
-                        any = true;
-                    }
-                    finally
-                    {
-                        if (raw != null && Marshal.IsComObject(raw)) Marshal.ReleaseComObject(raw);
-                    }
+                    raw = items.ItemIndex(i);
+                    if (raw == null) continue;
+                    dynamic item = raw;
+                    item.WmiSetBrightness(0, pct);
+                    any = true;
+                }
+                finally
+                {
+                    if (raw != null && Marshal.IsComObject(raw)) Marshal.ReleaseComObject(raw);
                 }
             }
             SetWmiState(any);
@@ -515,9 +547,14 @@ static class SystemControl
                 {
                     foreach (var pm in arr)
                     {
-                        if (GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out uint cur, out uint max) && max > min)
+                        if (GetVCPFeatureAndVCPFeatureReply(pm.hPhysicalMonitor, 0x10, IntPtr.Zero, out uint cur, out uint max) && max > 0)
                         {
-                            found = Math.Clamp((int)Math.Round((cur - min) * 100.0 / (max - min)), 0, 100);
+                            found = Math.Clamp((int)Math.Round(cur * 100.0 / max), 0, 100);
+                            return false;
+                        }
+                        if (GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out uint curB, out uint maxB) && maxB > min)
+                        {
+                            found = Math.Clamp((int)Math.Round((curB - min) * 100.0 / (maxB - min)), 0, 100);
                             return false;
                         }
                     }
@@ -545,9 +582,14 @@ static class SystemControl
                 {
                     foreach (var pm in arr)
                     {
-                        if (GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out _, out uint max) && max > min)
+                        if (GetVCPFeatureAndVCPFeatureReply(pm.hPhysicalMonitor, 0x10, IntPtr.Zero, out _, out uint max) && max > 0)
                         {
-                            uint v = min + (uint)Math.Round((max - min) * (pct / 100.0));
+                            uint v = (uint)Math.Round(max * (pct / 100.0));
+                            if (SetVCPFeature(pm.hPhysicalMonitor, 0x10, v)) { any = true; continue; }
+                        }
+                        if (GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out _, out uint maxB) && maxB > min)
+                        {
+                            uint v = min + (uint)Math.Round((maxB - min) * (pct / 100.0));
                             if (SetMonitorBrightness(pm.hPhysicalMonitor, v)) any = true;
                         }
                     }
@@ -558,5 +600,31 @@ static class SystemControl
         }
         catch { }
         return any;
+    }
+
+    static void TrySetGammaBrightness(int pct)
+    {
+        IntPtr hdc = GetDC(IntPtr.Zero);
+        if (hdc == IntPtr.Zero) return;
+        try
+        {
+            double factor = 0.50 + 0.50 * (Math.Clamp(pct, 0, 100) / 100.0);
+            var ramp = new RAMP
+            {
+                Red = new ushort[256],
+                Green = new ushort[256],
+                Blue = new ushort[256],
+            };
+            for (int i = 0; i < 256; i++)
+            {
+                ushort val = (ushort)Math.Clamp((int)Math.Round(i * 257.0 * factor), 0, 65535);
+                ramp.Red[i] = val;
+                ramp.Green[i] = val;
+                ramp.Blue[i] = val;
+            }
+            SetDeviceGammaRamp(hdc, ref ramp);
+        }
+        catch { }
+        finally { ReleaseDC(IntPtr.Zero, hdc); }
     }
 }
