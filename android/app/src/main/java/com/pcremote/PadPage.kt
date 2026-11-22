@@ -393,7 +393,7 @@ private fun KeyboardPanel(c: ConnectionManager) {
             textStyle = TextStyle(color = Ink, fontSize = 18.sp),
             cursorBrush = SolidColor(Ink),
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.VisiblePassword, imeAction = ImeAction.Send, autoCorrectEnabled = false),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Send, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onSend = { key("Enter") }),
         )
         Text("Ketikan langsung dikirim ke PC.", color = Muted, fontSize = 12.sp)
