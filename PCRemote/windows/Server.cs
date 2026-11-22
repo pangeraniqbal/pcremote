@@ -1,0 +1,497 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+
+namespace PCRemote;
+
+sealed class Client
+{
+    public int Id;
+    public WebSocket Ws = null!;
+    public string Ip = "";
+    public string? DeviceId;
+    public string Name = "";
+    public volatile bool Authed;
+    public long LastSeen;
+    public readonly SemaphoreSlim SendLock = new(1, 1);
+}
+
+/// <summary>
+/// Server: TCP + TLS + WebSocket (ditulis tanpa ASP.NET agar ringan), UDP discovery,
+/// autentikasi PIN/token, dan pengiriman status media/audio.
+/// </summary>
+sealed class RemoteServer : IDisposable
+{
+    public const int Port = 45820;
+    const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+    public event Action? Changed;
+    public Config Cfg { get; }
+    public PinGuard Pin { get; }
+
+    readonly X509Certificate2 cert;
+    readonly MediaController media = new();
+    readonly MacroRunner macros = new();
+    readonly ConcurrentDictionary<int, Client> clients = new();
+    readonly SemaphoreSlim wake = new(0, 1);
+    readonly CancellationTokenSource cts = new();
+    TcpListener? listener;
+    int nextId;
+
+    public RemoteServer(Config cfg, PinGuard pin)
+    {
+        Cfg = cfg;
+        Pin = pin;
+        cert = Tls.LoadOrCreate();
+    }
+
+    public void Start()
+    {
+        listener = new TcpListener(IPAddress.Any, Port);
+        listener.Start(16);
+        _ = Task.Run(AcceptLoop);
+        _ = Task.Run(DiscoveryLoop);
+        _ = Task.Run(StateLoop);
+    }
+
+    public List<string> ConnectedIds() =>
+        clients.Values.Where(c => c.Authed && c.DeviceId != null).Select(c => c.DeviceId!).Distinct().ToList();
+
+    public List<string> ConnectedNames() =>
+        clients.Values.Where(c => c.Authed).Select(c => c.Name).Distinct().ToList();
+
+    public void Disconnect(string deviceId)
+    {
+        foreach (var c in clients.Values.Where(c => c.DeviceId == deviceId))
+            try { c.Ws.Abort(); } catch { }
+    }
+
+    void Raise() => Changed?.Invoke();
+
+    // ------------------------------------------------------------ accept / TLS / handshake
+    async Task AcceptLoop()
+    {
+        while (!cts.IsCancellationRequested)
+        {
+            try
+            {
+                var tcp = await listener!.AcceptTcpClientAsync(cts.Token);
+                _ = Task.Run(() => HandleTcp(tcp));
+            }
+            catch (OperationCanceledException) { break; }
+            catch { await Task.Delay(200); }
+        }
+    }
+
+    async Task HandleTcp(TcpClient tcp)
+    {
+        using (tcp)
+        {
+            try
+            {
+                if (clients.Count >= 16) return;
+                tcp.NoDelay = true;
+                tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                string ip = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "";
+
+                using var ssl = new SslStream(tcp.GetStream(), false);
+                using (var hs = new CancellationTokenSource(5000))
+                {
+                    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                    {
+                        ServerCertificate = cert,
+                        ClientCertificateRequired = false,
+                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    }, hs.Token);
+                }
+
+                var key = await ReadHandshake(ssl);
+                if (key == null) return;
+                var accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(key + WsGuid)));
+                var resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                           "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+                await ssl.WriteAsync(Encoding.ASCII.GetBytes(resp));
+                await ssl.FlushAsync();
+
+                using var ws = WebSocket.CreateFromStream(ssl, new WebSocketCreationOptions
+                {
+                    IsServer = true,
+                    KeepAliveInterval = TimeSpan.FromSeconds(15),
+                });
+                await Session(ws, ip);
+            }
+            catch { }
+        }
+    }
+
+    static async Task<string?> ReadHandshake(Stream s)
+    {
+        var sb = new StringBuilder();
+        var one = new byte[1];
+        using var cts = new CancellationTokenSource(5000);
+        while (sb.Length < 8192)
+        {
+            int n = await s.ReadAsync(one, 0, 1, cts.Token);
+            if (n == 0) return null;
+            sb.Append((char)one[0]);
+            if (sb.Length >= 4 && sb[^4] == '\r' && sb[^3] == '\n' && sb[^2] == '\r' && sb[^1] == '\n') break;
+        }
+        foreach (var line in sb.ToString().Split("\r\n"))
+            if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+                return line[18..].Trim();
+        return null;
+    }
+
+    // ------------------------------------------------------------ session
+    async Task Session(WebSocket ws, string ip)
+    {
+        var c = new Client { Id = Interlocked.Increment(ref nextId), Ws = ws, Ip = ip, LastSeen = Environment.TickCount64 };
+        clients[c.Id] = c;
+        try
+        {
+            var buf = new byte[8192];
+            using var ms = new MemoryStream();
+            while (ws.State == WebSocketState.Open)
+            {
+                ms.SetLength(0);
+                WebSocketReceiveResult r;
+                do
+                {
+                    r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
+                    if (r.MessageType == WebSocketMessageType.Close) return;
+                    ms.Write(buf, 0, r.Count);
+                    if (ms.Length > 262144) return;
+                } while (!r.EndOfMessage);
+
+                if (r.MessageType != WebSocketMessageType.Text) continue;
+                c.LastSeen = Environment.TickCount64;
+                try { await Dispatch(c, ms.GetBuffer().AsMemory(0, (int)ms.Length)); }
+                catch (JsonException) { }                       // pesan rusak: abaikan, jangan putus
+                catch (WebSocketException) { return; }
+                catch (ObjectDisposedException) { return; }
+                catch { }
+            }
+        }
+        catch { }
+        finally
+        {
+            clients.TryRemove(c.Id, out _);
+            try { ws.Abort(); } catch { }
+            Raise();
+        }
+    }
+
+    async Task SendAsync(Client c, object msg)
+    {
+        if (c.Ws.State != WebSocketState.Open) return;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(msg);
+        await c.SendLock.WaitAsync();
+        try
+        {
+            using var to = new CancellationTokenSource(3000);
+            await c.Ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, to.Token);
+        }
+        catch { try { c.Ws.Abort(); } catch { } }
+        finally { c.SendLock.Release(); }
+    }
+
+    void Broadcast(object msg)
+    {
+        foreach (var c in clients.Values)
+            if (c.Authed) _ = SendAsync(c, msg);
+    }
+
+    // ------------------------------------------------------------ auth
+    async Task Hello(Client c, JsonElement r)
+    {
+        var dev = Cfg.Find(J.Str(r, "id"));
+        if (dev == null || !Cfg.Verify(dev, J.Str(r, "token")))
+        {
+            await SendAsync(c, new { t = "auth", ok = false, reason = "bad_token" });
+            return;
+        }
+        await Authorize(c, dev, null);
+    }
+
+    async Task Pair(Client c, JsonElement r)
+    {
+        var id = J.Str(r, "id");
+        if (string.IsNullOrEmpty(id) || id.Length > 64) { c.Ws.Abort(); return; }
+
+        var (ok, retry) = Pin.Check(J.Str(r, "pin"));
+        if (!ok)
+        {
+            await SendAsync(c, new { t = "auth", ok = false, reason = retry > 0 ? "locked" : "bad_pin", retry });
+            return;
+        }
+        var token = Cfg.AddDevice(id, J.Str(r, "name"));
+        Pin.Regenerate();                      // satu PIN = satu pairing
+        await Authorize(c, Cfg.Find(id)!, token);
+    }
+
+    async Task Authorize(Client c, Device d, string? newToken)
+    {
+        // Koneksi lama perangkat yang sama (mis. setengah-mati setelah Wi-Fi putus) ditutup.
+        foreach (var old in clients.Values.Where(o => o != c && o.DeviceId == d.Id))
+            try { old.Ws.Abort(); } catch { }
+
+        c.DeviceId = d.Id;
+        c.Name = d.Name;
+        if (newToken == null)
+            await SendAsync(c, new { t = "auth", ok = true, serverId = Cfg.ServerId, name = Cfg.Name });
+        else
+            await SendAsync(c, new { t = "auth", ok = true, token = newToken, serverId = Cfg.ServerId, name = Cfg.Name });
+        c.Authed = true;
+        Cfg.Touch(d);
+        await SendInitial(c);
+        Kick();
+        Raise();
+    }
+
+    // ------------------------------------------------------------ dispatch
+    async Task Dispatch(Client c, ReadOnlyMemory<byte> data)
+    {
+        using var doc = JsonDocument.Parse(data);
+        var r = doc.RootElement;
+        var t = J.Str(r, "t");
+
+        if (!c.Authed)
+        {
+            if (t == "hello") await Hello(c, r);
+            else if (t == "pair") await Pair(c, r);
+            else c.Ws.Abort();
+            return;
+        }
+
+        switch (t)
+        {
+            case "ping":
+                await SendAsync(c, new { t = "pong" });
+                break;
+
+            // ---- media & volume
+            case "media.cmd":
+            {
+                var a = J.Str(r, "a") ?? "playpause";
+                _ = Task.Run(async () => { await media.Cmd(a); Kick(250); });
+                break;
+            }
+            case "media.seek":
+            {
+                double p = J.Dbl(r, "pos");
+                _ = Task.Run(async () => { await media.Seek(p); Kick(300); });
+                break;
+            }
+            case "vol.set":
+            {
+                int v = J.Int(r, "v");
+                _ = Task.Run(() => { AudioController.SetVolume(v); Kick(); });
+                break;
+            }
+            case "vol.step":
+            {
+                int d = J.Int(r, "d");
+                _ = Task.Run(() => { AudioController.Step(d); Kick(); });
+                break;
+            }
+            case "vol.mute":
+                _ = Task.Run(() => { AudioController.ToggleMute(); Kick(); });
+                break;
+            case "mic.toggle":
+                _ = Task.Run(async () =>
+                {
+                    if (!AudioController.ToggleMic()) await SendAsync(c, new { t = "err", msg = "Tidak ada mikrofon aktif di PC" });
+                    Kick();
+                });
+                break;
+
+            // ---- mixer per-aplikasi
+            case "mixer.get":
+                _ = Task.Run(async () =>
+                {
+                    var items = AudioController.Mixer()
+                        .Select(x => new { pid = x.Pid, name = x.Name, vol = x.Vol, muted = x.Muted }).ToList();
+                    await SendAsync(c, new { t = "mixer", items });
+                });
+                break;
+            case "mixer.set":
+            {
+                int pid = J.Int(r, "pid");
+                int? v = r.TryGetProperty("v", out var vv) && vv.ValueKind == JsonValueKind.Number ? (int)Math.Round(vv.GetDouble()) : null;
+                bool? m = r.TryGetProperty("m", out var mm) && (mm.ValueKind == JsonValueKind.True || mm.ValueKind == JsonValueKind.False) ? mm.GetBoolean() : null;
+                _ = Task.Run(() => AudioController.SetApp(pid, v, m));
+                break;
+            }
+
+            // ---- aplikasi
+            case "apps.list":
+            {
+                bool force = J.Bool(r, "force");
+                _ = Task.Run(async () =>
+                {
+                    var items = Launcher.Scan(force).Select(a => new { id = a.Id, name = a.Name }).ToList();
+                    await SendAsync(c, new { t = "apps", items });
+                });
+                break;
+            }
+            case "app.launch":
+            {
+                var id = J.Str(r, "id") ?? "";
+                _ = Task.Run(async () =>
+                {
+                    try { Launcher.Launch(id); }
+                    catch (Exception ex) { await SendAsync(c, new { t = "err", msg = "Gagal membuka aplikasi: " + ex.Message }); }
+                });
+                break;
+            }
+
+            // ---- keyboard & mouse (sinkron agar urutan terjaga)
+            case "key.combo":
+                Input.Combo(J.StrList(r, "mods"), J.Str(r, "key"));
+                break;
+            case "key.text":
+                Input.Type(J.Int(r, "del"), J.Str(r, "ins"));
+                break;
+            case "mouse.move":
+                Input.Move(J.Int(r, "dx"), J.Int(r, "dy"));
+                break;
+            case "mouse.btn":
+                Input.Button(J.Str(r, "b"), J.Str(r, "s"));
+                break;
+            case "mouse.scroll":
+                Input.Scroll(J.Int(r, "dx"), J.Int(r, "dy"));
+                break;
+
+            // ---- power & macro
+            case "pc.power":
+            {
+                var a = J.Str(r, "a") ?? "";
+                _ = Task.Run(() => Power.Do(a));
+                break;
+            }
+            case "macro.run":
+                if (r.TryGetProperty("steps", out var steps))
+                    macros.Run(steps, msg => _ = SendAsync(c, new { t = "err", msg }));
+                break;
+            case "macro.cancel":
+                macros.Cancel();
+                break;
+
+            case "unpair":
+                if (c.DeviceId != null) Cfg.Remove(c.DeviceId);
+                try { c.Ws.Abort(); } catch { }
+                Raise();
+                break;
+        }
+    }
+
+    // ------------------------------------------------------------ state push
+    static object MediaMsg(MediaSnap m) => new
+    {
+        t = "media", active = m.Active, title = m.Title, artist = m.Artist, app = m.App,
+        playing = m.Playing, pos = m.Pos, dur = m.Dur, canSeek = m.CanSeek,
+    };
+
+    static object AudioMsg(AudioSnap a) => new { t = "audio", vol = a.Vol, muted = a.Muted, mic = a.Mic };
+
+    async Task SendInitial(Client c)
+    {
+        var m = await media.SnapshotAsync();
+        var a = await Task.Run(AudioController.Snapshot);
+        await SendAsync(c, MediaMsg(m));
+        await SendAsync(c, AudioMsg(a));
+    }
+
+    void Kick(int delayMs = 0)
+    {
+        _ = Task.Run(async () =>
+        {
+            if (delayMs > 0) await Task.Delay(delayMs);
+            try { wake.Release(); } catch (SemaphoreFullException) { }
+        });
+    }
+
+    static bool MediaChanged(MediaSnap? o, MediaSnap n, long now, long sentAt)
+    {
+        if (o == null) return true;
+        if (o.Active != n.Active || o.Title != n.Title || o.Artist != n.Artist || o.App != n.App ||
+            o.Playing != n.Playing || o.CanSeek != n.CanSeek || Math.Abs(o.Dur - n.Dur) > 0.5) return true;
+        double expected = o.Pos + (n.Playing ? (now - sentAt) / 1000.0 : 0);
+        if (Math.Abs(expected - n.Pos) > 1.5) return true;       // user melompat (seek)
+        return now - sentAt > 8000;                               // koreksi drift berkala
+    }
+
+    async Task StateLoop()
+    {
+        MediaSnap? lastM = null;
+        long lastMAt = 0;
+        AudioSnap? lastA = null;
+        var ct = cts.Token;
+
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                using var d = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                await Task.WhenAny(Task.Delay(1000, d.Token), wake.WaitAsync(d.Token));
+                d.Cancel();
+            }
+            catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
+
+            try
+            {
+                long now = Environment.TickCount64;
+                foreach (var c in clients.Values)
+                    if (now - c.LastSeen > (c.Authed ? 20000 : 7000))
+                        try { c.Ws.Abort(); } catch { }
+
+                if (!clients.Values.Any(c => c.Authed)) { lastM = null; lastA = null; continue; }
+
+                var m = await media.SnapshotAsync();
+                var a = await Task.Run(AudioController.Snapshot);
+                if (MediaChanged(lastM, m, now, lastMAt)) { lastM = m; lastMAt = now; Broadcast(MediaMsg(m)); }
+                if (a != lastA) { lastA = a; Broadcast(AudioMsg(a)); }
+            }
+            catch { }
+        }
+    }
+
+    // ------------------------------------------------------------ UDP discovery
+    async Task DiscoveryLoop()
+    {
+        while (!cts.IsCancellationRequested)
+        {
+            try
+            {
+                using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, Port)) { EnableBroadcast = true };
+                try { udp.Client.IOControl(-1744830452, new byte[] { 0 }, null); } catch { }   // SIO_UDP_CONNRESET
+                while (!cts.IsCancellationRequested)
+                {
+                    UdpReceiveResult r;
+                    try { r = await udp.ReceiveAsync(cts.Token); }
+                    catch (OperationCanceledException) { return; }
+                    catch (SocketException) { continue; }
+
+                    if (Encoding.ASCII.GetString(r.Buffer) != "PCREMOTE_DISCOVER") continue;
+                    var reply = JsonSerializer.SerializeToUtf8Bytes(new { id = Cfg.ServerId, name = Cfg.Name, port = Port });
+                    try { await udp.SendAsync(reply, reply.Length, r.RemoteEndPoint); } catch { }
+                }
+            }
+            catch { await Task.Delay(2000); }
+        }
+    }
+
+    public void Dispose()
+    {
+        cts.Cancel();
+        try { listener?.Stop(); } catch { }
+        foreach (var c in clients.Values) try { c.Ws.Abort(); } catch { }
+    }
+}
