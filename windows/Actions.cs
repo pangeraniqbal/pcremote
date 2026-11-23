@@ -248,6 +248,8 @@ static class Launcher
     }
 }
 
+record MacroState(bool Running, string Id, string Name, int Step, int TotalSteps, int Loop, int TotalLoops, string Label);
+
 /// <summary>Menjalankan macro (rangkaian langkah + jeda + pengulangan) di sisi PC supaya tetap jalan walau HP terputus.</summary>
 sealed class MacroRunner
 {
@@ -255,7 +257,23 @@ sealed class MacroRunner
 
     public void Cancel() => cts?.Cancel();
 
-    public void Run(JsonElement steps, int repeat, Action<string> onError)
+    static string StepDesc(JsonElement s)
+    {
+        var k = J.Str(s, "k") ?? "";
+        return k switch
+        {
+            "launch" => "Membuka " + (J.Str(s, "name") is { Length: > 0 } n ? n : "aplikasi"),
+            "url" => "Membuka URL",
+            "cmd" => "Menjalankan perintah",
+            "key" => "Menekan pintasan",
+            "text" => "Mengetik teks",
+            "sys" => "Kontrol sistem",
+            "delay" => $"Jeda {Math.Clamp(J.Int(s, "ms"), 0, 60000)} ms",
+            _ => "Menjalankan langkah",
+        };
+    }
+
+    public void Run(string id, string name, JsonElement steps, int repeat, Action<MacroState> onProgress, Action<string> onError)
     {
         if (steps.ValueKind != JsonValueKind.Array) return;
         var list = new List<JsonElement>();
@@ -264,6 +282,7 @@ sealed class MacroRunner
             if (list.Count >= 50) break;
             list.Add(e.Clone());   // wajib Clone: JsonDocument asal akan di-dispose
         }
+        if (list.Count == 0) return;
         repeat = Math.Clamp(repeat, 1, 50);
 
         var local = new CancellationTokenSource();
@@ -276,9 +295,11 @@ sealed class MacroRunner
             {
                 for (int r = 0; r < repeat; r++)
                 {
-                    foreach (var s in list)
+                    for (int i = 0; i < list.Count; i++)
                     {
                         ct.ThrowIfCancellationRequested();
+                        var s = list[i];
+                        onProgress(new MacroState(true, id, name, i + 1, list.Count, r + 1, repeat, StepDesc(s)));
                         var k = J.Str(s, "k");
                         switch (k)
                         {
@@ -305,6 +326,11 @@ sealed class MacroRunner
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { onError("Macro gagal: " + ex.Message); }
+            finally
+            {
+                if (Volatile.Read(ref cts) == local)
+                    onProgress(new MacroState(false, "", "", 0, 0, 0, 0, ""));
+            }
         });
     }
 

@@ -446,6 +446,5 @@ fun MusicPage() {
             )
             Text("${(vdrag ?: a.vol.toFloat()).toInt()}%", color = Muted, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.width(44.dp))
         }
-        Text("Tombol volume HP juga mengatur volume PC di halaman ini.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
     }
 }

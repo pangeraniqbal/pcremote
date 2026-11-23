@@ -2,6 +2,7 @@ package com.pcremote
 
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,7 @@ object Core {
     lateinit var conn: ConnectionManager
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val tab = mutableIntStateOf(0)
+    val padSettings = mutableStateOf(false)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     fun init(ctx: Context) {

@@ -136,7 +136,7 @@ fun AppsPage() {
         Header("Aplikasi")
         if (apps.isEmpty()) {
             Text(
-                "Belum ada aplikasi. Tekan + untuk menambahkan aplikasi dari PC, lalu tekan tombolnya untuk membuka di PC. Tekan lama untuk menghapus.",
+                "Belum ada aplikasi. Tekan + untuk menambahkan dari PC.",
                 color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 12.dp),
             )
         }

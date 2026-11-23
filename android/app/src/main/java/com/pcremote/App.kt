@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -102,7 +103,7 @@ private fun MainScreen() {
             }
         },
     ) { pad ->
-        Box(Modifier.padding(pad).imePadding().fillMaxSize()) {
+        Box(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
             when (Core.tab.intValue) {
                 0 -> MusicPage()
                 1 -> AppsPage()
@@ -111,6 +112,10 @@ private fun MainScreen() {
                 else -> PcPage()
             }
         }
+    }
+
+    if (Core.padSettings.value) {
+        PadSettingsDialog(onDismiss = { Core.padSettings.value = false })
     }
 }
 
@@ -136,6 +141,10 @@ private fun TopBar() {
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Menu", tint = Ink) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("Pengaturan trackpad") },
+                    onClick = { menu = false; Core.padSettings.value = true },
+                )
                 DropdownMenuItem(text = { Text("Hubungkan ulang") }, onClick = { menu = false; Core.conn.reconnectNow() })
                 DropdownMenuItem(text = { Text("Lupakan PC ini", color = Danger) }, onClick = { menu = false; Core.conn.forget() })
             }

@@ -198,15 +198,13 @@ fun PcPage() {
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Timer Mati Otomatis", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        if (timerActive) {
-                            val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
-                            "Aktif: $actLabel dalam ${fmtTime(remSec.toDouble())}"
-                        } else {
-                            "Jadwalkan Sleep atau Shutdown otomatis"
-                        },
-                        color = if (timerActive) Good else Muted, fontSize = 12.sp,
-                    )
+                    if (timerActive) {
+                        val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
+                        Text(
+                            "Aktif: $actLabel dalam ${fmtTime(remSec.toDouble())}",
+                            color = Good, fontSize = 12.sp,
+                        )
+                    }
                 }
                 if (timerActive) {
                     TextButton(
@@ -248,11 +246,6 @@ fun PcPage() {
                 confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
             }
         }
-
-        Text(
-            "Koneksi tersambung lagi otomatis setelah PC menyala dan PC Remote berjalan.",
-            color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp),
-        )
     }
 
     if (confirmWifiOff) {

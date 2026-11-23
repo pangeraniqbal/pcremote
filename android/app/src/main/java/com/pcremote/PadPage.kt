@@ -34,8 +34,6 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Tune
-import java.util.Locale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -146,7 +144,6 @@ fun PadPage() {
     pad.sens = sens
     pad.natural = natural
     var kb by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
     val view = LocalView.current
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -161,8 +158,10 @@ fun PadPage() {
     fun startVoice() {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara untuk mengetik di PC…")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
+            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "id-ID")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara (Bahasa Indonesia)…")
         }
         runCatching { voiceLauncher.launch(i) }.onFailure {
             Core.toasts.tryEmit("Voice typing tidak tersedia di HP ini")
@@ -180,47 +179,52 @@ fun PadPage() {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (kb) 6.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (kb) 6.dp else 10.dp),
+    ) {
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TouchArea(pad, Modifier.weight(1f).fillMaxHeight())
             ScrollStrip(pad, Modifier.width(42.dp).fillMaxHeight())
         }
-        Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().height(if (kb) 50.dp else 64.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HoldButton("Klik kiri", Modifier.weight(1f), { pad.down("left") }, { pad.up("left") })
             HoldButton("Klik kanan", Modifier.weight(1f), { pad.down("right") }, { pad.up("right") })
             IconBox(Icons.Default.Mic, false) { startVoice() }
             IconBox(Icons.Default.Keyboard, kb) { kb = !kb }
-            IconBox(Icons.Default.Tune, false) { settings = true }
         }
         if (kb) KeyboardPanel(c)
     }
+}
 
-    if (settings) {
-        val scope = rememberCoroutineScope()
-        AlertDialog(
-            onDismissRequest = { settings = false },
-            title = { Text("Pengaturan trackpad") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Kecepatan kursor: ${"%.1f".format(sens)}", color = Ink)
-                    Slider(
-                        value = sens, valueRange = 0.5f..3.5f,
-                        onValueChange = { v -> scope.launch { Core.store.setPad(v, natural) } },
-                        colors = sliderColors(),
+@Composable
+fun PadSettingsDialog(onDismiss: () -> Unit) {
+    val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
+    val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pengaturan trackpad") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Kecepatan kursor: ${"%.1f".format(sens)}", color = Ink)
+                Slider(
+                    value = sens, valueRange = 0.5f..3.5f,
+                    onValueChange = { v -> scope.launch { Core.store.setPad(v, natural) } },
+                    colors = sliderColors(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Scroll natural (jari naik = halaman naik)", color = Ink, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = natural, onCheckedChange = { v -> scope.launch { Core.store.setPad(sens, v) } },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Ink),
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Scroll natural (jari naik = halaman naik)", color = Ink, modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = natural, onCheckedChange = { v -> scope.launch { Core.store.setPad(sens, v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Ink),
-                        )
-                    }
-                    Text("Ketuk = klik kiri · Ketuk 2 jari = klik kanan · Geser 2 jari = scroll · Ketuk lalu tahan & geser = seret.", color = Muted, fontSize = 12.sp)
                 }
-            },
-            confirmButton = { TextButton(onClick = { settings = false }) { Text("Selesai") } },
-        )
-    }
+                Text("Ketuk = klik kiri · Ketuk 2 jari = klik kanan · Geser 2 jari = scroll · Ketuk lalu tahan & geser = seret.", color = Muted, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Selesai") } },
+    )
 }
 
 @Composable
@@ -425,7 +429,7 @@ private fun KeyboardPanel(c: ConnectionManager) {
         tf = TextFieldValue(next, TextRange(next.length))
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             item { Pill("Ctrl", ctrl) { ctrl = !ctrl } }
             item { Pill("Alt", alt) { alt = !alt } }
@@ -440,13 +444,12 @@ private fun KeyboardPanel(c: ConnectionManager) {
         BasicTextField(
             value = tf,
             onValueChange = { onChange(it) },
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(16.dp).focusRequester(focus),
-            textStyle = TextStyle(color = Ink, fontSize = 18.sp),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Surf).padding(horizontal = 14.dp, vertical = 10.dp).focusRequester(focus),
+            textStyle = TextStyle(color = Ink, fontSize = 16.sp),
             cursorBrush = SolidColor(Ink),
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Send, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onSend = { key("Enter") }),
         )
-        Text("Ketikan langsung dikirim ke PC.", color = Muted, fontSize = 12.sp)
     }
 }

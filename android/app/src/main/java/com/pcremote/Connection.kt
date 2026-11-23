@@ -80,6 +80,7 @@ class ConnectionManager(
     val pcApps = MutableStateFlow<List<AppItem>?>(null)
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
     val outputs = MutableStateFlow<List<AudioOutput>>(emptyList())
+    val macroProg = MutableStateFlow(MacroProgress())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     private val base = OkHttpClient.Builder()
@@ -292,6 +293,16 @@ class ConnectionManager(
                     }
                 }
             }
+            "macro.state" -> macroProg.value = MacroProgress(
+                running = o.optBoolean("running"),
+                id = o.optString("id"),
+                name = o.optString("name"),
+                step = o.optInt("step", 0),
+                totalSteps = o.optInt("totalSteps", 0),
+                loop = o.optInt("loop", 1),
+                totalLoops = o.optInt("totalLoops", 1),
+                label = o.optString("label"),
+            )
             "err" -> errors.tryEmit(o.optString("msg"))
         }
     }
@@ -412,9 +423,14 @@ class ConnectionManager(
     }
 
     fun macroRun(m: Macro) = send("macro.run") {
+        put("id", m.id)
+        put("name", m.name)
         put("steps", JSONArray(m.steps.map { it.toJson() }))
         put("repeat", m.repeat)
     }
 
-    fun macroCancel() = send("macro.cancel")
+    fun macroCancel() {
+        macroProg.value = MacroProgress()
+        send("macro.cancel")
+    }
 }

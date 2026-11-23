@@ -50,6 +50,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -130,7 +131,6 @@ private fun MixerSection() {
                     Icon(Icons.Default.Speaker, null, tint = Ink, modifier = Modifier.size(18.dp))
                     Text("Perangkat Output Audio PC", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
-                Text("Ketuk untuk memindahkan output suara (Speaker ↔ Headset ↔ Monitor) tanpa buka pengaturan Windows.", color = Muted, fontSize = 12.sp)
                 outputs.forEach { out ->
                     val isHeadset = out.name.contains("head", ignoreCase = true) || out.name.contains("buds", ignoreCase = true) || out.name.contains("airpods", ignoreCase = true)
                     Row(
@@ -170,9 +170,8 @@ private fun MixerSection() {
                 }
             }
         }
-        Text("Atur volume tiap aplikasi di PC tanpa mengubah volume yang lain.", color = Muted, fontSize = 13.sp)
         if (items.isEmpty()) {
-            Text("Belum ada aplikasi yang memutar suara. Putar sesuatu di PC, daftar akan muncul otomatis.", color = Muted, fontSize = 13.sp)
+            Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp)
         }
         items.forEach { m -> key(m.pid) { MixerRow(m) } }
     }
@@ -250,8 +249,26 @@ private fun stepLabel(s: Step): String = when (s.kind) {
 }
 
 @Composable
+private fun FolderPill(name: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) Ink else Surf)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(Icons.Default.Folder, null, tint = if (selected) Bg else Ink, modifier = Modifier.size(16.dp))
+        Text("$name ($count)", color = if (selected) Bg else Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
 private fun MacroSection() {
     val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
+    val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<Macro?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -268,21 +285,64 @@ private fun MacroSection() {
     }
 
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        Text("Satu tombol menjalankan rangkaian aksi otomatis (aplikasi, web, hotkey, teks, perintah terminal, kontrol sistem & pengulangan). Tekan lama untuk mengubah.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Pill("Semua (${macros.size})", curFolder.isEmpty()) { curFolder = "" }
-            folders.forEach { f ->
-                val count = macros.count { it.folder.trim().equals(f, ignoreCase = true) }
-                Pill("📁 $f ($count)", curFolder.equals(f, ignoreCase = true)) { curFolder = f }
+        if (prog.running) {
+            val totalOps = (prog.totalSteps * prog.totalLoops).coerceAtLeast(1)
+            val doneOps = ((prog.loop - 1).coerceAtLeast(0) * prog.totalSteps + prog.step).coerceIn(0, totalOps)
+            val fraction = doneOps.toFloat() / totalOps.toFloat()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Surf)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Bolt, null, tint = Good, modifier = Modifier.size(18.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(prog.name.ifBlank { "Macro" }, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val stepInfo = buildString {
+                            append("Langkah ${prog.step}/${prog.totalSteps}")
+                            if (prog.totalLoops > 1) append(" · Putaran ${prog.loop}/${prog.totalLoops}")
+                            if (prog.label.isNotBlank()) append(" · ${prog.label}")
+                        }
+                        Text(stepInfo, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Surf2)
+                            .clickable {
+                                Core.conn.macroCancel()
+                                Core.toasts.tryEmit("Macro dihentikan")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.Stop, null, tint = Danger, modifier = Modifier.size(16.dp))
+                        Text("Stop", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    color = Ink,
+                    trackColor = Surf2,
+                )
             }
-            if (macros.isNotEmpty()) {
-                Pill("⏹ Stop", false) {
-                    Core.conn.macroCancel()
-                    Core.toasts.tryEmit("Macro dihentikan")
+        }
+        if (folders.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Pill("Semua (${macros.size})", curFolder.isEmpty()) { curFolder = "" }
+                folders.forEach { f ->
+                    val count = macros.count { it.folder.trim().equals(f, ignoreCase = true) }
+                    FolderPill(f, count, curFolder.equals(f, ignoreCase = true)) { curFolder = f }
                 }
             }
         }
@@ -294,14 +354,24 @@ private fun MacroSection() {
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(visibleMacros, key = { it.id }) { m ->
-                val sub = buildString {
-                    if (m.folder.isNotBlank() && curFolder.isEmpty()) append("${m.folder} · ")
-                    append("${m.steps.size} langkah")
-                    if (m.repeat > 1) append(" · ${m.repeat}×")
+                val isRunning = prog.running && prog.id == m.id
+                val sub = if (isRunning) {
+                    "Berjalan · ${prog.step}/${prog.totalSteps}"
+                } else {
+                    buildString {
+                        if (m.folder.isNotBlank() && curFolder.isEmpty()) append("${m.folder} · ")
+                        append("${m.steps.size} langkah")
+                        if (m.repeat > 1) append(" · ${m.repeat}×")
+                    }
                 }
-                Tile(m.name, Icons.Default.Bolt, Modifier.height(96.dp), sub = sub, onLong = { editing = m }) {
-                    Core.conn.macroRun(m)
-                    Core.toasts.tryEmit("Menjalankan ${m.name}…")
+                Tile(m.name, Icons.Default.Bolt, Modifier.height(96.dp), active = isRunning, sub = sub, onLong = { editing = m }) {
+                    if (isRunning) {
+                        Core.conn.macroCancel()
+                        Core.toasts.tryEmit("Macro dihentikan")
+                    } else {
+                        Core.conn.macroRun(m)
+                        Core.toasts.tryEmit("Menjalankan ${m.name}…")
+                    }
                 }
             }
             item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(96.dp)) { creating = true } }
@@ -601,7 +671,6 @@ private fun HotkeySection() {
     var creating by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        Text("Buat tombol pintasan sendiri (Ctrl / Alt / Shift / Win + huruf, angka, atau simbol) tanpa mengubah kode PC. Tekan lama untuk mengubah.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

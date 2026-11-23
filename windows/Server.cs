@@ -415,10 +415,19 @@ sealed class RemoteServer : IDisposable
             }
             case "macro.run":
                 if (r.TryGetProperty("steps", out var steps))
-                    macros.Run(steps, J.Int(r, "repeat", 1), msg => _ = SendAsync(c, new { t = "err", msg }));
+                {
+                    var mid = J.Str(r, "id") ?? "";
+                    var mname = J.Str(r, "name") ?? "Macro";
+                    macros.Run(
+                        mid, mname, steps, J.Int(r, "repeat", 1),
+                        st => Broadcast(MacroMsg(st)),
+                        msg => _ = SendAsync(c, new { t = "err", msg })
+                    );
+                }
                 break;
             case "macro.cancel":
                 macros.Cancel();
+                Broadcast(MacroMsg(new MacroState(false, "", "", 0, 0, 0, 0, "")));
                 break;
 
             case "unpair":
@@ -443,6 +452,11 @@ sealed class RemoteServer : IDisposable
         timerAction = s.TimerAction, timerSec = s.TimerSec,
     };
     static object ActiveMsg(ActiveApp a) => new { t = "active", proc = a.Proc, title = a.Title };
+    static object MacroMsg(MacroState s) => new
+    {
+        t = "macro.state", running = s.Running, id = s.Id, name = s.Name,
+        step = s.Step, totalSteps = s.TotalSteps, loop = s.Loop, totalLoops = s.TotalLoops, label = s.Label,
+    };
 
     static object MixerMsg()
     {

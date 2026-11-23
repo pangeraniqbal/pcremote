@@ -50,6 +50,16 @@ data class Macro(
     val folder: String = "",
     val repeat: Int = 1,
 )
+data class MacroProgress(
+    val running: Boolean = false,
+    val id: String = "",
+    val name: String = "",
+    val step: Int = 0,
+    val totalSteps: Int = 0,
+    val loop: Int = 1,
+    val totalLoops: Int = 1,
+    val label: String = "",
+)
 data class Saved(
     val serverId: String,
     val name: String,
