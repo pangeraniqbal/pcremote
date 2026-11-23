@@ -143,8 +143,16 @@ fun PadPage() {
     val pad = remember { PadSender(c) }
     pad.sens = sens
     pad.natural = natural
-    var kb by remember { mutableStateOf(false) }
+    var kb by Core.padKb
     val view = LocalView.current
+
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true            // layar tetap menyala saat memakai trackpad
+        onDispose {
+            view.keepScreenOn = false
+            Core.padKb.value = false
+        }
+    }
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -168,10 +176,6 @@ fun PadPage() {
         }
     }
 
-    DisposableEffect(Unit) {
-        view.keepScreenOn = true            // layar tetap menyala saat memakai trackpad
-        onDispose { view.keepScreenOn = false }
-    }
     LaunchedEffect(Unit) {
         while (isActive) {
             delay(16)

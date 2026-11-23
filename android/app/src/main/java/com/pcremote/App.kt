@@ -4,13 +4,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
@@ -82,28 +87,38 @@ private fun MainScreen() {
         }
     }
 
+    val hideBottomNav = Core.tab.intValue == 3 && Core.padKb.value
+
     Scaffold(
         containerColor = Bg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = { TopBar() },
         snackbarHost = { SnackbarHost(snack) },
         bottomBar = {
-            NavigationBar(containerColor = Surf) {
-                NAV.forEachIndexed { i, n ->
-                    NavigationBarItem(
-                        selected = Core.tab.intValue == i,
-                        onClick = { Core.tab.intValue = i },
-                        icon = { Icon(n.icon, n.label) },
-                        label = { Text(n.label, fontSize = 11.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Bg, selectedTextColor = Ink, indicatorColor = Ink,
-                            unselectedIconColor = Muted, unselectedTextColor = Muted,
-                        ),
-                    )
+            if (!hideBottomNav) {
+                NavigationBar(containerColor = Surf) {
+                    NAV.forEachIndexed { i, n ->
+                        NavigationBarItem(
+                            selected = Core.tab.intValue == i,
+                            onClick = { Core.tab.intValue = i },
+                            icon = { Icon(n.icon, n.label) },
+                            label = { Text(n.label, fontSize = 11.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Bg, selectedTextColor = Ink, indicatorColor = Ink,
+                                unselectedIconColor = Muted, unselectedTextColor = Muted,
+                            ),
+                        )
+                    }
                 }
             }
         },
     ) { pad ->
-        Box(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
+        val mod = if (hideBottomNav) {
+            Modifier.padding(pad).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).fillMaxSize()
+        } else {
+            Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()
+        }
+        Box(mod) {
             when (Core.tab.intValue) {
                 0 -> MusicPage()
                 1 -> AppsPage()

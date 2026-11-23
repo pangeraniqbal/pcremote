@@ -78,20 +78,15 @@ private fun decodeAppIcon(b64: String): ImageBitmap? {
 }
 
 @Composable
-private fun AppIconBadge(app: AppItem, size: Dp = 46.dp, fontSize: TextUnit = 20.sp) {
+private fun AppIconBadge(app: AppItem, size: Dp = 48.dp, fontSize: TextUnit = 20.sp) {
     val bmp = remember(app.icon) { decodeAppIcon(app.icon) }
     if (bmp != null) {
-        Box(
-            Modifier.size(size).clip(RoundedCornerShape(14.dp)).background(Surf2).padding(4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                bitmap = bmp,
-                contentDescription = app.name,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)),
-                contentScale = ContentScale.Fit,
-            )
-        }
+        Image(
+            bitmap = bmp,
+            contentDescription = app.name,
+            modifier = Modifier.size(size).clip(RoundedCornerShape(12.dp)),
+            contentScale = ContentScale.Fit,
+        )
     } else {
         Box(Modifier.size(size).clip(CircleShape).background(Ink), contentAlignment = Alignment.Center) {
             Text(

@@ -2,8 +2,10 @@ package com.pcremote
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -94,14 +96,14 @@ fun PcPage() {
     val displayBright = (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()).toInt()
     val wifiOn = sys.wifi == "on"
     val btOn = sys.bt == "on"
-    val powerMod = Modifier.height(116.dp)
+    val powerMod = Modifier.height(94.dp)
 
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Header("PC")
 
@@ -162,11 +164,11 @@ fun PcPage() {
         }
 
         // Wi-Fi & Bluetooth PC
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Tile(
                 label = "Wi-Fi",
                 icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
-                modifier = Modifier.height(104.dp).weight(1f),
+                modifier = Modifier.height(94.dp).weight(1f),
                 active = wifiOn,
                 sub = radioLabel(sys.wifi, sys.loaded),
             ) {
@@ -179,7 +181,7 @@ fun PcPage() {
             Tile(
                 label = "Bluetooth",
                 icon = if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
-                modifier = Modifier.height(104.dp).weight(1f),
+                modifier = Modifier.height(94.dp).weight(1f),
                 active = btOn,
                 sub = radioLabel(sys.bt, sys.loaded),
             ) {
@@ -188,48 +190,77 @@ fun PcPage() {
             }
         }
 
-        // Timer Mati Otomatis
+        // Timer Mati Otomatis (kompak: semua 5 tombol durasi tampil penuh tanpa terpotong)
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(14.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Timer, null, tint = if (timerActive) Good else Ink, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Timer, null, tint = if (timerActive) Good else Ink, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Timer Mati Otomatis", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     if (timerActive) {
                         val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
                         Text(
-                            "Aktif: $actLabel dalam ${fmtTime(remSec.toDouble())}",
-                            color = Good, fontSize = 12.sp,
+                            "$actLabel dalam ${fmtTime(remSec.toDouble())}",
+                            color = Good, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                         )
                     }
                 }
                 if (timerActive) {
-                    TextButton(
-                        onClick = { c.setPowerTimer("", 0); Core.toasts.tryEmit("Timer dibatalkan") },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) { Text("Batalkan", color = Danger, fontSize = 13.sp) }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Surf2)
+                            .clickable { c.setPowerTimer("", 0); Core.toasts.tryEmit("Timer dibatalkan") }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("Batalkan", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(12.dp)).background(Surf2).padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        listOf("sleep" to "Sleep", "shutdown" to "Shutdown").forEach { (id, label) ->
+                            val sel = timerMode == id
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (sel) Ink else Surf2)
+                                    .clickable { timerMode = id }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(label, color = if (sel) Bg else Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("Mode: Sleep", timerMode == "sleep") { timerMode = "sleep" }
-                Pill("Mode: Shutdown", timerMode == "shutdown") { timerMode = "shutdown" }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(15, 30, 60, 90, 120).forEach { min ->
-                    Pill("$min mnt", false) {
-                        c.setPowerTimer(timerMode, min)
-                        val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
-                        Core.toasts.tryEmit("Timer $label: $min menit")
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Surf2)
+                            .clickable {
+                                c.setPowerTimer(timerMode, min)
+                                val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
+                                Core.toasts.tryEmit("Timer $label: $min menit")
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("${min}m", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
         }
 
         // Daya PC (non-destruktif di atas, destruktif di bawah)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Tile("Lock", Icons.Default.Lock, powerMod.weight(1f)) {
                 c.power("lock")
                 Core.toasts.tryEmit("PC dikunci")
@@ -238,7 +269,7 @@ fun PcPage() {
                 confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Tile("Restart", Icons.Default.RestartAlt, powerMod.weight(1f)) {
                 confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
             }

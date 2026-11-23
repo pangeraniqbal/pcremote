@@ -86,29 +86,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-@Composable
-fun OtherTab() {
-    var sec by rememberSaveable { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Pill("App Mixer", sec == 0) { sec = 0 }
-            Pill("Macro", sec == 1) { sec = 1 }
-            Pill("Hotkey", sec == 2) { sec = 2 }
-        }
-        when (sec) {
-            0 -> MixerSection()
-            1 -> MacroSection()
-            else -> HotkeySection()
-        }
-    }
-}
-
 // ============================================================ App Mixer
 @Composable
-private fun MixerSection() {
+fun MixerSection() {
     val c = Core.conn
     val items by c.mixer.collectAsStateWithLifecycle()
     val outputs by c.outputs.collectAsStateWithLifecycle()
@@ -266,7 +246,7 @@ private fun FolderPill(name: String, count: Int, selected: Boolean, onClick: () 
 }
 
 @Composable
-private fun MacroSection() {
+fun MacroSection() {
     val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
     val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -664,48 +644,7 @@ fun HotkeyEditor(mods: List<String>, key: String, onChange: (List<String>, Strin
 }
 
 @Composable
-private fun HotkeySection() {
-    val keys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
-    val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf<Hotkey?>(null) }
-    var creating by remember { mutableStateOf(false) }
-
-    Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            items(keys) { h ->
-                Tile(h.label, Icons.Default.Keyboard, Modifier.height(96.dp), sub = comboText(h.mods, h.key), onLong = { editing = h }) {
-                    Core.conn.combo(h.key, *h.mods.toTypedArray())
-                }
-            }
-            item(key = "add_hotkey") { Tile("Hotkey baru", Icons.Default.Add, Modifier.height(96.dp)) { creating = true } }
-        }
-    }
-
-    if (creating || editing != null) {
-        val cur = editing
-        HotkeyDialog(
-            initial = cur,
-            onSave = { h ->
-                scope.launch { Core.store.setHotkeys(if (cur != null) keys.map { if (it == cur) h else it } else keys + h) }
-                creating = false; editing = null
-            },
-            onDelete = if (cur != null) ({
-                scope.launch { Core.store.setHotkeys(keys.filter { it != cur }) }
-                creating = false; editing = null
-            }) else null,
-            onDismiss = { creating = false; editing = null },
-        )
-    }
-}
-
-@Composable
-private fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
+fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
     var title by remember { mutableStateOf(initial?.label ?: "") }
     var mods by remember { mutableStateOf(initial?.mods ?: listOf("ctrl")) }
     var key by remember { mutableStateOf(initial?.key ?: "") }

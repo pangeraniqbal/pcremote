@@ -15,6 +15,7 @@ object Core {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val tab = mutableIntStateOf(0)
     val padSettings = mutableStateOf(false)
+    val padKb = mutableStateOf(false)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     fun init(ctx: Context) {

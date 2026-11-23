@@ -196,7 +196,7 @@ static class AudioController
 
     public static List<MixerItem> Mixer()
     {
-        var res = new Dictionary<uint, MixerItem>();
+        var res = new Dictionary<string, (MixerItem Item, bool Active)>(StringComparer.OrdinalIgnoreCase);
         lock (Gate)
         {
             try
@@ -214,17 +214,21 @@ static class AudioController
                         var s = ss[i];
                         if (s.IsSystemSoundsSession) continue;
                         uint pid = s.GetProcessID;
-                        if (pid == 0 || res.ContainsKey(pid)) continue;
-                        if (s.State == AudioSessionState.AudioSessionStateExpired) continue;
+                        if (pid == 0) continue;
+                        var st = s.State;
+                        if (st == AudioSessionState.AudioSessionStateExpired) continue;
+                        string name = ProcName((int)pid);
+                        bool isAct = st == AudioSessionState.AudioSessionStateActive;
+                        if (res.TryGetValue(name, out var prev) && (prev.Active || !isAct)) continue;
                         var sv = s.SimpleAudioVolume;
-                        res[pid] = new MixerItem((int)pid, ProcName((int)pid), (int)Math.Round(sv.Volume * 100), sv.Mute);
+                        res[name] = (new MixerItem((int)pid, name, (int)Math.Round(sv.Volume * 100), sv.Mute), isAct);
                     }
                     catch { }
                 }
             }
             catch { }
         }
-        return res.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        return res.Values.Select(x => x.Item).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     public static void SetApp(int pid, int? vol, bool? mute)
@@ -236,6 +240,7 @@ static class AudioController
                 using var en = new MMDeviceEnumerator();
                 using var d = Render(en);
                 if (d == null) return;
+                string targetName = ProcName(pid);
                 var sm = d.AudioSessionManager;
                 sm.RefreshSessions();
                 var ss = sm.Sessions;
@@ -244,7 +249,10 @@ static class AudioController
                     try
                     {
                         var s = ss[i];
-                        if ((int)s.GetProcessID != pid) continue;
+                        if (s.IsSystemSoundsSession) continue;
+                        int spid = (int)s.GetProcessID;
+                        if (spid == 0) continue;
+                        if (spid != pid && !string.Equals(ProcName(spid), targetName, StringComparison.OrdinalIgnoreCase)) continue;
                         if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
                         if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
                     }
