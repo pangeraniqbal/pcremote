@@ -76,6 +76,7 @@ class ConnectionManager(
     val media = MutableStateFlow(MediaInfo())
     val audio = MutableStateFlow(AudioInfo())
     val sys = MutableStateFlow(SysInfo())
+    val activeApp = MutableStateFlow(ActiveAppInfo())
     val pcApps = MutableStateFlow<List<AppItem>?>(null)
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -268,6 +269,7 @@ class ConnectionManager(
             )
             "audio" -> audio.value = AudioInfo(o.optInt("vol"), o.optBoolean("muted"), o.optString("mic", "none"))
             "sys" -> sys.value = SysInfo(o.optString("wifi", "none"), o.optString("bt", "none"), o.optInt("brightness", -1), true)
+            "active" -> activeApp.value = ActiveAppInfo(o.optString("proc"), o.optString("title"))
             "apps" -> pcApps.value = list(o.optJSONArray("items")) { AppItem(it.optString("id"), it.optString("name")) }
             "mixer" -> mixer.value = list(o.optJSONArray("items")) {
                 MixerItem(it.optInt("pid"), it.optString("name"), it.optInt("vol"), it.optBoolean("muted"))

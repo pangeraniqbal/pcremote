@@ -346,7 +346,7 @@ sealed class RemoteServer : IDisposable
                 var id = J.Str(r, "id") ?? "";
                 _ = Task.Run(async () =>
                 {
-                    try { Launcher.Launch(id); }
+                    try { Launcher.Launch(id); Kick(500); }
                     catch (Exception ex) { await SendAsync(c, new { t = "err", msg = "Gagal membuka aplikasi: " + ex.Message }); }
                 });
                 break;
@@ -355,6 +355,7 @@ sealed class RemoteServer : IDisposable
             // ---- keyboard & mouse (sinkron agar urutan terjaga)
             case "key.combo":
                 Input.Combo(J.StrList(r, "mods"), J.Str(r, "key"));
+                Kick(150);
                 break;
             case "key.text":
                 Input.Type(J.Int(r, "del"), J.Str(r, "ins"));
@@ -423,13 +424,16 @@ sealed class RemoteServer : IDisposable
 
     static object AudioMsg(AudioSnap a) => new { t = "audio", vol = a.Vol, muted = a.Muted, mic = a.Mic };
     static object SysMsg(SysSnap s) => new { t = "sys", wifi = s.Wifi, bt = s.Bt, brightness = s.Brightness };
+    static object ActiveMsg(ActiveApp a) => new { t = "active", proc = a.Proc, title = a.Title };
 
     async Task SendInitial(Client c)
     {
         var m = await media.SnapshotAsync();
         var a = await Task.Run(AudioController.Snapshot);
+        var act = WindowControl.GetActiveApp();
         await SendAsync(c, MediaMsg(m));
         await SendAsync(c, AudioMsg(a));
+        await SendAsync(c, ActiveMsg(act));
         _ = Task.Run(async () => await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())));
     }
 
@@ -457,6 +461,7 @@ sealed class RemoteServer : IDisposable
         MediaSnap? lastM = null;
         long lastMAt = 0;
         AudioSnap? lastA = null;
+        ActiveApp? lastAct = null;
         var ct = cts.Token;
 
         while (!ct.IsCancellationRequested)
@@ -476,7 +481,10 @@ sealed class RemoteServer : IDisposable
                     if (now - c.LastSeen > (c.Authed ? 20000 : 7000))
                         try { c.Ws.Abort(); } catch { }
 
-                if (!clients.Values.Any(c => c.Authed)) { lastM = null; lastA = null; continue; }
+                if (!clients.Values.Any(c => c.Authed)) { lastM = null; lastA = null; lastAct = null; continue; }
+
+                var act = WindowControl.GetActiveApp();
+                if (act != lastAct) { lastAct = act; Broadcast(ActiveMsg(act)); }
 
                 var m = await media.SnapshotAsync();
                 var a = await Task.Run(AudioController.Snapshot);

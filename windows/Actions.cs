@@ -162,13 +162,17 @@ sealed class MacroRunner
     }
 }
 
-/// <summary>Berpindah jendela (pengganti Alt+Tab yang tidak diblokir UIPI).</summary>
+record ActiveApp(string Proc, string Title);
+
+/// <summary>Berpindah jendela (pengganti Alt+Tab yang tidak diblokir UIPI) & deteksi aplikasi aktif untuk Apps Deck.</summary>
 static class WindowControl
 {
     static readonly object Gate = new();
     static List<IntPtr> cycle = new();
     static int cycleIdx;
     static long lastSwitch;
+    static uint lastPid;
+    static string lastProc = "";
 
     static bool IsAltTabWindow(IntPtr h, IntPtr shell)
     {
@@ -274,6 +278,46 @@ static class WindowControl
             lastSwitch = now;
         }
         BringToFront(target);
+    }
+
+    public static ActiveApp GetActiveApp()
+    {
+        try
+        {
+            var hwnd = ActiveRoot();
+            if (hwnd == IntPtr.Zero || hwnd == GetShellWindow()) return new ActiveApp("", "");
+
+            var sb = new System.Text.StringBuilder(256);
+            int len = GetWindowTextW(hwnd, sb, sb.Capacity);
+            string title = len > 0 ? sb.ToString() : "";
+
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == 0) return new ActiveApp("", title);
+
+            string proc;
+            lock (Gate)
+            {
+                if (pid == lastPid && lastProc.Length > 0)
+                {
+                    proc = lastProc;
+                }
+                else
+                {
+                    try
+                    {
+                        using var p = Process.GetProcessById((int)pid);
+                        proc = (p.ProcessName ?? "").ToLowerInvariant();
+                    }
+                    catch { proc = ""; }
+                    lastPid = pid;
+                    lastProc = proc;
+                }
+            }
+            if (proc is "progman" or "workerw" || (proc == "explorer" && (title.Length == 0 || title == "Program Manager")))
+                return new ActiveApp("", "");
+            return new ActiveApp(proc, title);
+        }
+        catch { return new ActiveApp("", ""); }
     }
 }
 

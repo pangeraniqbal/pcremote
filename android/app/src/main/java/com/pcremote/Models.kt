@@ -22,6 +22,7 @@ data class MediaInfo(
 
 data class AudioInfo(val vol: Int = 0, val muted: Boolean = false, val mic: String = "none")
 data class SysInfo(val wifi: String = "", val bt: String = "", val brightness: Int = -1, val loaded: Boolean = false)
+data class ActiveAppInfo(val proc: String = "", val title: String = "")
 data class MixerItem(val pid: Int, val name: String, val vol: Int, val muted: Boolean)
 data class AppItem(val id: String, val name: String)
 data class Hotkey(val label: String, val mods: List<String>, val key: String)
