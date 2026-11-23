@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Diagnostics;
+using System.Drawing.Imaging;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -35,6 +36,11 @@ static class J
 
 static class Power
 {
+    static readonly object Gate = new();
+    static CancellationTokenSource? timerCts;
+    static string timerAction = "";
+    static long timerEndTick;
+
     public static void Do(string action)
     {
         switch (action)
@@ -46,19 +52,140 @@ static class Power
         }
     }
 
+    public static (string Action, int RemSec) Status()
+    {
+        lock (Gate)
+        {
+            if (timerCts == null || string.IsNullOrEmpty(timerAction)) return ("", 0);
+            long remMs = timerEndTick - Environment.TickCount64;
+            if (remMs <= 0) return ("", 0);
+            return (timerAction, (int)Math.Ceiling(remMs / 1000.0));
+        }
+    }
+
+    public static void Schedule(string action, int minutes, Action? onChanged = null)
+    {
+        CancellationTokenSource? cts = null;
+        lock (Gate)
+        {
+            try { timerCts?.Cancel(); timerCts?.Dispose(); } catch { }
+            timerCts = null;
+            if (minutes <= 0 || action is not ("sleep" or "shutdown" or "restart" or "lock"))
+            {
+                timerAction = "";
+                timerEndTick = 0;
+            }
+            else
+            {
+                minutes = Math.Clamp(minutes, 1, 720);
+                cts = new CancellationTokenSource();
+                timerCts = cts;
+                timerAction = action;
+                timerEndTick = Environment.TickCount64 + minutes * 60_000L;
+            }
+        }
+        onChanged?.Invoke();
+        if (cts == null) return;
+
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromMinutes(minutes), token);
+                lock (Gate)
+                {
+                    if (timerCts == cts)
+                    {
+                        timerCts = null;
+                        timerAction = "";
+                        timerEndTick = 0;
+                    }
+                }
+                onChanged?.Invoke();
+                Do(action);
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
     static void Run(string args) =>
         Process.Start(new ProcessStartInfo("shutdown.exe", args) { UseShellExecute = false, CreateNoWindow = true });
 }
 
-record AppEntry(string Id, string Name);
+record AppEntry(string Id, string Name, string Icon);
 
 static class Launcher
 {
     static List<AppEntry>? cache;
     static DateTime cachedAt;
     static readonly object Gate = new();
+    static readonly Dictionary<string, string> IconCache = new();
+    static Guid ImageFactoryGuid = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
 
-    /// <summary>Daftar semua aplikasi (desktop + Store) seperti di menu Start, via shell:AppsFolder.</summary>
+    static string ExtractIconBase64(string id)
+    {
+        if (IconCache.TryGetValue(id, out var cached)) return cached;
+        string b64 = "";
+        IShellItemImageFactory? factory = null;
+        IntPtr hbmp = IntPtr.Zero;
+        try
+        {
+            string parsePath = (File.Exists(id) || Directory.Exists(id)) ? id : @"shell:AppsFolder\" + id;
+            int hr = SHCreateItemFromParsingName(parsePath, IntPtr.Zero, ref ImageFactoryGuid, out factory);
+            if (hr == 0 && factory != null)
+            {
+                // 0x4 = SIIGBF_ICONONLY
+                if (factory.GetImage(new SIZE { cx = 44, cy = 44 }, 0x4, out hbmp) == 0 && hbmp != IntPtr.Zero)
+                {
+                    b64 = HBitmapToPngBase64(hbmp);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            if (hbmp != IntPtr.Zero) DeleteObject(hbmp);
+            if (factory != null && Marshal.IsComObject(factory)) Marshal.ReleaseComObject(factory);
+        }
+        if (IconCache.Count < 400) IconCache[id] = b64;
+        return b64;
+    }
+
+    static string HBitmapToPngBase64(IntPtr hbmp)
+    {
+        try
+        {
+            if (GetObject(hbmp, Marshal.SizeOf<BITMAP>(), out var bm) > 0 &&
+                bm.bmBitsPixel == 32 && bm.bmWidth > 0 && bm.bmHeight > 0 && bm.bmWidth <= 256 && bm.bmHeight <= 256)
+            {
+                int size = bm.bmWidthBytes * bm.bmHeight;
+                var raw = new byte[size];
+                if (GetBitmapBits(hbmp, size, raw) > 0)
+                {
+                    using var bmp = new Bitmap(bm.bmWidth, bm.bmHeight, PixelFormat.Format32bppArgb);
+                    var rect = new Rectangle(0, 0, bm.bmWidth, bm.bmHeight);
+                    var data = bmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        for (int y = 0; y < bm.bmHeight; y++)
+                            Marshal.Copy(raw, y * bm.bmWidthBytes, data.Scan0 + y * data.Stride, Math.Min(bm.bmWidthBytes, data.Stride));
+                    }
+                    finally { bmp.UnlockBits(data); }
+                    using var ms = new MemoryStream();
+                    bmp.Save(ms, ImageFormat.Png);
+                    return Convert.ToBase64String(ms.ToArray());
+                }
+            }
+            using var fallback = Image.FromHbitmap(hbmp);
+            using var ms2 = new MemoryStream();
+            fallback.Save(ms2, ImageFormat.Png);
+            return Convert.ToBase64String(ms2.ToArray());
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>Daftar semua aplikasi (desktop + Store) seperti di menu Start, via shell:AppsFolder beserta ikon asli.</summary>
     public static List<AppEntry> Scan(bool force)
     {
         lock (Gate)
@@ -74,6 +201,7 @@ static class Launcher
                     dynamic folder = shell.NameSpace("shell:AppsFolder");
                     dynamic items = folder.Items();
                     int n = items.Count;
+                    var seen = new HashSet<string>();
                     for (int i = 0; i < n; i++)
                     {
                         try
@@ -81,8 +209,8 @@ static class Launcher
                             dynamic it = items.Item(i);
                             string name = it.Name;
                             string path = it.Path;
-                            if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(path))
-                                list.Add(new AppEntry(path, name));
+                            if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(path) && seen.Add(path))
+                                list.Add(new AppEntry(path, name, ExtractIconBase64(path)));
                         }
                         catch { }
                     }
@@ -93,8 +221,7 @@ static class Launcher
             t.IsBackground = true;
             t.Start();
             t.Join(20000);
-            cache = list.GroupBy(a => a.Id).Select(g => g.First())
-                        .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            cache = list.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
             cachedAt = DateTime.UtcNow;
             return cache;
         }
@@ -114,16 +241,21 @@ static class Launcher
         if (Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps))
             Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
     }
+    public static void Cmd(string cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd) || cmd.Length > 1024) return;
+        Process.Start(new ProcessStartInfo("cmd.exe", "/c " + cmd) { UseShellExecute = false, CreateNoWindow = true });
+    }
 }
 
-/// <summary>Menjalankan macro (rangkaian langkah + jeda) di sisi PC supaya tetap jalan walau HP terputus.</summary>
+/// <summary>Menjalankan macro (rangkaian langkah + jeda + pengulangan) di sisi PC supaya tetap jalan walau HP terputus.</summary>
 sealed class MacroRunner
 {
     CancellationTokenSource? cts;
 
     public void Cancel() => cts?.Cancel();
 
-    public void Run(JsonElement steps, Action<string> onError)
+    public void Run(JsonElement steps, int repeat, Action<string> onError)
     {
         if (steps.ValueKind != JsonValueKind.Array) return;
         var list = new List<JsonElement>();
@@ -132,6 +264,7 @@ sealed class MacroRunner
             if (list.Count >= 50) break;
             list.Add(e.Clone());   // wajib Clone: JsonDocument asal akan di-dispose
         }
+        repeat = Math.Clamp(repeat, 1, 50);
 
         var local = new CancellationTokenSource();
         Interlocked.Exchange(ref cts, local)?.Cancel();
@@ -141,24 +274,56 @@ sealed class MacroRunner
         {
             try
             {
-                foreach (var s in list)
+                for (int r = 0; r < repeat; r++)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    var k = J.Str(s, "k");
-                    switch (k)
+                    foreach (var s in list)
                     {
-                        case "launch": Launcher.Launch(J.Str(s, "v") ?? ""); break;
-                        case "url": Launcher.Url(J.Str(s, "v") ?? ""); break;
-                        case "key": Input.Combo(J.StrList(s, "mods"), J.Str(s, "key")); break;
-                        case "text": Input.Type(0, J.Str(s, "v")); break;
-                        case "delay": await Task.Delay(Math.Clamp(J.Int(s, "ms"), 0, 60000), ct); break;
+                        ct.ThrowIfCancellationRequested();
+                        var k = J.Str(s, "k");
+                        switch (k)
+                        {
+                            case "launch": Launcher.Launch(J.Str(s, "v") ?? ""); break;
+                            case "url": Launcher.Url(J.Str(s, "v") ?? ""); break;
+                            case "cmd": Launcher.Cmd(J.Str(s, "v") ?? ""); break;
+                            case "key": Input.Combo(J.StrList(s, "mods"), J.Str(s, "key")); break;
+                            case "text":
+                                Input.Type(0, J.Str(s, "v"));
+                                if (J.Str(s, "key") == "enter")
+                                {
+                                    await Task.Delay(60, ct);
+                                    Input.Combo(null, "Enter");
+                                }
+                                break;
+                            case "sys":
+                                ExecSysStep(J.Str(s, "v") ?? "", J.Int(s, "ms", 50));
+                                break;
+                            case "delay": await Task.Delay(Math.Clamp(J.Int(s, "ms"), 0, 60000), ct); break;
+                        }
+                        if (k != "delay") await Task.Delay(150, ct);
                     }
-                    if (k != "delay") await Task.Delay(150, ct);
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { onError("Macro gagal: " + ex.Message); }
         });
+    }
+
+    static void ExecSysStep(string act, int val)
+    {
+        switch (act)
+        {
+            case "playpause": Input.Combo(null, "MediaPlayPause"); break;
+            case "next": Input.Combo(null, "MediaNext"); break;
+            case "prev": Input.Combo(null, "MediaPrev"); break;
+            case "mute": AudioController.ToggleMute(); break;
+            case "mic_toggle": AudioController.ToggleMic(); break;
+            case "vol_set": AudioController.SetVolume(val); break;
+            case "bright_set": SystemControl.QueueBrightness(val); break;
+            case "win_switch": WindowControl.Switch(false); break;
+            case "desktop": Input.Combo(new[] { "win" }, "D"); break;
+            case "lock": Power.Do("lock"); break;
+            case "sleep": Power.Do("sleep"); break;
+        }
     }
 }
 
@@ -321,7 +486,7 @@ static class WindowControl
     }
 }
 
-record SysSnap(string Wifi, string Bt, int Brightness);
+record SysSnap(string Wifi, string Bt, int Brightness, string TimerAction, int TimerSec);
 
 /// <summary>Kontrol Wi-Fi, Bluetooth (WinRT Radio API) & kecerahan layar (WMI laptop + DDC/CI monitor eksternal + Gamma fallback).</summary>
 static class SystemControl
@@ -355,7 +520,8 @@ static class SystemControl
         catch { }
 
         int brightness = await Task.Run(GetBrightness);
-        return new SysSnap(wifi, bt, brightness);
+        var (tAct, tSec) = Power.Status();
+        return new SysSnap(wifi, bt, brightness, tAct, tSec);
     }
 
     public static Task<(bool Ok, string? Err)> ToggleWifiAsync() => ToggleRadioAsync(RadioKind.WiFi, "Wi-Fi");

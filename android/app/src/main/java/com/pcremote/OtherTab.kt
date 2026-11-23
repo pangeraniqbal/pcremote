@@ -1,6 +1,7 @@
 package com.pcremote
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -29,8 +32,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -102,6 +110,7 @@ fun OtherTab() {
 private fun MixerSection() {
     val c = Core.conn
     val items by c.mixer.collectAsStateWithLifecycle()
+    val outputs by c.outputs.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         while (true) {
             c.send("mixer.get")
@@ -112,6 +121,55 @@ private fun MixerSection() {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (outputs.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Speaker, null, tint = Ink, modifier = Modifier.size(18.dp))
+                    Text("Perangkat Output Audio PC", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+                Text("Ketuk untuk memindahkan output suara (Speaker ↔ Headset ↔ Monitor) tanpa buka pengaturan Windows.", color = Muted, fontSize = 12.sp)
+                outputs.forEach { out ->
+                    val isHeadset = out.name.contains("head", ignoreCase = true) || out.name.contains("buds", ignoreCase = true) || out.name.contains("airpods", ignoreCase = true)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (out.active) Ink else Surf2)
+                            .clickable {
+                                if (!out.active) {
+                                    c.setAudioOutput(out.id)
+                                    Core.toasts.tryEmit("Output audio: ${out.name}")
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            if (isHeadset) Icons.Default.Headphones else Icons.Default.Speaker,
+                            null,
+                            tint = if (out.active) Bg else Ink,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            out.name,
+                            color = if (out.active) Bg else Ink,
+                            fontWeight = if (out.active) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (out.active) {
+                            Icon(Icons.Default.Check, null, tint = Bg, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
         Text("Atur volume tiap aplikasi di PC tanpa mengubah volume yang lain.", color = Muted, fontSize = 13.sp)
         if (items.isEmpty()) {
             Text("Belum ada aplikasi yang memutar suara. Putar sesuatu di PC, daftar akan muncul otomatis.", color = Muted, fontSize = 13.sp)
@@ -151,11 +209,29 @@ private fun MixerRow(m: MixerItem) {
 }
 
 // ============================================================ Macro
+private val SYS_ACTIONS = listOf(
+    "playpause" to "Play / Pause Media",
+    "next" to "Lagu / Video Berikutnya",
+    "prev" to "Lagu / Video Sebelumnya",
+    "mute" to "Mute / Unmute Audio PC",
+    "mic_toggle" to "Mute / Unmute Mikrofon PC",
+    "vol_set" to "Set Volume PC (%)",
+    "bright_set" to "Set Kecerahan Layar (%)",
+    "win_switch" to "Pindah Jendela (Alt+Tab)",
+    "desktop" to "Tampilkan Desktop",
+    "lock" to "Kunci Layar PC (Lock)",
+    "sleep" to "Tidurkan PC (Sleep)",
+)
+
+private val QUICK_FOLDERS = listOf("Kerja", "Coding", "Media", "Gaming", "Stream")
+
 private fun validStep(s: Step): Boolean = when (s.kind) {
     "launch" -> s.v.isNotBlank()
     "url" -> s.v.startsWith("http://") || s.v.startsWith("https://")
     "text" -> s.v.isNotEmpty()
     "key" -> canonicalKey(s.key) != null
+    "cmd" -> s.v.isNotBlank()
+    "sys" -> SYS_ACTIONS.any { it.first == s.v }
     "delay" -> true
     else -> false
 }
@@ -163,8 +239,13 @@ private fun validStep(s: Step): Boolean = when (s.kind) {
 private fun stepLabel(s: Step): String = when (s.kind) {
     "launch" -> "Buka " + s.name.ifBlank { "aplikasi" }
     "url" -> "Buka " + s.v
-    "text" -> "Ketik teks"
+    "text" -> if (s.key == "enter") "Ketik teks + Enter" else "Ketik teks"
     "key" -> "Hotkey " + comboText(s.mods, s.key)
+    "cmd" -> "Perintah: " + s.v.take(28)
+    "sys" -> {
+        val label = SYS_ACTIONS.firstOrNull { it.first == s.v }?.second ?: s.v
+        if (s.v == "vol_set" || s.v == "bright_set") "$label (${s.ms.coerceIn(0, 100)}%)" else label
+    }
     else -> "Jeda ${s.ms} ms"
 }
 
@@ -174,9 +255,37 @@ private fun MacroSection() {
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<Macro?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var curFolder by rememberSaveable { mutableStateOf("") }
+
+    val folders = remember(macros) {
+        macros.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+    }
+    LaunchedEffect(folders) {
+        if (curFolder.isNotEmpty() && curFolder !in folders) curFolder = ""
+    }
+    val visibleMacros = remember(macros, curFolder) {
+        if (curFolder.isEmpty()) macros else macros.filter { it.folder.trim().equals(curFolder, ignoreCase = true) }
+    }
 
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        Text("Satu tombol menjalankan rangkaian aksi berurutan dengan jeda. Tekan lama untuk mengubah.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
+        Text("Satu tombol menjalankan rangkaian aksi otomatis (aplikasi, web, hotkey, teks, perintah terminal, kontrol sistem & pengulangan). Tekan lama untuk mengubah.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Pill("Semua (${macros.size})", curFolder.isEmpty()) { curFolder = "" }
+            folders.forEach { f ->
+                val count = macros.count { it.folder.trim().equals(f, ignoreCase = true) }
+                Pill("📁 $f ($count)", curFolder.equals(f, ignoreCase = true)) { curFolder = f }
+            }
+            if (macros.isNotEmpty()) {
+                Pill("⏹ Stop", false) {
+                    Core.conn.macroCancel()
+                    Core.toasts.tryEmit("Macro dihentikan")
+                }
+            }
+        }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -184,8 +293,13 @@ private fun MacroSection() {
             contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            items(macros, key = { it.id }) { m ->
-                Tile(m.name, Icons.Default.Bolt, Modifier.height(96.dp), sub = "${m.steps.size} langkah", onLong = { editing = m }) {
+            items(visibleMacros, key = { it.id }) { m ->
+                val sub = buildString {
+                    if (m.folder.isNotBlank() && curFolder.isEmpty()) append("${m.folder} · ")
+                    append("${m.steps.size} langkah")
+                    if (m.repeat > 1) append(" · ${m.repeat}×")
+                }
+                Tile(m.name, Icons.Default.Bolt, Modifier.height(96.dp), sub = sub, onLong = { editing = m }) {
                     Core.conn.macroRun(m)
                     Core.toasts.tryEmit("Menjalankan ${m.name}…")
                 }
@@ -219,6 +333,8 @@ private data class EditStep(val uid: String = UUID.randomUUID().toString(), val 
 @Composable
 private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
+    var folder by remember { mutableStateOf(initial?.folder ?: "") }
+    var repeat by remember { mutableIntStateOf(initial?.repeat ?: 1) }
     val steps = remember {
         mutableStateListOf<EditStep>().also { l ->
             initial?.steps?.forEach { l.add(EditStep(step = it)) }
@@ -259,7 +375,7 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                             val clean = steps.map { it.step }.filter { validStep(it) }.map { st ->
                                 if (st.kind == "key") st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods)) else st
                             }
-                            onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.ifBlank { "Macro" }, clean))
+                            onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.ifBlank { "Macro" }, clean, folder.trim(), repeat.coerceIn(1, 50)))
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Ink, contentColor = Bg,
@@ -267,14 +383,36 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                         ),
                     ) { Text("Simpan") }
                 }
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it }, label = { Text("Nama macro") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it }, label = { Text("Nama macro") },
+                        singleLine = true, modifier = Modifier.weight(1.2f),
+                    )
+                    OutlinedTextField(
+                        value = folder, onValueChange = { folder = it.take(20) }, label = { Text("Folder / Grup") },
+                        singleLine = true, modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Folder:", color = Muted, fontSize = 12.sp)
+                    QUICK_FOLDERS.forEach { f ->
+                        Pill(f, folder.equals(f, ignoreCase = true)) {
+                            folder = if (folder.equals(f, ignoreCase = true)) "" else f
+                        }
+                    }
+                    Text(" · Ulangi:", color = Muted, fontSize = 12.sp)
+                    listOf(1, 2, 3, 5, 10).forEach { r ->
+                        Pill("${r}×", repeat == r) { repeat = r }
+                    }
+                }
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 10.dp)
+                        .padding(top = 8.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Surf)
                         .padding(12.dp),
@@ -298,6 +436,8 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                         Pill("+ URL", false) { addStep(Step("url", v = "https://")) }
                         Pill("+ Hotkey", false) { addStep(Step("key", mods = listOf("ctrl"))) }
                         Pill("+ Teks", false) { addStep(Step("text")) }
+                        Pill("+ Perintah", false) { addStep(Step("cmd")) }
+                        Pill("+ Sistem/Media", false) { addStep(Step("sys", v = "playpause", ms = 50)) }
                         Pill("+ Jeda", false) { addStep(Step("delay", ms = 1000)) }
                     }
                 }
@@ -359,10 +499,57 @@ private fun StepRow(
             IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Hapus langkah", tint = Danger) }
         }
         when (s.kind) {
-            "launch" -> OutlinedButton(onClick = onPickApp) { Text(if (s.name.isBlank()) "Pilih aplikasi dari PC" else "Ganti aplikasi") }
+            "launch" -> OutlinedButton(onClick = onPickApp) { Text(if (s.name.isBlank()) "Pilih aplikasi dari PC" else "Ganti aplikasi (${s.name})") }
             "url" -> OutlinedTextField(value = s.v, onValueChange = { onChange(s.copy(v = it)) }, label = { Text("Alamat (http/https)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-            "text" -> OutlinedTextField(value = s.v, onValueChange = { onChange(s.copy(v = it)) }, label = { Text("Teks yang diketik") }, modifier = Modifier.fillMaxWidth())
+            "text" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(value = s.v, onValueChange = { onChange(s.copy(v = it)) }, label = { Text("Teks yang diketik") }, modifier = Modifier.fillMaxWidth())
+                FilterChip(
+                    selected = s.key == "enter",
+                    onClick = { onChange(s.copy(key = if (s.key == "enter") "" else "enter")) },
+                    label = { Text("Tekan Enter otomatis setelah mengetik") },
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Ink, selectedLabelColor = Bg),
+                )
+            }
             "key" -> HotkeyEditor(s.mods, s.key) { m, k -> onChange(s.copy(mods = m, key = k)) }
+            "cmd" -> OutlinedTextField(
+                value = s.v,
+                onValueChange = { onChange(s.copy(v = it)) },
+                label = { Text("Perintah CMD / PowerShell (mis. notepad, calc, code .)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            "sys" -> {
+                var openSys by remember { mutableStateOf(false) }
+                val curLabel = SYS_ACTIONS.firstOrNull { it.first == s.v }?.second ?: "Pilih aksi sistem"
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box {
+                        OutlinedButton(onClick = { openSys = true }) { Text(curLabel) }
+                        DropdownMenu(expanded = openSys, onDismissRequest = { openSys = false }) {
+                            SYS_ACTIONS.forEach { (id, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        onChange(s.copy(v = id, ms = if (s.ms in 0..100) s.ms else 50))
+                                        openSys = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (s.v == "vol_set" || s.v == "bright_set") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Nilai: ${s.ms.coerceIn(0, 100)}%", color = Ink, fontSize = 13.sp)
+                            Slider(
+                                value = s.ms.coerceIn(0, 100).toFloat(),
+                                onValueChange = { onChange(s.copy(ms = it.toInt())) },
+                                valueRange = 0f..100f,
+                                colors = sliderColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
             "delay" -> OutlinedTextField(
                 value = s.ms.toString(),
                 onValueChange = { t -> onChange(s.copy(ms = t.filter { it.isDigit() }.take(5).toIntOrNull()?.coerceAtMost(60000) ?: 0)) },

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 
@@ -6,6 +7,43 @@ namespace PCRemote;
 
 record AudioSnap(int Vol, bool Muted, string Mic);
 record MixerItem(int Pid, string Name, int Vol, bool Muted);
+record AudioOutputItem(string Id, string Name, bool Active);
+
+[ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")]
+class PolicyConfigClient { }
+
+[ComImport, Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPolicyConfig
+{
+    [PreserveSig] int GetMixFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr fmt);
+    [PreserveSig] int GetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, int def, IntPtr fmt);
+    [PreserveSig] int ResetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id);
+    [PreserveSig] int SetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr eFmt, IntPtr mFmt);
+    [PreserveSig] int GetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, int def, IntPtr p1, IntPtr p2);
+    [PreserveSig] int SetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr p);
+    [PreserveSig] int GetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr mode);
+    [PreserveSig] int SetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr mode);
+    [PreserveSig] int GetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int bFx, IntPtr key, IntPtr pv);
+    [PreserveSig] int SetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int bFx, IntPtr key, IntPtr pv);
+    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+    [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string id, int vis);
+}
+
+[ComImport, Guid("568b9108-44bf-40b4-9006-86afe5b5a620"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPolicyConfigVista
+{
+    [PreserveSig] int GetMixFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr fmt);
+    [PreserveSig] int GetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, int def, IntPtr fmt);
+    [PreserveSig] int SetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr eFmt, IntPtr mFmt);
+    [PreserveSig] int GetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, int def, IntPtr p1, IntPtr p2);
+    [PreserveSig] int SetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr p);
+    [PreserveSig] int GetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr mode);
+    [PreserveSig] int SetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr mode);
+    [PreserveSig] int GetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int bFx, IntPtr key, IntPtr pv);
+    [PreserveSig] int SetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int bFx, IntPtr key, IntPtr pv);
+    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+    [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string id, int vis);
+}
 
 /// <summary>
 /// Volume master, mute mic semua perangkat, dan mixer per-aplikasi (Core Audio / WASAPI).
@@ -214,6 +252,72 @@ static class AudioController
                 }
             }
             catch { }
+        }
+    }
+
+    // ---- Perangkat output audio (Speaker / Headset Bluetooth / Monitor) ----
+    public static List<AudioOutputItem> Outputs()
+    {
+        var list = new List<AudioOutputItem>();
+        lock (Gate)
+        {
+            try
+            {
+                using var en = new MMDeviceEnumerator();
+                string defId = "";
+                using (var def = Render(en))
+                {
+                    if (def != null) defId = def.ID ?? "";
+                }
+                var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+                foreach (var d in devs)
+                {
+                    try
+                    {
+                        string id = d.ID ?? "";
+                        string name = d.FriendlyName ?? "";
+                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(name))
+                            list.Add(new AudioOutputItem(id, name, string.Equals(id, defId, StringComparison.OrdinalIgnoreCase)));
+                    }
+                    catch { }
+                    finally { d.Dispose(); }
+                }
+            }
+            catch { }
+        }
+        return list.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static bool SetOutput(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        lock (Gate)
+        {
+            object? obj = null;
+            try
+            {
+                obj = new PolicyConfigClient();
+                if (obj is IPolicyConfig pc)
+                {
+                    pc.SetDefaultEndpoint(id, 0);
+                    pc.SetDefaultEndpoint(id, 1);
+                    pc.SetDefaultEndpoint(id, 2);
+                    return true;
+                }
+                if (obj is IPolicyConfigVista pv)
+                {
+                    pv.SetDefaultEndpoint(id, 0);
+                    pv.SetDefaultEndpoint(id, 1);
+                    pv.SetDefaultEndpoint(id, 2);
+                    return true;
+                }
+                return false;
+            }
+            catch { return false; }
+            finally
+            {
+                if (obj != null && Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj);
+            }
         }
     }
 }

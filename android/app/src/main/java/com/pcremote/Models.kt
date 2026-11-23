@@ -21,20 +21,35 @@ data class MediaInfo(
 )
 
 data class AudioInfo(val vol: Int = 0, val muted: Boolean = false, val mic: String = "none")
-data class SysInfo(val wifi: String = "", val bt: String = "", val brightness: Int = -1, val loaded: Boolean = false)
+data class SysInfo(
+    val wifi: String = "",
+    val bt: String = "",
+    val brightness: Int = -1,
+    val timerAction: String = "",
+    val timerSec: Int = 0,
+    val timerAt: Long = 0L,
+    val loaded: Boolean = false,
+)
 data class ActiveAppInfo(val proc: String = "", val title: String = "")
 data class MixerItem(val pid: Int, val name: String, val vol: Int, val muted: Boolean)
-data class AppItem(val id: String, val name: String)
+data class AudioOutput(val id: String, val name: String, val active: Boolean)
+data class AppItem(val id: String, val name: String, val icon: String = "")
 data class Hotkey(val label: String, val mods: List<String>, val key: String)
 data class Step(
-    val kind: String,                       // launch | url | key | text | delay
+    val kind: String,                       // launch | url | cmd | key | text | sys | delay
     val v: String = "",
     val name: String = "",
     val mods: List<String> = emptyList(),
     val key: String = "",
     val ms: Int = 1000,
 )
-data class Macro(val id: String, val name: String, val steps: List<Step>)
+data class Macro(
+    val id: String,
+    val name: String,
+    val steps: List<Step>,
+    val folder: String = "",
+    val repeat: Int = 1,
+)
 data class Saved(
     val serverId: String,
     val name: String,

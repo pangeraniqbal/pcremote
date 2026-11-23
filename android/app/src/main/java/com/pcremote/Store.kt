@@ -72,12 +72,12 @@ class Store(private val ctx: Context) {
 
     // ---- aplikasi
     val apps: Flow<List<AppItem>> = ctx.ds.data.map { p ->
-        objs(p[K.APPS]).map { AppItem(it.optString("id"), it.optString("name")) }
+        objs(p[K.APPS]).map { AppItem(it.optString("id"), it.optString("name"), it.optString("icon")) }
     }
 
     suspend fun setApps(l: List<AppItem>) {
         ctx.ds.edit { p ->
-            p[K.APPS] = JSONArray(l.map { JSONObject().put("id", it.id).put("name", it.name) }).toString()
+            p[K.APPS] = JSONArray(l.map { JSONObject().put("id", it.id).put("name", it.name).put("icon", it.icon) }).toString()
         }
     }
 
@@ -99,8 +99,11 @@ class Store(private val ctx: Context) {
         objs(p[K.MACROS]).map { o ->
             val st = o.optJSONArray("steps")
             Macro(
-                o.optString("id"), o.optString("name"),
-                if (st == null) emptyList() else (0 until st.length()).map { st.getJSONObject(it).toStep() },
+                id = o.optString("id"),
+                name = o.optString("name"),
+                steps = if (st == null) emptyList() else (0 until st.length()).map { st.getJSONObject(it).toStep() },
+                folder = o.optString("folder"),
+                repeat = o.optInt("repeat", 1).coerceIn(1, 50),
             )
         }
     }
@@ -108,7 +111,12 @@ class Store(private val ctx: Context) {
     suspend fun setMacros(l: List<Macro>) {
         ctx.ds.edit { p ->
             p[K.MACROS] = JSONArray(l.map {
-                JSONObject().put("id", it.id).put("name", it.name).put("steps", JSONArray(it.steps.map { s -> s.toJson() }))
+                JSONObject()
+                    .put("id", it.id)
+                    .put("name", it.name)
+                    .put("folder", it.folder)
+                    .put("repeat", it.repeat)
+                    .put("steps", JSONArray(it.steps.map { s -> s.toJson() }))
             }).toString()
         }
     }

@@ -2,8 +2,10 @@ package com.pcremote
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
@@ -39,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 
 private fun radioLabel(state: String, loaded: Boolean): String = when {
     !loaded && state.isEmpty() -> "Memuat…"
@@ -64,6 +69,21 @@ fun PcPage() {
     LaunchedEffect(st) {
         if (st is Conn.Online) c.requestSys()
     }
+
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(sys.timerSec, sys.timerAt) {
+        now = SystemClock.elapsedRealtime()
+        if (sys.timerSec > 0) {
+            while (true) {
+                delay(1000)
+                now = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+    val elapsedSec = if (sys.timerAt > 0L) ((now - sys.timerAt).coerceAtLeast(0L) / 1000L).toInt() else 0
+    val remSec = (sys.timerSec - elapsedSec).coerceAtLeast(0)
+    val timerActive = remSec > 0 && sys.timerAction.isNotBlank()
+    var timerMode by rememberSaveable { mutableStateOf("sleep") }
 
     var confirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }  // aksi, judul, pesan
     var confirmWifiOff by remember { mutableStateOf(false) }
@@ -165,6 +185,48 @@ fun PcPage() {
             ) {
                 if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
                 else c.toggleBluetooth()
+            }
+        }
+
+        // Timer Mati Otomatis
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Timer, null, tint = if (timerActive) Good else Ink, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Timer Mati Otomatis", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (timerActive) {
+                            val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
+                            "Aktif: $actLabel dalam ${fmtTime(remSec.toDouble())}"
+                        } else {
+                            "Jadwalkan Sleep atau Shutdown otomatis"
+                        },
+                        color = if (timerActive) Good else Muted, fontSize = 12.sp,
+                    )
+                }
+                if (timerActive) {
+                    TextButton(
+                        onClick = { c.setPowerTimer("", 0); Core.toasts.tryEmit("Timer dibatalkan") },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("Batalkan", color = Danger, fontSize = 13.sp) }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Mode: Sleep", timerMode == "sleep") { timerMode = "sleep" }
+                Pill("Mode: Shutdown", timerMode == "shutdown") { timerMode = "shutdown" }
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(15, 30, 60, 90, 120).forEach { min ->
+                    Pill("$min mnt", false) {
+                        c.setPowerTimer(timerMode, min)
+                        val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
+                        Core.toasts.tryEmit("Timer $label: $min menit")
+                    }
+                }
             }
         }
 

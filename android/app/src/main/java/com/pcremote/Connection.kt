@@ -79,6 +79,7 @@ class ConnectionManager(
     val activeApp = MutableStateFlow(ActiveAppInfo())
     val pcApps = MutableStateFlow<List<AppItem>?>(null)
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
+    val outputs = MutableStateFlow<List<AudioOutput>>(emptyList())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     private val base = OkHttpClient.Builder()
@@ -268,11 +269,28 @@ class ConnectionManager(
                 o.optBoolean("canSeek"), SystemClock.elapsedRealtime(),
             )
             "audio" -> audio.value = AudioInfo(o.optInt("vol"), o.optBoolean("muted"), o.optString("mic", "none"))
-            "sys" -> sys.value = SysInfo(o.optString("wifi", "none"), o.optString("bt", "none"), o.optInt("brightness", -1), true)
+            "sys" -> sys.value = SysInfo(
+                wifi = o.optString("wifi", "none"),
+                bt = o.optString("bt", "none"),
+                brightness = o.optInt("brightness", -1),
+                timerAction = o.optString("timerAction"),
+                timerSec = o.optInt("timerSec", 0),
+                timerAt = SystemClock.elapsedRealtime(),
+                loaded = true,
+            )
             "active" -> activeApp.value = ActiveAppInfo(o.optString("proc"), o.optString("title"))
-            "apps" -> pcApps.value = list(o.optJSONArray("items")) { AppItem(it.optString("id"), it.optString("name")) }
-            "mixer" -> mixer.value = list(o.optJSONArray("items")) {
-                MixerItem(it.optInt("pid"), it.optString("name"), it.optInt("vol"), it.optBoolean("muted"))
+            "apps" -> pcApps.value = list(o.optJSONArray("items")) {
+                AppItem(it.optString("id"), it.optString("name"), it.optString("icon"))
+            }
+            "mixer" -> {
+                mixer.value = list(o.optJSONArray("items")) {
+                    MixerItem(it.optInt("pid"), it.optString("name"), it.optInt("vol"), it.optBoolean("muted"))
+                }
+                o.optJSONArray("outputs")?.let { arr ->
+                    outputs.value = list(arr) {
+                        AudioOutput(it.optString("id"), it.optString("name"), it.optBoolean("active"))
+                    }
+                }
             }
             "err" -> errors.tryEmit(o.optString("msg"))
         }
@@ -366,9 +384,15 @@ class ConnectionManager(
     fun requestApps(force: Boolean = false) = send("apps.list") { put("force", force) }
     fun launch(id: String) = send("app.launch") { put("id", id) }
     fun power(a: String) = send("pc.power") { put("a", a) }
+    fun setPowerTimer(action: String, min: Int) = send("pc.timer") { put("a", action); put("min", min) }
     fun requestSys() = send("sys.get")
     fun toggleWifi() = send("pc.wifi")
     fun toggleBluetooth() = send("pc.bt")
+
+    fun setAudioOutput(id: String) {
+        outputs.value = outputs.value.map { it.copy(active = it.id == id) }
+        send("audio.out") { put("id", id) }
+    }
 
     fun setBrightness(v: Int) {
         val x = v.coerceIn(0, 100)
@@ -387,5 +411,10 @@ class ConnectionManager(
         }
     }
 
-    fun macroRun(m: Macro) = send("macro.run") { put("steps", JSONArray(m.steps.map { it.toJson() })) }
+    fun macroRun(m: Macro) = send("macro.run") {
+        put("steps", JSONArray(m.steps.map { it.toJson() }))
+        put("repeat", m.repeat)
+    }
+
+    fun macroCancel() = send("macro.cancel")
 }

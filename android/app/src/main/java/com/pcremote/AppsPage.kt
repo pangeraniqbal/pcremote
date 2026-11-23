@@ -1,6 +1,9 @@
 package com.pcremote
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -42,22 +46,91 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
+private val iconBmpCache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
+
+private fun decodeAppIcon(b64: String): ImageBitmap? {
+    if (b64.isBlank()) return null
+    iconBmpCache[b64]?.let { return it }
+    return runCatching {
+        val bytes = Base64.decode(b64, Base64.DEFAULT)
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        if (bmp != null) {
+            if (iconBmpCache.size > 240) iconBmpCache.clear()
+            iconBmpCache[b64] = bmp
+        }
+        bmp
+    }.getOrNull()
+}
+
+@Composable
+private fun AppIconBadge(app: AppItem, size: Dp = 46.dp, fontSize: TextUnit = 20.sp) {
+    val bmp = remember(app.icon) { decodeAppIcon(app.icon) }
+    if (bmp != null) {
+        Box(
+            Modifier.size(size).clip(RoundedCornerShape(14.dp)).background(Surf2).padding(4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = bmp,
+                contentDescription = app.name,
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)),
+                contentScale = ContentScale.Fit,
+            )
+        }
+    } else {
+        Box(Modifier.size(size).clip(CircleShape).background(Ink), contentAlignment = Alignment.Center) {
+            Text(
+                app.name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?",
+                color = Bg, fontSize = fontSize, fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
 @Composable
 fun AppsPage() {
     val apps by Core.store.apps.collectAsStateWithLifecycle(initialValue = emptyList())
+    val pcApps by Core.conn.pcApps.collectAsStateWithLifecycle()
+    val connState by Core.conn.state.collectAsStateWithLifecycle()
     var picker by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<AppItem?>(null) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(connState, apps.size) {
+        if (connState == Conn.Online && apps.any { it.icon.isBlank() } && pcApps == null) {
+            Core.conn.requestApps()
+        }
+    }
+    LaunchedEffect(pcApps, apps) {
+        val list = pcApps ?: return@LaunchedEffect
+        if (apps.any { it.icon.isBlank() }) {
+            val byId = list.associateBy { it.id }
+            var changed = false
+            val updated = apps.map { a ->
+                val fresh = byId[a.id]
+                if (a.icon.isBlank() && fresh != null && fresh.icon.isNotBlank()) {
+                    changed = true
+                    a.copy(icon = fresh.icon)
+                } else a
+            }
+            if (changed) Core.store.setApps(updated)
+        }
+    }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Header("Aplikasi")
@@ -144,9 +217,7 @@ private fun AppTile(app: AppItem, onClick: () -> Unit, onLong: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.size(46.dp).clip(CircleShape).background(Ink), contentAlignment = Alignment.Center) {
-            Text(app.name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?", color = Bg, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        }
+        AppIconBadge(app, size = 46.dp, fontSize = 20.sp)
         Spacer(Modifier.height(8.dp))
         Text(app.name, color = Ink, fontSize = 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -181,9 +252,11 @@ fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss:
                     else -> LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         items(l.filter { it.name.contains(q, ignoreCase = true) }, key = { it.id }) { a ->
                             Row(
-                                Modifier.fillMaxWidth().clickable { onPick(a) }.padding(vertical = 12.dp, horizontal = 4.dp),
+                                Modifier.fillMaxWidth().clickable { onPick(a) }.padding(vertical = 8.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                AppIconBadge(a, size = 34.dp, fontSize = 15.sp)
+                                Spacer(Modifier.width(12.dp))
                                 Text(a.name, color = Ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (a.id in selected) Icon(Icons.Default.Check, null, tint = Good)
                             }

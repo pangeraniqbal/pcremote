@@ -312,14 +312,9 @@ sealed class RemoteServer : IDisposable
                 });
                 break;
 
-            // ---- mixer per-aplikasi
+            // ---- mixer per-aplikasi & perangkat output audio
             case "mixer.get":
-                _ = Task.Run(async () =>
-                {
-                    var items = AudioController.Mixer()
-                        .Select(x => new { pid = x.Pid, name = x.Name, vol = x.Vol, muted = x.Muted }).ToList();
-                    await SendAsync(c, new { t = "mixer", items });
-                });
+                _ = Task.Run(async () => await SendAsync(c, MixerMsg()));
                 break;
             case "mixer.set":
             {
@@ -329,6 +324,18 @@ sealed class RemoteServer : IDisposable
                 _ = Task.Run(() => AudioController.SetApp(pid, v, m));
                 break;
             }
+            case "audio.out":
+            {
+                var id = J.Str(r, "id") ?? "";
+                _ = Task.Run(async () =>
+                {
+                    if (!AudioController.SetOutput(id))
+                        await SendAsync(c, new { t = "err", msg = "Gagal mengganti perangkat output audio" });
+                    await SendAsync(c, MixerMsg());
+                    Kick();
+                });
+                break;
+            }
 
             // ---- aplikasi
             case "apps.list":
@@ -336,7 +343,7 @@ sealed class RemoteServer : IDisposable
                 bool force = J.Bool(r, "force");
                 _ = Task.Run(async () =>
                 {
-                    var items = Launcher.Scan(force).Select(a => new { id = a.Id, name = a.Name }).ToList();
+                    var items = Launcher.Scan(force).Select(a => new { id = a.Id, name = a.Name, icon = a.Icon }).ToList();
                     await SendAsync(c, new { t = "apps", items });
                 });
                 break;
@@ -399,9 +406,16 @@ sealed class RemoteServer : IDisposable
                 _ = Task.Run(() => Power.Do(a));
                 break;
             }
+            case "pc.timer":
+            {
+                var a = J.Str(r, "a") ?? "";
+                int min = J.Int(r, "min");
+                Power.Schedule(a, min, () => _ = Task.Run(async () => Broadcast(SysMsg(await SystemControl.SnapshotAsync()))));
+                break;
+            }
             case "macro.run":
                 if (r.TryGetProperty("steps", out var steps))
-                    macros.Run(steps, msg => _ = SendAsync(c, new { t = "err", msg }));
+                    macros.Run(steps, J.Int(r, "repeat", 1), msg => _ = SendAsync(c, new { t = "err", msg }));
                 break;
             case "macro.cancel":
                 macros.Cancel();
@@ -423,8 +437,21 @@ sealed class RemoteServer : IDisposable
     };
 
     static object AudioMsg(AudioSnap a) => new { t = "audio", vol = a.Vol, muted = a.Muted, mic = a.Mic };
-    static object SysMsg(SysSnap s) => new { t = "sys", wifi = s.Wifi, bt = s.Bt, brightness = s.Brightness };
+    static object SysMsg(SysSnap s) => new
+    {
+        t = "sys", wifi = s.Wifi, bt = s.Bt, brightness = s.Brightness,
+        timerAction = s.TimerAction, timerSec = s.TimerSec,
+    };
     static object ActiveMsg(ActiveApp a) => new { t = "active", proc = a.Proc, title = a.Title };
+
+    static object MixerMsg()
+    {
+        var items = AudioController.Mixer()
+            .Select(x => new { pid = x.Pid, name = x.Name, vol = x.Vol, muted = x.Muted }).ToList();
+        var outputs = AudioController.Outputs()
+            .Select(x => new { id = x.Id, name = x.Name, active = x.Active }).ToList();
+        return new { t = "mixer", items, outputs };
+    }
 
     async Task SendInitial(Client c)
     {

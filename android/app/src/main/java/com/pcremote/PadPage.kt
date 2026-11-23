@@ -1,6 +1,11 @@
 package com.pcremote
 
+import android.app.Activity
+import android.content.Intent
 import android.os.SystemClock
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -28,7 +33,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Tune
+import java.util.Locale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -142,6 +149,26 @@ fun PadPage() {
     var settings by remember { mutableStateOf(false) }
     val view = LocalView.current
 
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                c.typeText(0, spoken)
+                Core.toasts.tryEmit("Mengetik: $spoken")
+            }
+        }
+    }
+    fun startVoice() {
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara untuk mengetik di PC…")
+        }
+        runCatching { voiceLauncher.launch(i) }.onFailure {
+            Core.toasts.tryEmit("Voice typing tidak tersedia di HP ini")
+        }
+    }
+
     DisposableEffect(Unit) {
         view.keepScreenOn = true            // layar tetap menyala saat memakai trackpad
         onDispose { view.keepScreenOn = false }
@@ -158,9 +185,10 @@ fun PadPage() {
             TouchArea(pad, Modifier.weight(1f).fillMaxHeight())
             ScrollStrip(pad, Modifier.width(42.dp).fillMaxHeight())
         }
-        Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HoldButton("Klik kiri", Modifier.weight(1f), { pad.down("left") }, { pad.up("left") })
             HoldButton("Klik kanan", Modifier.weight(1f), { pad.down("right") }, { pad.up("right") })
+            IconBox(Icons.Default.Mic, false) { startVoice() }
             IconBox(Icons.Default.Keyboard, kb) { kb = !kb }
             IconBox(Icons.Default.Tune, false) { settings = true }
         }
@@ -199,7 +227,7 @@ fun PadPage() {
 private fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, active: Boolean, onClick: () -> Unit) {
     val hf = LocalHapticFeedback.current
     Box(
-        Modifier.width(64.dp).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(if (active) Ink else Surf2)
+        Modifier.width(54.dp).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(if (active) Ink else Surf2)
             .pointerInput(Unit) {
                 detectTapGestures {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
