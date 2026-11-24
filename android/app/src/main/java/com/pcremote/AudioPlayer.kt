@@ -17,16 +17,16 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Pemutar audio PC -> HP berlatensi sangat rendah (~30-40 ms total):
+ * Pemutar audio PC -> HP berlatensi rendah (~35-45 ms total) & bebas patah-patah:
  * - Jalur utama UDP terautentikasi (PMA1, 5 ms per paket, QoS EF 0xB8) + fallback otomatis WebSocket Binary.
- * - AudioTrack PERFORMANCE_MODE_LOW_LATENCY (FastMixer Android).
- * - Adaptive Ring Jitter Buffer (target 15 ms) + koreksi clock drift halus (±0.8%) + Packet Loss Concealment (bebas klik).
+ * - AudioTrack PERFORMANCE_MODE_LOW_LATENCY (FastMixer murni, tanpa mutasi playbackRate).
+ * - Ring Jitter Buffer 64-slot (prebuffer 30 ms) yang menunggu burst WASAPI 10 ms secara alami tanpa menyisipkan PLC palsu.
  */
 class PhoneAudioPlayer(private val ctx: Context) {
     companion object {
-        private const val SLOTS = 32
+        private const val SLOTS = 64
         private const val SLOT_MASK = SLOTS - 1
-        private const val TARGET_PREBUFFER = 3   // 3 paket x 5 ms = 15 ms
+        private const val TARGET_PREBUFFER = 6   // 6 paket x 5 ms = 30 ms (anti patah-patah di Wi-Fi)
     }
 
     private val lock = Object()
@@ -136,7 +136,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 } else {
                     if (seq < playSeq) return
                     if (seq > maxSeq) maxSeq = seq
-                    if (maxSeq - playSeq > 20) {
+                    if (maxSeq - playSeq > 36) {
                         playSeq = maxSeq - TARGET_PREBUFFER
                     }
                 }
@@ -150,13 +150,13 @@ class PhoneAudioPlayer(private val ctx: Context) {
         }
     }
 
-    private fun sendCtrl(s: DatagramSocket, addr: InetAddress, port: Int, sid: Int, mac: Mac, cmd: Byte, ctrlBuf: ByteArray, ctrlBb: ByteBuffer) {
+    private fun sendCtrl(s: DatagramSocket, addr: InetAddress, port: Int, sid: Int, mac: Mac, cmd: Byte, seq: Int, ctrlBuf: ByteArray, ctrlBb: ByteBuffer) {
         ctrlBuf[0] = 'P'.code.toByte()
         ctrlBuf[1] = 'M'.code.toByte()
         ctrlBuf[2] = 'A'.code.toByte()
         ctrlBuf[3] = '1'.code.toByte()
         ctrlBb.putInt(4, sid)
-        ctrlBb.putInt(8, 0)
+        ctrlBb.putInt(8, seq)
         ctrlBuf[12] = cmd
         for (i in 13..19) ctrlBuf[i] = 0
         mac.reset()
@@ -181,14 +181,14 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 Net.wifi(ctx)?.let { runCatching { it.bindSocket(this) } }
                 runCatching { receiveBufferSize = 262144 }
                 runCatching { trafficClass = 0xB8 }
-                soTimeout = 250
+                soTimeout = 200
             }
             sock = s
 
-            // Registrasi awal (2 burst cepat agar langsung tembus UDP hole punching)
-            sendCtrl(s, addr, port, sid, mac, 1, ctrlBuf, ctrlBb)
+            // Registrasi awal (seq=1 agar server selalu balas audio.stream mode=udp)
+            sendCtrl(s, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
             var lastKeepAlive = SystemClock.uptimeMillis()
-            var secondBurstSent = false
+            var initBursts = 1
             var gotUdp = false
 
             val rxBuf = ByteArray(1500)
@@ -197,13 +197,13 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
             while (running) {
                 val now = SystemClock.uptimeMillis()
-                if (!secondBurstSent && !gotUdp && now - lastKeepAlive >= 120) {
-                    secondBurstSent = true
-                    sendCtrl(s, addr, port, sid, mac, 1, ctrlBuf, ctrlBb)
+                if (!gotUdp && initBursts < 4 && now - lastKeepAlive >= 150L * initBursts) {
+                    initBursts++
+                    sendCtrl(s, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
                 }
                 if (now - lastKeepAlive >= 1800) {
                     lastKeepAlive = now
-                    sendCtrl(s, addr, port, sid, mac, 1, ctrlBuf, ctrlBb)
+                    sendCtrl(s, addr, port, sid, mac, 1, 2, ctrlBuf, ctrlBb)
                 }
 
                 dp.length = rxBuf.size
@@ -238,7 +238,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
         } catch (_: Exception) {
         } finally {
             if (s != null && addr != null && mac != null && !s.isClosed) {
-                sendCtrl(s, addr, port, sid, mac, 0, ctrlBuf, ctrlBb)
+                sendCtrl(s, addr, port, sid, mac, 0, 0, ctrlBuf, ctrlBb)
             }
             runCatching { s?.close() }
             if (sock === s) sock = null
@@ -247,7 +247,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
     private fun buildTrack(sr: Int): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        val targetBuf = maxOf(minBuf, sr * 4 * 24 / 1000) // ~24 ms low-latency buffer
+        val targetBuf = maxOf(minBuf, sr * 4 * 40 / 1000) // ~40 ms FastMixer buffer: delay rendah & tahan burst WASAPI 10 ms
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -281,14 +281,30 @@ class PhoneAudioPlayer(private val ctx: Context) {
         }
     }
 
+    private fun fadeInPcm(buf: ByteArray, len: Int) {
+        val frames = minOf(len / 4, 48) // ~1 ms micro fade-in mencegah klik saat recovery
+        for (f in 0 until frames) {
+            val gain = f.toFloat() / frames.toFloat()
+            val o = f * 4
+            for (ch in 0..1) {
+                val i = o + ch * 2
+                val lo = buf[i].toInt() and 0xFF
+                val hi = buf[i + 1].toInt()
+                val s = (((hi shl 8) or lo) * gain).toInt().coerceIn(-32768, 32767)
+                buf[i] = (s and 0xFF).toByte()
+                buf[i + 1] = ((s shr 8) and 0xFF).toByte()
+            }
+        }
+    }
+
     private fun playLoop() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
         var track: AudioTrack? = null
         var curRate = 0
-        var curAppliedRate = 0
         val outBuf = ByteArray(1024)
         var lastLen = 960
-        var missCount = 0
+        var lastPktAt = 0L
+        var needFadeIn = false
 
         try {
             while (running) {
@@ -296,6 +312,8 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 var gotRate = curRate
                 var ahead = 0
                 var waitOnly = false
+                var lostPkt = false
+                var streamIdle = false
 
                 synchronized(lock) {
                     if (!haveSeq) {
@@ -305,27 +323,25 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     }
                     if (!primed) {
                         val ready = (maxSeq - playSeq + 1).toInt()
-                        if (ready < TARGET_PREBUFFER && SystemClock.uptimeMillis() - firstArrivalAt < 18L) {
+                        if (ready < TARGET_PREBUFFER && SystemClock.uptimeMillis() - firstArrivalAt < 45L) {
                             lock.wait(5)
                             waitOnly = true
                             return@synchronized
                         }
                         primed = true
+                        needFadeIn = true
+                        lastPktAt = SystemClock.uptimeMillis()
                     }
 
                     ahead = (maxSeq - playSeq).toInt()
-                    if (ahead > 14) {
-                        // Lonjakan jitter ekstrem (> 70 ms): lompat mendekati live agar delay tidak pernah menumpuk
+                    if (ahead > 28) {
+                        // Lonjakan jitter ekstrem (> 140 ms): lompat mendekati live dengan fade-in halus
                         playSeq = maxSeq - TARGET_PREBUFFER
                         ahead = TARGET_PREBUFFER
+                        needFadeIn = true
                     }
 
                     val idx = (playSeq and SLOT_MASK.toLong()).toInt()
-                    if (slotSeq[idx] != playSeq) {
-                        // Tunggu sebentar (4 ms) bila paket baru saja tertukar urutannya di Wi-Fi
-                        lock.wait(4)
-                    }
-                    ahead = (maxSeq - playSeq).toInt()
                     if (slotSeq[idx] == playSeq) {
                         gotLen = slotLen[idx]
                         gotRate = slotRate[idx]
@@ -333,61 +349,86 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         slotSeq[idx] = -1L
                         playSeq++
                         ahead = (maxSeq - playSeq).toInt()
+                        lastPktAt = SystemClock.uptimeMillis()
                     } else if (ahead > 0) {
-                        // Satu paket hilang di Wi-Fi -> lewati seq ini & gunakan PLC halus
-                        playSeq++
+                        // Paket lebih baru sudah datang: tunggu 10 ms kalau tertukar urutan di Wi-Fi
+                        lock.wait(10)
+                        if (slotSeq[idx] == playSeq) {
+                            gotLen = slotLen[idx]
+                            gotRate = slotRate[idx]
+                            System.arraycopy(slotBuf[idx], 0, outBuf, 0, gotLen)
+                            slotSeq[idx] = -1L
+                            playSeq++
+                            ahead = (maxSeq - playSeq).toInt()
+                            lastPktAt = SystemClock.uptimeMillis()
+                        } else if (maxSeq >= playSeq) {
+                            playSeq++
+                            lostPkt = true
+                        } else {
+                            waitOnly = true
+                        }
+                    } else {
+                        // Semua paket yang tiba sudah diputar (AudioTrack masih memegang ~30 ms audio asli).
+                        // Tunggu burst WASAPI 10 ms berikutnya secara alami — JANGAN sisipkan PLC palsu!
+                        lock.wait(20)
+                        if (slotSeq[idx] == playSeq) {
+                            gotLen = slotLen[idx]
+                            gotRate = slotRate[idx]
+                            System.arraycopy(slotBuf[idx], 0, outBuf, 0, gotLen)
+                            slotSeq[idx] = -1L
+                            playSeq++
+                            ahead = (maxSeq - playSeq).toInt()
+                            lastPktAt = SystemClock.uptimeMillis()
+                        } else {
+                            val silentMs = SystemClock.uptimeMillis() - lastPktAt
+                            if (silentMs >= 55L) streamIdle = true else waitOnly = true
+                        }
                     }
                 }
 
                 if (!running) break
                 if (waitOnly) continue
                 if (gotLen > 0) {
-                    missCount = 0
                     lastLen = gotLen
                     if (track == null || curRate != gotRate) {
                         runCatching { track?.stop() }
                         runCatching { track?.release() }
                         curRate = gotRate
-                        curAppliedRate = gotRate
                         track = runCatching { buildTrack(curRate).apply { play() } }.getOrNull()
+                        needFadeIn = true
                     }
                     val t = track ?: continue
                     if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
                         runCatching { t.play() }
+                        needFadeIn = true
                     }
-                    val desiredRate = when {
-                        ahead >= 7 -> (curRate * 1.008).toInt()   // +0.8%: kuras drift tanpa terdengar
-                        ahead <= 0 -> (curRate * 0.996).toInt()   // -0.4%: cegah underrun tanpa jeda
-                        else -> curRate
+                    if (needFadeIn) {
+                        fadeInPcm(outBuf, gotLen)
+                        needFadeIn = false
                     }
-                    if (desiredRate != curAppliedRate) {
-                        curAppliedRate = desiredRate
-                        runCatching { t.playbackRate = desiredRate }
-                    }
-                    t.write(outBuf, 0, gotLen, AudioTrack.WRITE_BLOCKING)
-                } else if (track != null && curRate > 0) {
-                    // Packet Loss Concealment (PLC): redam lembut frame terakhir agar bebas suara pop/klik
-                    missCount++
-                    if (missCount <= 4) {
+                    // Jaga FastMixer tetap murni (JANGAN ubah playbackRate!):
+                    // bila antrean menumpuk (>= 50 ms), buang 1 frame stereo (0.02 ms) per paket agar delay turun tanpa klik.
+                    val writeLen = if (ahead >= 10 && gotLen >= 16) gotLen - 4 else gotLen
+                    t.write(outBuf, 0, writeLen, AudioTrack.WRITE_BLOCKING)
+                } else if (lostPkt && track != null && curRate > 0) {
+                    // PLC halus untuk 1 paket yang benar-benar hilang di Wi-Fi
+                    decayPcm(outBuf, lastLen, 0.70f)
+                    track.write(outBuf, 0, lastLen, AudioTrack.WRITE_BLOCKING)
+                } else if (streamIdle && track != null && curRate > 0) {
+                    // Audio PC berhenti / jeda > 55 ms: fade-out halus lalu pause AudioTrack tanpa pop
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                         decayPcm(outBuf, lastLen, 0.55f)
                         track.write(outBuf, 0, lastLen, AudioTrack.WRITE_BLOCKING)
-                    } else if (missCount == 5) {
+                        decayPcm(outBuf, lastLen, 0.35f)
+                        track.write(outBuf, 0, lastLen, AudioTrack.WRITE_BLOCKING)
                         outBuf.fill(0, 0, lastLen)
                         track.write(outBuf, 0, lastLen, AudioTrack.WRITE_BLOCKING)
                         runCatching { track.pause(); track.flush() }
-                        synchronized(lock) {
-                            if (maxSeq < playSeq) {
-                                haveSeq = false
-                                primed = false
-                            }
-                        }
-                    } else {
-                        synchronized(lock) {
-                            if (maxSeq < playSeq) {
-                                haveSeq = false
-                                primed = false
-                            }
-                            lock.wait(30)
+                    }
+                    synchronized(lock) {
+                        if (maxSeq < playSeq) {
+                            haveSeq = false
+                            primed = false
                         }
                     }
                 }

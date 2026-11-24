@@ -107,7 +107,6 @@ class ConnectionManager(
     val activeApp = MutableStateFlow(ActiveAppInfo())
     val pcApps = MutableStateFlow<List<AppItem>?>(null)
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
-    val outputs = MutableStateFlow<List<AudioOutput>>(emptyList())
     val audioStream = MutableStateFlow(false)
     val audioStreamMode = MutableStateFlow("")
     val macroProg = MutableStateFlow(MacroProgress())
@@ -369,7 +368,10 @@ class ConnectionManager(
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (audioStream.value) audioPlayer.feedBinary(bytes.toByteArray())
+                if (audioStream.value) {
+                    if (audioStreamMode.value.isEmpty()) audioStreamMode.value = "ws"
+                    audioPlayer.feedBinary(bytes.toByteArray())
+                }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -433,12 +435,14 @@ class ConnectionManager(
             }
             "mixer" -> {
                 mixer.value = list(o.optJSONArray("items")) {
-                    MixerItem(it.optInt("pid"), it.optString("name"), it.optInt("vol"), it.optBoolean("muted"))
-                }
-                o.optJSONArray("outputs")?.let { arr ->
-                    outputs.value = list(arr) {
-                        AudioOutput(it.optString("id"), it.optString("name"), it.optBoolean("active"))
-                    }
+                    MixerItem(
+                        pid = it.optInt("pid"),
+                        name = it.optString("name"),
+                        vol = it.optInt("vol"),
+                        muted = it.optBoolean("muted"),
+                        dev = it.optString("dev"),
+                        devId = it.optString("devId"),
+                    )
                 }
             }
             "macro.state" -> macroProg.value = MacroProgress(
@@ -575,11 +579,6 @@ class ConnectionManager(
     fun toggleWifi() = send("pc.wifi")
     fun toggleBluetooth() = send("pc.bt")
 
-    fun setAudioOutput(id: String) {
-        outputs.value = outputs.value.map { it.copy(active = it.id == id) }
-        send("audio.out") { put("id", id) }
-    }
-
     fun setPhoneSpeaker(on: Boolean) {
         audioStream.value = on
         if (on) {
@@ -597,18 +596,22 @@ class ConnectionManager(
 
     fun togglePhoneSpeaker() = setPhoneSpeaker(!audioStream.value)
 
+    fun watchMixer(on: Boolean) = send("mixer.watch") { put("on", on) }
+
     fun setBrightness(v: Int) {
         val x = v.coerceIn(0, 100)
         sys.value = sys.value.copy(brightness = x)
         send("pc.brightness") { put("v", x) }
     }
 
-    fun mixerSet(pid: Int, vol: Int? = null, mute: Boolean? = null) {
+    fun mixerSet(m: MixerItem, vol: Int? = null, mute: Boolean? = null) {
         mixer.value = mixer.value.map {
-            if (it.pid == pid) it.copy(vol = vol ?: it.vol, muted = mute ?: it.muted) else it
+            if (it.pid == m.pid && it.devId == m.devId) it.copy(vol = vol ?: it.vol, muted = mute ?: it.muted) else it
         }
         send("mixer.set") {
-            put("pid", pid)
+            put("pid", m.pid)
+            put("name", m.name)
+            if (m.devId.isNotBlank()) put("devId", m.devId)
             if (vol != null) put("v", vol)
             if (mute != null) put("m", mute)
         }

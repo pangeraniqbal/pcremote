@@ -25,6 +25,7 @@ sealed class Client
     public byte[]? UdpKey;
     public uint LastUdpSeq;
     public volatile bool AudioWant;
+    public volatile bool MixerWatch;
     public IPEndPoint? AudioUdpEp;
     public long AudioUdpLastSeen;
     public uint AudioSeq;
@@ -48,10 +49,12 @@ sealed class RemoteServer : IDisposable
     readonly MediaController media = new();
     readonly MacroRunner macros = new();
     readonly AudioStreamer audioStream = new();
+    readonly object audioPktGate = new();
     readonly byte[] audioPkt = new byte[16 + 1024];
     readonly ConcurrentDictionary<int, Client> clients = new();
     readonly ConcurrentDictionary<int, Client> udpClients = new();
     readonly SemaphoreSlim wake = new(0, 1);
+    readonly SemaphoreSlim mixerWake = new(0, 1);
     readonly CancellationTokenSource cts = new();
     volatile UdpClient? activeUdp;
     TcpListener? listener;
@@ -71,6 +74,7 @@ sealed class RemoteServer : IDisposable
         _ = Task.Run(AcceptLoop);
         _ = Task.Run(DiscoveryLoop);
         _ = Task.Run(StateLoop);
+        _ = Task.Run(MixerLoop);
     }
 
     public List<string> ConnectedIds() =>
@@ -195,6 +199,7 @@ sealed class RemoteServer : IDisposable
         finally
         {
             c.AudioWant = false;
+            c.MixerWatch = false;
             c.AudioUdpEp = null;
             clients.TryRemove(c.Id, out _);
             if (c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
@@ -336,29 +341,32 @@ sealed class RemoteServer : IDisposable
                 });
                 break;
 
-            // ---- mixer per-aplikasi & perangkat output audio
+            // ---- mixer per-aplikasi (semua perangkat output aktif, real-time) & speaker HP
             case "mixer.get":
                 _ = Task.Run(async () => await SendAsync(c, MixerMsg()));
                 break;
+            case "mixer.watch":
+            {
+                bool on = J.Bool(r, "on");
+                c.MixerWatch = on;
+                if (on)
+                {
+                    _ = Task.Run(async () => await SendAsync(c, MixerMsg()));
+                    KickMixer();
+                }
+                break;
+            }
             case "mixer.set":
             {
                 int pid = J.Int(r, "pid");
+                string? appName = J.Str(r, "name");
+                string? devId = J.Str(r, "devId");
                 int? v = r.TryGetProperty("v", out var vv) && vv.ValueKind == JsonValueKind.Number ? (int)Math.Round(vv.GetDouble()) : null;
                 bool? m = r.TryGetProperty("m", out var mm) && (mm.ValueKind == JsonValueKind.True || mm.ValueKind == JsonValueKind.False) ? mm.GetBoolean() : null;
-                _ = Task.Run(() => AudioController.SetApp(pid, v, m));
-                break;
-            }
-            case "audio.out":
-            {
-                var id = J.Str(r, "id") ?? "";
-                _ = Task.Run(async () =>
+                _ = Task.Run(() =>
                 {
-                    if (!AudioController.SetOutput(id))
-                        await SendAsync(c, new { t = "err", msg = "Gagal mengganti perangkat output audio" });
-                    else
-                        audioStream.RestartIfRunning();
-                    await SendAsync(c, MixerMsg());
-                    Kick();
+                    AudioController.SetApp(pid, appName, devId, v, m);
+                    KickMixer();
                 });
                 break;
             }
@@ -497,13 +505,54 @@ sealed class RemoteServer : IDisposable
         step = s.Step, totalSteps = s.TotalSteps, loop = s.Loop, totalLoops = s.TotalLoops, label = s.Label,
     };
 
-    static object MixerMsg()
+    static object MixerMsg(List<MixerItem>? items = null)
     {
-        var items = AudioController.Mixer()
-            .Select(x => new { pid = x.Pid, name = x.Name, vol = x.Vol, muted = x.Muted }).ToList();
-        var outputs = AudioController.Outputs()
-            .Select(x => new { id = x.Id, name = x.Name, active = x.Active }).ToList();
-        return new { t = "mixer", items, outputs };
+        var list = (items ?? AudioController.Mixer())
+            .Select(x => new { pid = x.Pid, name = x.Name, vol = x.Vol, muted = x.Muted, dev = x.Dev, devId = x.DevId }).ToList();
+        return new { t = "mixer", items = list };
+    }
+
+    void KickMixer()
+    {
+        try { mixerWake.Release(); } catch (SemaphoreFullException) { }
+    }
+
+    async Task MixerLoop()
+    {
+        List<MixerItem>? last = null;
+        var ct = cts.Token;
+        while (!ct.IsCancellationRequested)
+        {
+            bool anyWatch = clients.Values.Any(x => x.Authed && x.MixerWatch);
+            if (!anyWatch)
+            {
+                last = null;
+                try { await mixerWake.WaitAsync(ct); }
+                catch (OperationCanceledException) { break; }
+                continue;
+            }
+
+            try
+            {
+                var cur = await Task.Run(AudioController.Mixer);
+                if (last == null || !cur.SequenceEqual(last))
+                {
+                    last = cur;
+                    var msg = MixerMsg(cur);
+                    foreach (var cl in clients.Values)
+                        if (cl.Authed && cl.MixerWatch) _ = SendAsync(cl, msg);
+                }
+            }
+            catch { }
+
+            try
+            {
+                using var d = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                await Task.WhenAny(Task.Delay(250, d.Token), mixerWake.WaitAsync(d.Token));
+                d.Cancel();
+            }
+            catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
+        }
     }
 
     async Task SendInitial(Client c)
@@ -600,32 +649,36 @@ sealed class RemoteServer : IDisposable
     {
         if (len <= 0 || len > 1024) return;
         int total = 16 + len;
-        audioPkt[0] = (byte)'P';
-        audioPkt[1] = (byte)'M';
-        audioPkt[2] = (byte)'A';
-        audioPkt[3] = (byte)'1';
-        BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(12, 2), (ushort)(sampleRate / 100));
-        BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(14, 2), (ushort)len);
-        Buffer.BlockCopy(pcm, 0, audioPkt, 16, len);
-
         long now = Environment.TickCount64;
         var udp = activeUdp;
-        foreach (var c in clients.Values)
-        {
-            if (!c.Authed || !c.AudioWant) continue;
-            BinaryPrimitives.WriteInt32LittleEndian(audioPkt.AsSpan(4, 4), c.UdpSid);
-            BinaryPrimitives.WriteUInt32LittleEndian(audioPkt.AsSpan(8, 4), ++c.AudioSeq);
 
-            var ep = c.AudioUdpEp;
-            if (ep != null && udp != null && now - c.AudioUdpLastSeen < 8000)
+        lock (audioPktGate)
+        {
+            audioPkt[0] = (byte)'P';
+            audioPkt[1] = (byte)'M';
+            audioPkt[2] = (byte)'A';
+            audioPkt[3] = (byte)'1';
+            BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(12, 2), (ushort)(sampleRate / 100));
+            BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(14, 2), (ushort)len);
+            Buffer.BlockCopy(pcm, 0, audioPkt, 16, len);
+
+            foreach (var c in clients.Values)
             {
-                try { udp.Client.SendTo(audioPkt, 0, total, SocketFlags.None, ep); } catch { }
-            }
-            else if (c.Ws.State == WebSocketState.Open)
-            {
-                var copy = new byte[total];
-                Buffer.BlockCopy(audioPkt, 0, copy, 0, total);
-                _ = SendBinaryIfIdleAsync(c, copy);
+                if (!c.Authed || !c.AudioWant) continue;
+                BinaryPrimitives.WriteInt32LittleEndian(audioPkt.AsSpan(4, 4), c.UdpSid);
+                BinaryPrimitives.WriteUInt32LittleEndian(audioPkt.AsSpan(8, 4), ++c.AudioSeq);
+
+                var ep = c.AudioUdpEp;
+                if (ep != null && udp != null && now - c.AudioUdpLastSeen < 8000)
+                {
+                    try { udp.Client.SendTo(audioPkt, 0, total, SocketFlags.None, ep); } catch { }
+                }
+                else if (c.Ws.State == WebSocketState.Open)
+                {
+                    var copy = new byte[total];
+                    Buffer.BlockCopy(audioPkt, 0, copy, 0, total);
+                    _ = SendBinaryIfIdleAsync(c, copy);
+                }
             }
         }
     }
@@ -639,11 +692,12 @@ sealed class RemoteServer : IDisposable
         HMACSHA256.HashData(c.UdpKey, buf.AsSpan(0, 20), mac);
         if (!CryptographicOperations.FixedTimeEquals(mac[..8], buf.AsSpan(20, 8))) return;
 
+        uint seq = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(8, 4));
         byte cmd = buf[12];
         c.LastSeen = Environment.TickCount64;
         if (cmd == 1)
         {
-            bool notify = !c.AudioWant || c.AudioUdpEp == null;
+            bool notify = seq == 1 || !c.AudioWant || c.AudioUdpEp == null || !ep.Equals(c.AudioUdpEp);
             c.AudioUdpEp = ep;
             c.AudioUdpLastSeen = Environment.TickCount64;
             c.AudioWant = true;

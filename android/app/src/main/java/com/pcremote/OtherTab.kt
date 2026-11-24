@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -33,13 +32,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -61,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -88,116 +84,79 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-// ============================================================ App Mixer
+// ============================================================ App Mixer (Real-Time Semua Output + Speaker HP)
 @Composable
 fun MixerSection() {
     val c = Core.conn
+    val st by c.state.collectAsStateWithLifecycle()
     val items by c.mixer.collectAsStateWithLifecycle()
-    val outputs by c.outputs.collectAsStateWithLifecycle()
     val phoneSpk by c.audioStream.collectAsStateWithLifecycle()
     val spkMode by c.audioStreamMode.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) {
-        while (true) {
-            c.send("mixer.get")
-            delay(2000)
-        }
+
+    LaunchedEffect(st) {
+        if (st is Conn.Online) c.watchMixer(true)
     }
+    DisposableEffect(Unit) {
+        c.watchMixer(true)
+        onDispose { c.watchMixer(false) }
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        // Tombol Speaker HP (streaming audio PC -> HP berlatensi rendah)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(if (phoneSpk) Ink else Surf)
+                .clickable {
+                    val turningOn = !phoneSpk
+                    c.togglePhoneSpeaker()
+                    val msg = when {
+                        !turningOn -> "Speaker HP dimatikan"
+                        st !is Conn.Online -> "Menunggu koneksi ke PC…"
+                        else -> "Speaker HP aktif"
+                    }
+                    Core.toasts.tryEmit(msg)
+                }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Speaker, null, tint = Ink, modifier = Modifier.size(18.dp))
-                Text("Perangkat Output Audio PC", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            }
-            // Tombol Speaker HP (streaming audio PC -> HP berlatensi sangat rendah)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (phoneSpk) Ink else Surf2)
-                    .clickable {
-                        c.togglePhoneSpeaker()
-                        Core.toasts.tryEmit(if (!phoneSpk) "Speaker HP aktif" else "Speaker HP dimatikan")
-                    }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    Icons.Default.Smartphone,
-                    null,
-                    tint = if (phoneSpk) Bg else Ink,
-                    modifier = Modifier.size(18.dp),
+            Icon(
+                Icons.Default.Smartphone,
+                null,
+                tint = if (phoneSpk) Bg else Ink,
+                modifier = Modifier.size(22.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Speaker HP",
+                    color = if (phoneSpk) Bg else Ink,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
                 )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Speaker HP",
-                        color = if (phoneSpk) Bg else Ink,
-                        fontWeight = if (phoneSpk) FontWeight.SemiBold else FontWeight.Medium,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (phoneSpk) {
-                        val badge = when (spkMode) {
-                            "udp" -> "Aktif · Latensi rendah"
-                            "ws" -> "Aktif · Mode cadangan"
-                            else -> "Menghubungkan…"
-                        }
-                        Text(badge, color = Bg.copy(alpha = 0.72f), fontSize = 11.sp, maxLines = 1)
-                    }
-                }
                 if (phoneSpk) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(Good))
-                }
-            }
-            outputs.forEach { out ->
-                val isHeadset = out.name.contains("head", ignoreCase = true) || out.name.contains("buds", ignoreCase = true) || out.name.contains("airpods", ignoreCase = true)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (out.active) Ink else Surf2)
-                        .clickable {
-                            if (!out.active) {
-                                c.setAudioOutput(out.id)
-                                Core.toasts.tryEmit("Output audio: ${out.name}")
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        if (isHeadset) Icons.Default.Headphones else Icons.Default.Speaker,
-                        null,
-                        tint = if (out.active) Bg else Ink,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        out.name,
-                        color = if (out.active) Bg else Ink,
-                        fontWeight = if (out.active) FontWeight.SemiBold else FontWeight.Normal,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (out.active) {
-                        Icon(Icons.Default.Check, null, tint = Bg, modifier = Modifier.size(18.dp))
+                    val badge = when (spkMode) {
+                        "udp" -> "Aktif · Latensi rendah"
+                        "ws" -> "Aktif · Mode cadangan"
+                        else -> "Menghubungkan…"
                     }
+                    Text(badge, color = Bg.copy(alpha = 0.72f), fontSize = 12.sp, maxLines = 1)
                 }
             }
+            if (phoneSpk) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(Good))
+            }
         }
+
         if (items.isEmpty()) {
-            Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp)
+            Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
         }
-        items.forEach { m -> key(m.pid) { MixerRow(m) } }
+        items.forEach { m -> key("${m.name}_${m.devId}") { MixerRow(m) } }
     }
 }
 
@@ -206,24 +165,43 @@ private fun MixerRow(m: MixerItem) {
     val c = Core.conn
     var local by remember { mutableStateOf<Float?>(null) }
     var last by remember { mutableLongStateOf(0L) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(horizontal = 14.dp, vertical = 6.dp)) {
+    var holdUntil by remember { mutableLongStateOf(0L) }
+    val now = android.os.SystemClock.elapsedRealtime()
+    val shown = if (local != null && (now < holdUntil || holdUntil == 0L)) local!! else m.vol.toFloat()
+
+    LaunchedEffect(holdUntil) {
+        if (holdUntil > 0L) {
+            val wait = (holdUntil - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (wait > 0L) delay(wait)
+            local = null
+            holdUntil = 0L
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(horizontal = 14.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(m.name, color = Ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${(local ?: m.vol.toFloat()).toInt()}%", color = Muted, fontSize = 13.sp)
-            IconButton(onClick = { c.mixerSet(m.pid, mute = !m.muted) }) {
+            Column(Modifier.weight(1f)) {
+                Text(m.name, color = Ink, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (m.dev.isNotBlank()) {
+                    Text(m.dev, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Text("${shown.toInt()}%", color = Muted, fontSize = 13.sp)
+            IconButton(onClick = { c.mixerSet(m, mute = !m.muted) }) {
                 Icon(if (m.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (m.muted) Danger else Ink)
             }
         }
         Slider(
-            value = local ?: m.vol.toFloat(),
+            value = shown,
             onValueChange = {
                 local = it
+                holdUntil = 0L
                 val t = android.os.SystemClock.elapsedRealtime()
-                if (t - last > 80) { last = t; c.mixerSet(m.pid, vol = it.toInt()) }
+                if (t - last > 40) { last = t; c.mixerSet(m, vol = it.toInt()) }
             },
             onValueChangeFinished = {
-                local?.let { c.mixerSet(m.pid, vol = it.toInt()) }
-                local = null
+                local?.let { c.mixerSet(m, vol = it.toInt()) }
+                holdUntil = android.os.SystemClock.elapsedRealtime() + 350L
             },
             valueRange = 0f..100f,
             colors = sliderColors(),

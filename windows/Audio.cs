@@ -8,47 +8,10 @@ using NAudio.Wave;
 namespace PCRemote;
 
 record AudioSnap(int Vol, bool Muted, string Mic);
-record MixerItem(int Pid, string Name, int Vol, bool Muted);
-record AudioOutputItem(string Id, string Name, bool Active);
-
-[ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")]
-class PolicyConfigClient { }
-
-[ComImport, Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IPolicyConfig
-{
-    [PreserveSig] int GetMixFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr fmt);
-    [PreserveSig] int GetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, int def, IntPtr fmt);
-    [PreserveSig] int ResetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id);
-    [PreserveSig] int SetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr eFmt, IntPtr mFmt);
-    [PreserveSig] int GetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, int def, IntPtr p1, IntPtr p2);
-    [PreserveSig] int SetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr p);
-    [PreserveSig] int GetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr mode);
-    [PreserveSig] int SetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr mode);
-    [PreserveSig] int GetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int bFx, IntPtr key, IntPtr pv);
-    [PreserveSig] int SetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int bFx, IntPtr key, IntPtr pv);
-    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
-    [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string id, int vis);
-}
-
-[ComImport, Guid("568b9108-44bf-40b4-9006-86afe5b5a620"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IPolicyConfigVista
-{
-    [PreserveSig] int GetMixFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr fmt);
-    [PreserveSig] int GetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, int def, IntPtr fmt);
-    [PreserveSig] int SetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr eFmt, IntPtr mFmt);
-    [PreserveSig] int GetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, int def, IntPtr p1, IntPtr p2);
-    [PreserveSig] int SetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr p);
-    [PreserveSig] int GetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr mode);
-    [PreserveSig] int SetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr mode);
-    [PreserveSig] int GetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int bFx, IntPtr key, IntPtr pv);
-    [PreserveSig] int SetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int bFx, IntPtr key, IntPtr pv);
-    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
-    [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string id, int vis);
-}
+record MixerItem(int Pid, string Name, int Vol, bool Muted, string Dev, string DevId);
 
 /// <summary>
-/// Volume master, mute mic semua perangkat, dan mixer per-aplikasi (Core Audio / WASAPI).
+/// Volume master, mute mic semua perangkat, dan mixer per-aplikasi di SEMUA perangkat output aktif (WASAPI).
 /// Objek COM dibuat per-panggilan supaya aman dipakai dari thread mana pun.
 /// </summary>
 static class AudioController
@@ -198,96 +161,43 @@ static class AudioController
 
     public static List<MixerItem> Mixer()
     {
-        var res = new Dictionary<string, (MixerItem Item, bool Active)>(StringComparer.OrdinalIgnoreCase);
+        var byAppDev = new Dictionary<string, (MixerItem Item, bool Active)>(StringComparer.OrdinalIgnoreCase);
+        var activeApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         lock (Gate)
         {
             try
             {
                 using var en = new MMDeviceEnumerator();
-                using var d = Render(en);
-                if (d == null) return new List<MixerItem>();
-                var sm = d.AudioSessionManager;
-                sm.RefreshSessions();
-                var ss = sm.Sessions;
-                for (int i = 0; i < ss.Count; i++)
-                {
-                    try
-                    {
-                        var s = ss[i];
-                        if (s.IsSystemSoundsSession) continue;
-                        uint pid = s.GetProcessID;
-                        if (pid == 0) continue;
-                        var st = s.State;
-                        if (st == AudioSessionState.AudioSessionStateExpired) continue;
-                        string name = ProcName((int)pid);
-                        bool isAct = st == AudioSessionState.AudioSessionStateActive;
-                        if (res.TryGetValue(name, out var prev) && (prev.Active || !isAct)) continue;
-                        var sv = s.SimpleAudioVolume;
-                        res[name] = (new MixerItem((int)pid, name, (int)Math.Round(sv.Volume * 100), sv.Mute), isAct);
-                    }
-                    catch { }
-                }
-            }
-            catch { }
-        }
-        return res.Values.Select(x => x.Item).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
-    }
-
-    public static void SetApp(int pid, int? vol, bool? mute)
-    {
-        lock (Gate)
-        {
-            try
-            {
-                using var en = new MMDeviceEnumerator();
-                using var d = Render(en);
-                if (d == null) return;
-                string targetName = ProcName(pid);
-                var sm = d.AudioSessionManager;
-                sm.RefreshSessions();
-                var ss = sm.Sessions;
-                for (int i = 0; i < ss.Count; i++)
-                {
-                    try
-                    {
-                        var s = ss[i];
-                        if (s.IsSystemSoundsSession) continue;
-                        int spid = (int)s.GetProcessID;
-                        if (spid == 0) continue;
-                        if (spid != pid && !string.Equals(ProcName(spid), targetName, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
-                        if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
-                    }
-                    catch { }
-                }
-            }
-            catch { }
-        }
-    }
-
-    // ---- Perangkat output audio (Speaker / Headset Bluetooth / Monitor) ----
-    public static List<AudioOutputItem> Outputs()
-    {
-        var list = new List<AudioOutputItem>();
-        lock (Gate)
-        {
-            try
-            {
-                using var en = new MMDeviceEnumerator();
-                string defId = "";
-                using (var def = Render(en))
-                {
-                    if (def != null) defId = def.ID ?? "";
-                }
                 var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
                 foreach (var d in devs)
                 {
                     try
                     {
-                        string id = d.ID ?? "";
-                        string name = d.FriendlyName ?? "";
-                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(name))
-                            list.Add(new AudioOutputItem(id, name, string.Equals(id, defId, StringComparison.OrdinalIgnoreCase)));
+                        string devId = d.ID ?? "";
+                        string devName = d.FriendlyName ?? "";
+                        var sm = d.AudioSessionManager;
+                        sm.RefreshSessions();
+                        var ss = sm.Sessions;
+                        for (int i = 0; i < ss.Count; i++)
+                        {
+                            try
+                            {
+                                var s = ss[i];
+                                if (s.IsSystemSoundsSession) continue;
+                                uint pid = s.GetProcessID;
+                                if (pid == 0) continue;
+                                var st = s.State;
+                                if (st == AudioSessionState.AudioSessionStateExpired) continue;
+                                string name = ProcName((int)pid);
+                                bool isAct = st == AudioSessionState.AudioSessionStateActive;
+                                if (isAct) activeApps.Add(name);
+                                string key = name + "\u001F" + devId;
+                                if (byAppDev.TryGetValue(key, out var prev) && (prev.Active || !isAct)) continue;
+                                var sv = s.SimpleAudioVolume;
+                                byAppDev[key] = (new MixerItem((int)pid, name, (int)Math.Round(sv.Volume * 100), sv.Mute, devName, devId), isAct);
+                            }
+                            catch { }
+                        }
                     }
                     catch { }
                     finally { d.Dispose(); }
@@ -295,201 +205,250 @@ static class AudioController
             }
             catch { }
         }
-        return list.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        // Bila aplikasi sedang aktif di satu perangkat output, sembunyikan sesi lama (inactive) aplikasi yg sama di perangkat lain.
+        var res = new List<MixerItem>();
+        foreach (var kv in byAppDev.Values)
+        {
+            if (!kv.Active && activeApps.Contains(kv.Item.Name)) continue;
+            res.Add(kv.Item);
+        }
+        return res
+            .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.Dev, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
-    public static bool SetOutput(string id)
+    public static void SetApp(int pid, string? appName, string? devId, int? vol, bool? mute)
     {
-        if (string.IsNullOrWhiteSpace(id)) return false;
         lock (Gate)
         {
-            object? obj = null;
             try
             {
-                obj = new PolicyConfigClient();
-                if (obj is IPolicyConfig pc)
+                using var en = new MMDeviceEnumerator();
+                string targetName = !string.IsNullOrWhiteSpace(appName) ? appName! : ProcName(pid);
+                var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+                foreach (var d in devs)
                 {
-                    pc.SetDefaultEndpoint(id, 0);
-                    pc.SetDefaultEndpoint(id, 1);
-                    pc.SetDefaultEndpoint(id, 2);
-                    return true;
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(devId) && !string.Equals(d.ID, devId, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        var sm = d.AudioSessionManager;
+                        sm.RefreshSessions();
+                        var ss = sm.Sessions;
+                        for (int i = 0; i < ss.Count; i++)
+                        {
+                            try
+                            {
+                                var s = ss[i];
+                                if (s.IsSystemSoundsSession) continue;
+                                int spid = (int)s.GetProcessID;
+                                if (spid == 0) continue;
+                                if (spid != pid && !string.Equals(ProcName(spid), targetName, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
+                                if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                    finally { d.Dispose(); }
                 }
-                if (obj is IPolicyConfigVista pv)
-                {
-                    pv.SetDefaultEndpoint(id, 0);
-                    pv.SetDefaultEndpoint(id, 1);
-                    pv.SetDefaultEndpoint(id, 2);
-                    return true;
-                }
-                return false;
             }
-            catch { return false; }
-            finally
-            {
-                if (obj != null && Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj);
-            }
+            catch { }
         }
     }
 }
 
-/// <summary>WASAPI Loopback capture berlatensi sangat rendah (~12 ms buffer, wake setiap 6 ms).</summary>
-sealed class LowLatencyLoopbackCapture : WasapiCapture
-{
-    public LowLatencyLoopbackCapture(MMDevice device, int bufferMs = 12)
-        : base(device, false, bufferMs) { }
-
-    protected override AudioClientStreamFlags GetAudioClientStreamFlags() => AudioClientStreamFlags.Loopback;
-}
-
 /// <summary>
-/// Menangkap audio sistem Windows secara real-time via WASAPI Loopback,
-/// mengonversi ke 16-bit Stereo PCM (48 kHz / 44.1 kHz) tanpa resampling bila sudah cocok,
-/// lalu memecahnya menjadi paket 5 ms (&lt; 1000 byte) agar latensi seminimal mungkin &amp; tanpa fragmentasi UDP.
+/// Penangkap audio sistem Windows berlatensi rendah (direct WASAPI AudioClient + AudioCaptureClient).
+/// - Buffer WASAPI 40 ms + polling timer presisi 4 ms (bebas buffer overflow &amp; bebas deadlock saat Stop/Restart).
+/// - Otomatis mengikuti perpindahan output audio default Windows (Speaker &lt;-&gt; Headset).
+/// - Menghasilkan paket 5 ms Stereo 16-bit PCM (48 kHz / 44.1 kHz, &lt; 1000 byte tanpa fragmentasi UDP).
 /// </summary>
 sealed class AudioStreamer : IDisposable
 {
     static readonly Guid SubtypeIeeeFloat = new("00000003-0000-0010-8000-00aa00389b71");
 
     readonly object gate = new();
-    Action<byte[], int, int>? onPacket;
-    LowLatencyLoopbackCapture? cap;
-    MMDevice? dev;
-    volatile bool wantRun;
-    bool timerRaised;
-    int gen;
+    volatile Action<byte[], int, int>? onPacket;
+    CancellationTokenSource? runCts;
+    Thread? worker;
 
-    // State packetizer (hanya diakses dari callback CaptureThread NAudio)
-    byte[] pktBuf = new byte[960];
-    int pktPos;
-    int pktBytes = 960;
-    int outRate = 48000;
-    int silentRun;
-    bool pktHasAudio;
-    double rsPhase;
-    float prevL, prevR;
+    sealed class Packetizer
+    {
+        public byte[] RawBuf = new byte[16384];
+        public byte[] PktBuf = new byte[960];
+        public int PktPos;
+        public int PktBytes = 960;
+        public int OutRate = 48000;
+        public double RsPhase;
+        public float PrevL, PrevR;
+    }
 
-    public bool IsRunning => wantRun;
+    public bool IsRunning { get { lock (gate) return runCts != null && !runCts.IsCancellationRequested; } }
 
     public void Start(Action<byte[], int, int> packetCallback)
     {
-        int myGen;
         lock (gate)
         {
             onPacket = packetCallback;
-            if (wantRun && cap != null) return;
-            wantRun = true;
-            myGen = ++gen;
-            if (!timerRaised)
+            if (runCts != null && !runCts.IsCancellationRequested && worker != null && worker.IsAlive) return;
+            try { runCts?.Cancel(); } catch { }
+            var cts = new CancellationTokenSource();
+            runCts = cts;
+            var th = new Thread(() => CaptureLoop(cts.Token))
             {
-                try { Native.timeBeginPeriod(1); timerRaised = true; } catch { }
-            }
+                Name = "PCRemote.AudioLoopback",
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal,
+            };
+            worker = th;
+            th.Start();
         }
-        StartInternal(myGen);
     }
 
     public void Stop()
     {
+        CancellationTokenSource? old;
         lock (gate)
         {
-            wantRun = false;
-            gen++;
-            StopInternalLocked();
-            if (timerRaised)
+            old = runCts;
+            runCts = null;
+        }
+        // Cancel di luar lock -> TIDAK PERNAH deadlock atau memblokir thread server/UDP!
+        if (old != null)
+        {
+            try { old.Cancel(); } catch { }
+            try { old.Dispose(); } catch { }
+        }
+    }
+
+    void CaptureLoop(CancellationToken ct)
+    {
+        IntPtr hTimer = Native.CreateWaitableTimerExW(
+            IntPtr.Zero, null, Native.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Native.TIMER_ALL_ACCESS);
+        bool highRes = hTimer != IntPtr.Zero;
+        bool periodSet = false;
+        if (!highRes) { try { Native.timeBeginPeriod(1); periodSet = true; } catch { } }
+        var st = new Packetizer();
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
             {
-                try { Native.timeEndPeriod(1); } catch { }
-                timerRaised = false;
-            }
-        }
-    }
-
-    public void RestartIfRunning()
-    {
-        int myGen;
-        lock (gate)
-        {
-            if (!wantRun) return;
-            myGen = ++gen;
-            StopInternalLocked();
-        }
-        _ = Task.Run(async () =>
-        {
-            await Task.Delay(250);
-            StartInternal(myGen);
-        });
-    }
-
-    void StopInternalLocked()
-    {
-        var c = cap; cap = null;
-        var d = dev; dev = null;
-        if (c != null)
-        {
-            try { c.StopRecording(); } catch { }
-            try { c.Dispose(); } catch { }
-        }
-        if (d != null)
-        {
-            try { d.Dispose(); } catch { }
-        }
-    }
-
-    void StartInternal(int expectedGen)
-    {
-        lock (gate)
-        {
-            if (!wantRun || gen != expectedGen) return;
-            StopInternalLocked();
-            try
-            {
-                using var en = new MMDeviceEnumerator();
-                var d = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                var c = new LowLatencyLoopbackCapture(d, 12);
-                var fmt = c.WaveFormat;
-
-                outRate = fmt.SampleRate == 44100 ? 44100 : 48000;
-                int pktFrames = outRate == 44100 ? 220 : 240; // ~5.0 ms per paket
-                pktBytes = pktFrames * 4;
-                if (pktBuf.Length < pktBytes) pktBuf = new byte[pktBytes];
-                pktPos = 0;
-                silentRun = 0;
-                pktHasAudio = false;
-                rsPhase = 0;
-                prevL = 0; prevR = 0;
-
-                bool isFloat = fmt.Encoding == WaveFormatEncoding.IeeeFloat ||
-                    (fmt is WaveFormatExtensible ext && ext.SubFormat == SubtypeIeeeFloat);
-                int bits = fmt.BitsPerSample;
-                int ch = Math.Max(1, fmt.Channels);
-                int inRate = Math.Max(8000, fmt.SampleRate);
-
-                c.DataAvailable += (_, e) => OnData(e.Buffer, e.BytesRecorded, inRate, ch, bits, isFloat);
-                c.RecordingStopped += (_, _) =>
+                MMDevice? dev = null;
+                AudioClient? ac = null;
+                AudioCaptureClient? cap = null;
+                try
                 {
-                    bool retry;
-                    int nextGen;
-                    lock (gate)
-                    {
-                        retry = wantRun && gen == expectedGen;
-                        nextGen = retry ? ++gen : gen;
-                    }
-                    if (retry)
-                    {
-                        _ = Task.Run(async () =>
-                        {
-                            await Task.Delay(400);
-                            StartInternal(nextGen);
-                        });
-                    }
-                };
+                    using var en = new MMDeviceEnumerator();
+                    dev = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                    string curDevId = dev.ID ?? "";
+                    ac = dev.AudioClient;
+                    var fmt = ac.MixFormat;
 
-                dev = d;
-                cap = c;
-                c.StartRecording();
+                    // Buffer WASAPI 40 ms (400.000 x 100 ns): aman dari overflow namun ditarik tiap 4 ms!
+                    ac.Initialize(AudioClientShareMode.Shared, AudioClientStreamFlags.Loopback, 400_000, 0, fmt, Guid.Empty);
+                    cap = ac.AudioCaptureClient;
+
+                    st.OutRate = fmt.SampleRate == 44100 ? 44100 : 48000;
+                    int pktFrames = st.OutRate == 44100 ? 220 : 240; // ~5.0 ms per paket
+                    st.PktBytes = pktFrames * 4;
+                    if (st.PktBuf.Length < st.PktBytes) st.PktBuf = new byte[st.PktBytes];
+                    st.PktPos = 0;
+                    st.RsPhase = 0;
+                    st.PrevL = 0; st.PrevR = 0;
+
+                    bool isFloat = fmt.Encoding == WaveFormatEncoding.IeeeFloat ||
+                        (fmt is WaveFormatExtensible ext && ext.SubFormat == SubtypeIeeeFloat);
+                    int bits = fmt.BitsPerSample;
+                    int ch = Math.Max(1, fmt.Channels);
+                    int inRate = Math.Max(8000, fmt.SampleRate);
+                    int frameBytes = Math.Max(1, (bits / 8) * ch);
+
+                    ac.Start();
+                    long lastDevCheck = Environment.TickCount64;
+
+                    while (!ct.IsCancellationRequested)
+                    {
+                        int packetFrames = cap.GetNextPacketSize();
+                        while (packetFrames > 0 && !ct.IsCancellationRequested)
+                        {
+                            IntPtr ptr = cap.GetBuffer(out int frames, out AudioClientBufferFlags flags);
+                            try
+                            {
+                                if (frames > 0)
+                                {
+                                    int bytes = frames * frameBytes;
+                                    if ((flags & AudioClientBufferFlags.Silent) == 0)
+                                    {
+                                        if (st.RawBuf.Length < bytes) st.RawBuf = new byte[bytes];
+                                        Marshal.Copy(ptr, st.RawBuf, 0, bytes);
+                                        ProcessFrames(st, st.RawBuf, frames, inRate, ch, bits, isFloat);
+                                    }
+                                    else
+                                    {
+                                        EmitSilentFrames(st, frames, inRate);
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                cap.ReleaseBuffer(frames);
+                            }
+                            packetFrames = cap.GetNextPacketSize();
+                        }
+
+                        // Periksa tiap 500 ms apakah perangkat output default Windows berganti (mis. headset dicolok/dicabut)
+                        long now = Environment.TickCount64;
+                        if (now - lastDevCheck >= 500)
+                        {
+                            lastDevCheck = now;
+                            try
+                            {
+                                using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                                if (!string.Equals(def.ID, curDevId, StringComparison.OrdinalIgnoreCase))
+                                    break; // pindah mulus ke perangkat output baru
+                            }
+                            catch { break; }
+                        }
+
+                        WaitTick(hTimer, highRes);
+                    }
+                }
+                catch
+                {
+                    if (ct.IsCancellationRequested) break;
+                    ct.WaitHandle.WaitOne(250);
+                }
+                finally
+                {
+                    try { ac?.Stop(); } catch { }
+                    try { cap?.Dispose(); } catch { }
+                    try { ac?.Dispose(); } catch { }
+                    try { dev?.Dispose(); } catch { }
+                }
             }
-            catch
-            {
-                StopInternalLocked();
-            }
+        }
+        finally
+        {
+            if (highRes) Native.CloseHandle(hTimer);
+            if (periodSet) { try { Native.timeEndPeriod(1); } catch { } }
+        }
+    }
+
+    static void WaitTick(IntPtr hTimer, bool highRes)
+    {
+        if (highRes)
+        {
+            long due = -40_000; // 4.0 ms (250 Hz)
+            Native.SetWaitableTimer(hTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
+            Native.WaitForSingleObject(hTimer, 20);
+        }
+        else
+        {
+            Thread.Sleep(4);
         }
     }
 
@@ -506,56 +465,45 @@ sealed class AudioStreamer : IDisposable
         return 0f;
     }
 
-    void EmitStereo(float l, float r)
+    void EmitStereo(Packetizer st, float l, float r)
     {
         short sl = (short)Math.Clamp((int)MathF.Round(l * 32767f), short.MinValue, short.MaxValue);
         short sr = (short)Math.Clamp((int)MathF.Round(r * 32767f), short.MinValue, short.MaxValue);
-        if (sl != 0 || sr != 0) pktHasAudio = true;
+        st.PktBuf[st.PktPos++] = (byte)(sl & 0xFF);
+        st.PktBuf[st.PktPos++] = (byte)((sl >> 8) & 0xFF);
+        st.PktBuf[st.PktPos++] = (byte)(sr & 0xFF);
+        st.PktBuf[st.PktPos++] = (byte)((sr >> 8) & 0xFF);
 
-        pktBuf[pktPos++] = (byte)(sl & 0xFF);
-        pktBuf[pktPos++] = (byte)((sl >> 8) & 0xFF);
-        pktBuf[pktPos++] = (byte)(sr & 0xFF);
-        pktBuf[pktPos++] = (byte)((sr >> 8) & 0xFF);
-
-        if (pktPos >= pktBytes)
+        if (st.PktPos >= st.PktBytes)
         {
-            if (pktHasAudio)
-            {
-                silentRun = 0;
-                onPacket?.Invoke(pktBuf, pktBytes, outRate);
-            }
-            else if (silentRun < 24) // kirim ~120 ms tail hening agar transisi ke diam bebas bunyi klik
-            {
-                silentRun++;
-                onPacket?.Invoke(pktBuf, pktBytes, outRate);
-            }
-            pktPos = 0;
-            pktHasAudio = false;
+            onPacket?.Invoke(st.PktBuf, st.PktBytes, st.OutRate);
+            st.PktPos = 0;
         }
     }
 
-    void OnData(byte[] buf, int recorded, int inRate, int ch, int bits, bool isFloat)
+    void EmitSilentFrames(Packetizer st, int frames, int inRate)
     {
-        if (!wantRun || recorded <= 0) return;
+        int outFrames = inRate == st.OutRate ? frames : (int)Math.Round(frames * (double)st.OutRate / inRate);
+        for (int i = 0; i < outFrames; i++) EmitStereo(st, 0f, 0f);
+        st.PrevL = 0; st.PrevR = 0;
+    }
+
+    void ProcessFrames(Packetizer st, byte[] buf, int frames, int inRate, int ch, int bits, bool isFloat)
+    {
         int bps = bits / 8;
         int frameBytes = bps * ch;
-        if (frameBytes <= 0) return;
-        int frames = recorded / frameBytes;
-        if (frames <= 0) return;
-
-        if (inRate == outRate)
+        if (inRate == st.OutRate)
         {
             for (int i = 0; i < frames; i++)
             {
-                int o = i * frameBytes;
-                ReadStereo(buf, o, ch, bps, bits, isFloat, out float l, out float r);
-                EmitStereo(l, r);
+                ReadStereo(buf, i * frameBytes, ch, bps, bits, isFloat, out float l, out float r);
+                EmitStereo(st, l, r);
             }
         }
         else
         {
-            double step = (double)inRate / outRate;
-            double pos = rsPhase;
+            double step = (double)inRate / st.OutRate;
+            double pos = st.RsPhase;
             while (pos < frames)
             {
                 int idx = (int)pos;
@@ -563,7 +511,7 @@ sealed class AudioStreamer : IDisposable
                 float l0, r0, l1, r1;
                 if (idx == 0)
                 {
-                    l0 = prevL; r0 = prevR;
+                    l0 = st.PrevL; r0 = st.PrevR;
                     ReadStereo(buf, 0, ch, bps, bits, isFloat, out l1, out r1);
                 }
                 else
@@ -571,11 +519,11 @@ sealed class AudioStreamer : IDisposable
                     ReadStereo(buf, (idx - 1) * frameBytes, ch, bps, bits, isFloat, out l0, out r0);
                     ReadStereo(buf, idx * frameBytes, ch, bps, bits, isFloat, out l1, out r1);
                 }
-                EmitStereo(l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac);
+                EmitStereo(st, l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac);
                 pos += step;
             }
-            rsPhase = pos - frames;
-            ReadStereo(buf, (frames - 1) * frameBytes, ch, bps, bits, isFloat, out prevL, out prevR);
+            st.RsPhase = pos - frames;
+            ReadStereo(buf, (frames - 1) * frameBytes, ch, bps, bits, isFloat, out st.PrevL, out st.PrevR);
         }
     }
 

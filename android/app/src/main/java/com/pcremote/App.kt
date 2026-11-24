@@ -163,7 +163,7 @@ private fun TopBar() {
                 DropdownMenuItem(text = { Text("Hubungkan ulang") }, onClick = { menu = false; Core.conn.reconnectNow() })
                 DropdownMenuItem(text = { Text("Lupakan PC ini", color = Danger) }, onClick = { menu = false; Core.conn.forget() })
                 DropdownMenuItem(
-                    text = { Text("PC Remote v10.1", color = Muted, fontSize = 12.sp) },
+                    text = { Text("PC Remote v11.0", color = Muted, fontSize = 12.sp) },
                     onClick = {},
                     enabled = false,
                 )

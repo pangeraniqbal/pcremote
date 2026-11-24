@@ -31,8 +31,14 @@ data class SysInfo(
     val loaded: Boolean = false,
 )
 data class ActiveAppInfo(val proc: String = "", val title: String = "")
-data class MixerItem(val pid: Int, val name: String, val vol: Int, val muted: Boolean)
-data class AudioOutput(val id: String, val name: String, val active: Boolean)
+data class MixerItem(
+    val pid: Int,
+    val name: String,
+    val vol: Int,
+    val muted: Boolean,
+    val dev: String = "",
+    val devId: String = "",
+)
 data class AppItem(val id: String, val name: String, val icon: String = "")
 data class Hotkey(val label: String, val mods: List<String>, val key: String)
 data class Step(
