@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
@@ -20,6 +21,9 @@ sealed class Client
     public string Name = "";
     public volatile bool Authed;
     public long LastSeen;
+    public int UdpSid;
+    public byte[]? UdpKey;
+    public uint LastUdpSeq;
     public readonly SemaphoreSlim SendLock = new(1, 1);
 }
 
@@ -40,6 +44,7 @@ sealed class RemoteServer : IDisposable
     readonly MediaController media = new();
     readonly MacroRunner macros = new();
     readonly ConcurrentDictionary<int, Client> clients = new();
+    readonly ConcurrentDictionary<int, Client> udpClients = new();
     readonly SemaphoreSlim wake = new(0, 1);
     readonly CancellationTokenSource cts = new();
     TcpListener? listener;
@@ -183,6 +188,7 @@ sealed class RemoteServer : IDisposable
         finally
         {
             clients.TryRemove(c.Id, out _);
+            if (c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
             try { ws.Abort(); } catch { }
             Raise();
         }
@@ -244,10 +250,18 @@ sealed class RemoteServer : IDisposable
 
         c.DeviceId = d.Id;
         c.Name = d.Name;
+        int udpSid = RandomNumberGenerator.GetInt32(1, int.MaxValue);
+        byte[] udpKey = RandomNumberGenerator.GetBytes(16);
+        string udpKeyB64 = Convert.ToBase64String(udpKey);
+        c.UdpSid = udpSid;
+        c.UdpKey = udpKey;
+        c.LastUdpSeq = 0;
+        udpClients[udpSid] = c;
+
         if (newToken == null)
-            await SendAsync(c, new { t = "auth", ok = true, serverId = Cfg.ServerId, name = Cfg.Name });
+            await SendAsync(c, new { t = "auth", ok = true, serverId = Cfg.ServerId, name = Cfg.Name, udpSid, udpKey = udpKeyB64 });
         else
-            await SendAsync(c, new { t = "auth", ok = true, token = newToken, serverId = Cfg.ServerId, name = Cfg.Name });
+            await SendAsync(c, new { t = "auth", ok = true, token = newToken, serverId = Cfg.ServerId, name = Cfg.Name, udpSid, udpKey = udpKeyB64 });
         c.Authed = true;
         Cfg.Touch(d);
         await SendInitial(c);
@@ -368,7 +382,10 @@ sealed class RemoteServer : IDisposable
                 Input.Type(J.Int(r, "del"), J.Str(r, "ins"));
                 break;
             case "mouse.move":
-                Input.Move(J.Int(r, "dx"), J.Int(r, "dy"));
+                if (r.TryGetProperty("dx4", out _) || r.TryGetProperty("dy4", out _))
+                    Input.Move(J.Int(r, "dx4") / 4.0, J.Int(r, "dy4") / 4.0);
+                else
+                    Input.Move(J.Int(r, "dx"), J.Int(r, "dy"));
                 break;
             case "mouse.btn":
                 Input.Button(J.Str(r, "b"), J.Str(r, "s"));
@@ -536,7 +553,34 @@ sealed class RemoteServer : IDisposable
         }
     }
 
-    // ------------------------------------------------------------ UDP discovery
+    // ------------------------------------------------------------ UDP discovery + low-latency mouse fast-path
+    void HandleUdpMouse(byte[] buf)
+    {
+        int sid = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(4, 4));
+        if (!udpClients.TryGetValue(sid, out var c) || !c.Authed || c.UdpKey == null) return;
+
+        Span<byte> mac = stackalloc byte[32];
+        HMACSHA256.HashData(c.UdpKey, buf.AsSpan(0, 20), mac);
+        if (!CryptographicOperations.FixedTimeEquals(mac[..8], buf.AsSpan(20, 8))) return;
+
+        uint seq = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(8, 4));
+        byte kind = buf[12];
+        short dx = BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(13, 2));
+        short dy = BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(15, 2));
+        c.LastSeen = Environment.TickCount64;
+
+        if (kind == 0)
+        {
+            _ = SendAsync(c, new { t = "udp.ok" });
+            return;
+        }
+        if (seq != 0 && unchecked((int)(seq - c.LastUdpSeq)) <= 0) return;
+        c.LastUdpSeq = seq;
+
+        if (kind == 1) Input.Move(dx / 4.0, dy / 4.0);
+        else if (kind == 2) Input.Scroll(dx, dy);
+    }
+
     async Task DiscoveryLoop()
     {
         while (!cts.IsCancellationRequested)
@@ -544,6 +588,7 @@ sealed class RemoteServer : IDisposable
             try
             {
                 using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, Port)) { EnableBroadcast = true };
+                udp.Client.ReceiveBufferSize = 262144;
                 try { udp.Client.IOControl(-1744830452, new byte[] { 0 }, null); } catch { }   // SIO_UDP_CONNRESET
                 while (!cts.IsCancellationRequested)
                 {
@@ -552,7 +597,13 @@ sealed class RemoteServer : IDisposable
                     catch (OperationCanceledException) { return; }
                     catch (SocketException) { continue; }
 
-                    if (Encoding.ASCII.GetString(r.Buffer) != "PCREMOTE_DISCOVER") continue;
+                    var b = r.Buffer;
+                    if (b.Length == 28 && b[0] == (byte)'P' && b[1] == (byte)'M' && b[2] == (byte)'V' && b[3] == (byte)'2')
+                    {
+                        HandleUdpMouse(b);
+                        continue;
+                    }
+                    if (b.Length != 17 || Encoding.ASCII.GetString(b) != "PCREMOTE_DISCOVER") continue;
                     var reply = JsonSerializer.SerializeToUtf8Bytes(new { id = Cfg.ServerId, name = Cfg.Name, port = Port });
                     try { await udp.SendAsync(reply, reply.Length, r.RemoteEndPoint); } catch { }
                 }

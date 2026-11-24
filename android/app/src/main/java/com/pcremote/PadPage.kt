@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -72,61 +73,77 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Menampung delta gerakan dan mengirimkannya selaras dengan touch VSYNC (maksimal ~200 Hz).
- * Pecahan piksel dan kecepatan disaring sehingga gerakan pelan maupun cepat tetap halus.
+ * Menampung delta sentuhan dengan normalisasi DPI & kurva akselerasi independen refresh-rate (dp/ms),
+ * lalu mengirimkannya langsung dengan presisi 0.25 px lewat jalur cepat UDP / TCP_NODELAY.
  */
 class PadSender(private val c: ConnectionManager) {
     @Volatile var sens = 1.4f
     @Volatile var natural = true
+    @Volatile var density = 2.75f
     private var mx = 0f
     private var my = 0f
     private var sx = 0f
     private var sy = 0f
-    private var smoothSpeed = 0f
-    private var lastFlush = 0L
+    private var smoothVel = 0f
+    private var lastMoveAt = 0L
 
-    fun resetSpeed() {
-        smoothSpeed = 0f
+    fun resetStroke() {
+        smoothVel = 0f
+        lastMoveAt = 0L
     }
 
     fun move(dx: Float, dy: Float) {
-        val speed = hypot(dx, dy)
-        smoothSpeed = smoothSpeed * 0.55f + speed * 0.45f
-        val gain = sens * (1f + min(smoothSpeed, 32f) * 0.042f)   // akselerasi halus: cepat = lebih jauh
-        mx += dx * gain
-        my += dy * gain
+        val invD = 1f / density.coerceAtLeast(1f)
+        val dxDp = dx * invD
+        val dyDp = dy * invD
+        val now = SystemClock.uptimeMillis()
+        val dtMs = if (lastMoveAt == 0L) 8f else (now - lastMoveAt).coerceIn(4L, 40L).toFloat()
+        lastMoveAt = now
+
+        val vel = hypot(dxDp, dyDp) / dtMs   // kecepatan fisik jari (dp/ms), konsisten di 60/90/120 Hz
+        smoothVel = if (smoothVel == 0f) vel else smoothVel * 0.65f + vel * 0.35f
+        val curve = 0.68f + (smoothVel * 1.15f).coerceAtMost(2.15f)
+        val gain = sens * 2.55f * curve
+        mx += dxDp * gain
+        my += dyDp * gain
     }
 
     fun scroll(dx: Float, dy: Float) {
-        val k = if (natural) 2.0f else -2.0f
+        val k = (if (natural) 5.5f else -5.5f) / density.coerceAtLeast(1f)
         sy += dy * k
         sx -= dx * k
     }
 
-    fun flush(force: Boolean = false) {
-        val now = SystemClock.uptimeMillis()
-        if (!force && now - lastFlush < 5L) return
-        val ix = mx.roundToInt()
-        val iy = my.roundToInt()
+    fun flush() {
+        if (c.supportsSubPixel()) {
+            val ix4 = (mx * 4f).roundToInt()
+            val iy4 = (my * 4f).roundToInt()
+            if (ix4 != 0 || iy4 != 0) {
+                mx -= ix4 / 4f
+                my -= iy4 / 4f
+                c.mouseMove(ix4, iy4)
+            }
+        } else {
+            val ix = mx.roundToInt()
+            val iy = my.roundToInt()
+            if (ix != 0 || iy != 0) {
+                mx -= ix
+                my -= iy
+                c.mouseMove(ix * 4, iy * 4)
+            }
+        }
         val jx = sx.roundToInt()
         val jy = sy.roundToInt()
-        if (ix != 0 || iy != 0) {
-            mx -= ix; my -= iy
-            c.send("mouse.move") { put("dx", ix); put("dy", iy) }
-            lastFlush = now
-        }
         if (jx != 0 || jy != 0) {
-            sx -= jx; sy -= jy
-            c.send("mouse.scroll") { put("dx", jx); put("dy", jy) }
-            lastFlush = now
+            sx -= jx
+            sy -= jy
+            c.mouseScroll(jx, jy)
         }
     }
 
@@ -140,9 +157,11 @@ fun PadPage() {
     val c = Core.conn
     val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
+    val density = LocalDensity.current.density
     val pad = remember { PadSender(c) }
     pad.sens = sens
     pad.natural = natural
+    pad.density = density
     var kb by Core.padKb
     val view = LocalView.current
 
@@ -173,13 +192,6 @@ fun PadPage() {
         }
         runCatching { voiceLauncher.launch(i) }.onFailure {
             Core.toasts.tryEmit("Voice typing tidak tersedia di HP ini")
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            delay(16)
-            pad.flush(force = true)
         }
     }
 
@@ -256,6 +268,7 @@ private fun TouchArea(pad: PadSender, modifier: Modifier) {
             .border(1.dp, Line, RoundedCornerShape(24.dp))
             .pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
+                val moveSlop = slop * 0.55f
                 var lastTapUp = 0L
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
@@ -292,14 +305,15 @@ private fun TouchArea(pad: PadSender, modifier: Modifier) {
                             } else if (maxPtr == 1) {
                                 val d = pressed[0].positionChange()
                                 total += d
-                                if (!moved && total.getDistance() > slop) {
+                                if (!moved && total.getDistance() > moveSlop) {
                                     moved = true
                                     if (dragCandidate) {
                                         dragging = true
                                         pad.down("left")
                                     }
-                                }
-                                if (moved) {
+                                    pad.move(total.x * 0.5f, total.y * 0.5f)
+                                    pad.flush()
+                                } else if (moved && (d.x != 0f || d.y != 0f)) {
                                     pad.move(d.x, d.y)
                                     pad.flush()
                                 }
@@ -307,8 +321,8 @@ private fun TouchArea(pad: PadSender, modifier: Modifier) {
                             ev.changes.forEach { it.consume() }
                         }
                     } finally {
-                        pad.flush(force = true)
-                        pad.resetSpeed()
+                        pad.flush()
+                        pad.resetStroke()
                         if (dragging) pad.up("left")
                     }
                     val dur = lastT - t0
@@ -334,8 +348,8 @@ private fun ScrollStrip(pad: PadSender, modifier: Modifier) {
             .background(Surf)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
-                    onDragEnd = { pad.flush(force = true) },
-                    onDragCancel = { pad.flush(force = true) },
+                    onDragEnd = { pad.flush() },
+                    onDragCancel = { pad.flush() },
                 ) { change, dy ->
                     change.consume()
                     pad.scroll(0f, dy)

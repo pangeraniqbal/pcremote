@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
+import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -23,10 +24,21 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
@@ -62,6 +74,21 @@ class PinTrust(expected: String?) : X509TrustManager {
 
 class Opened(val res: Open, val ws: WebSocket, val trust: PinTrust)
 
+/** Mematikan Nagle's algorithm (TCP_NODELAY) + IPTOS_LOWDELAY agar input tidak tertahan 40-200 ms. */
+private class NoDelaySocketFactory(private val base: SocketFactory) : SocketFactory() {
+    private fun tune(s: Socket): Socket = s.apply {
+        runCatching { tcpNoDelay = true }
+        runCatching { trafficClass = 0x10 }
+    }
+    override fun createSocket(): Socket = tune(base.createSocket())
+    override fun createSocket(host: String, port: Int): Socket = tune(base.createSocket(host, port))
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        tune(base.createSocket(host, port, localHost, localPort))
+    override fun createSocket(host: InetAddress, port: Int): Socket = tune(base.createSocket(host, port))
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+        tune(base.createSocket(address, port, localAddress, localPort))
+}
+
 /**
  * Menangani seluruh siklus koneksi: connect -> auth (token tersimpan) -> heartbeat ->
  * reconnect otomatis (+ cari ulang PC lewat ID bila IP berubah). Pairing hanya sekali.
@@ -93,6 +120,80 @@ class ConnectionManager(
     private var job: Job? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
+    // ---- Jalur cepat UDP terautentikasi (PMV2, 28 byte) khusus gerakan & scroll trackpad ----
+    private val udpExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "pcremote-udp").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
+    }
+    @Volatile private var udpReady = false
+    @Volatile private var udpSock: DatagramSocket? = null
+    @Volatile private var udpAddr: InetAddress? = null
+    @Volatile private var udpPort = 0
+    @Volatile private var udpSid = 0
+    private var udpMac: Mac? = null
+    private val udpSeq = AtomicInteger(0)
+    private val udpBuf = ByteArray(28)
+    private val udpBb = ByteBuffer.wrap(udpBuf).order(ByteOrder.LITTLE_ENDIAN)
+
+    private fun startUdp(host: String, port: Int, sid: Int, keyB64: String) {
+        stopUdp()
+        if (sid == 0 || keyB64.isBlank()) return
+        val keyBytes = runCatching { Base64.decode(keyB64, Base64.DEFAULT) }.getOrNull() ?: return
+        udpExec.execute {
+            runCatching {
+                val s = DatagramSocket()
+                Net.wifi(ctx)?.let { runCatching { it.bindSocket(s) } }
+                runCatching { s.trafficClass = 0x10 }
+                val addr = InetAddress.getByName(host)
+                val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(keyBytes, "HmacSHA256")) }
+                udpSock = s
+                udpAddr = addr
+                udpPort = port
+                udpSid = sid
+                udpMac = mac
+                udpSeq.set(0)
+                udpReady = false
+                sendUdpRaw(0, 0, 0)
+            }
+        }
+    }
+
+    private fun stopUdp() {
+        udpReady = false
+        udpSid = 0
+        val old = udpSock
+        udpSock = null
+        udpAddr = null
+        udpExec.execute {
+            runCatching { old?.close() }
+            udpMac = null
+        }
+    }
+
+    private fun sendUdpRaw(kind: Byte, dx: Int, dy: Int) {
+        val s = udpSock ?: return
+        val addr = udpAddr ?: return
+        val mac = udpMac ?: return
+        val sid = udpSid
+        if (sid == 0) return
+        val seq = if (kind.toInt() == 0) 0 else udpSeq.incrementAndGet()
+        udpBb.clear()
+        udpBuf[0] = 'P'.code.toByte()
+        udpBuf[1] = 'M'.code.toByte()
+        udpBuf[2] = 'V'.code.toByte()
+        udpBuf[3] = '2'.code.toByte()
+        udpBb.putInt(4, sid)
+        udpBb.putInt(8, seq)
+        udpBuf[12] = kind
+        udpBb.putShort(13, dx.coerceIn(-32000, 32000).toShort())
+        udpBb.putShort(15, dy.coerceIn(-32000, 32000).toShort())
+        udpBuf[17] = 0; udpBuf[18] = 0; udpBuf[19] = 0
+        mac.reset()
+        mac.update(udpBuf, 0, 20)
+        val tag = mac.doFinal()
+        System.arraycopy(tag, 0, udpBuf, 20, 8)
+        runCatching { s.send(DatagramPacket(udpBuf, 28, addr, udpPort)) }
+    }
+
     // ------------------------------------------------------------------ lifecycle
     fun start() {
         if (job?.isActive == true) return
@@ -102,6 +203,7 @@ class ConnectionManager(
     fun stop() {
         job?.cancel()
         job = null
+        stopUdp()
         ws?.close(1000, null)
         ws = null
         releaseLock()
@@ -151,8 +253,15 @@ class ConnectionManager(
                     fails = 0
                     state.value = Conn.Online
                     acquireLock()
+                    startUdp(cur.host, cur.port, r.udpSid, r.udpKey)
                     try {
                         coroutineScope {
+                            val prober = launch {
+                                repeat(3) {
+                                    delay(250)
+                                    if (!udpReady && udpSid != 0) udpExec.execute { sendUdpRaw(0, 0, 0) }
+                                }
+                            }
                             val pinger = launch {
                                 while (true) {
                                     delay(4000)
@@ -160,9 +269,11 @@ class ConnectionManager(
                                 }
                             }
                             closed.await()
+                            prober.cancel()
                             pinger.cancel()
                         }
                     } finally {
+                        stopUdp()
                         if (ws === sock) ws = null
                         sock.cancel()
                     }
@@ -213,10 +324,11 @@ class ConnectionManager(
     private fun clientFor(trust: PinTrust): OkHttpClient {
         val sc = SSLContext.getInstance("TLS")
         sc.init(null, arrayOf<TrustManager>(trust), null)
+        val rawFactory = Net.wifi(ctx)?.socketFactory ?: SocketFactory.getDefault()
         val b = base.newBuilder()
+            .socketFactory(NoDelaySocketFactory(rawFactory))
             .sslSocketFactory(sc.socketFactory, trust)
             .hostnameVerifier { _, _ -> true }       // identitas dijamin lewat pin sidik jari, bukan hostname
-        Net.wifi(ctx)?.let { b.socketFactory(it.socketFactory) }
         return b.build()
     }
 
@@ -261,9 +373,13 @@ class ConnectionManager(
         val o = try { JSONObject(text) } catch (e: Exception) { return }
         when (o.optString("t")) {
             "auth" -> authed.complete(
-                if (o.optBoolean("ok")) Open.Ok(o.optString("token", ""), o.optString("serverId"), o.optString("name"))
+                if (o.optBoolean("ok")) Open.Ok(
+                    o.optString("token", ""), o.optString("serverId"), o.optString("name"),
+                    o.optInt("udpSid", 0), o.optString("udpKey", ""),
+                )
                 else Open.Denied(o.optString("reason"), o.optInt("retry"))
             )
+            "udp.ok" -> udpReady = true
             "media" -> media.value = MediaInfo(
                 o.optBoolean("active"), o.optString("title"), o.optString("artist"), o.optString("app"),
                 o.optBoolean("playing"), o.optDouble("pos", 0.0), o.optDouble("dur", 0.0),
@@ -361,6 +477,33 @@ class ConnectionManager(
     fun send(t: String, build: JSONObject.() -> Unit = {}) {
         val w = ws ?: return
         w.send(JSONObject().put("t", t).apply(build).toString())
+    }
+
+    fun supportsSubPixel(): Boolean = udpSid != 0
+
+    /** Kirim delta kursor (presisi 0.25 px) via UDP fast-path bila siap, fallback WebSocket TCP_NODELAY. */
+    fun mouseMove(dx4: Int, dy4: Int) {
+        if (dx4 == 0 && dy4 == 0) return
+        if (udpReady) {
+            udpExec.execute { sendUdpRaw(1, dx4, dy4) }
+        } else {
+            send("mouse.move") {
+                put("dx4", dx4)
+                put("dy4", dy4)
+                put("dx", dx4 / 4)
+                put("dy", dy4 / 4)
+            }
+        }
+    }
+
+    /** Kirim delta scroll via UDP fast-path bila siap, fallback WebSocket TCP_NODELAY. */
+    fun mouseScroll(dx: Int, dy: Int) {
+        if (dx == 0 && dy == 0) return
+        if (udpReady) {
+            udpExec.execute { sendUdpRaw(2, dx, dy) }
+        } else {
+            send("mouse.scroll") { put("dx", dx); put("dy", dy) }
+        }
     }
 
     fun combo(key: String, vararg mods: String) = send("key.combo") {

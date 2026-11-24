@@ -71,7 +71,13 @@ data class Saved(
 data class Found(val id: String, val name: String, val host: String, val port: Int)
 
 sealed interface Open {
-    data class Ok(val token: String, val serverId: String, val name: String) : Open
+    data class Ok(
+        val token: String,
+        val serverId: String,
+        val name: String,
+        val udpSid: Int = 0,
+        val udpKey: String = "",
+    ) : Open
     data class Denied(val reason: String, val retry: Int) : Open
     data class Fail(val msg: String = "") : Open
     data object BadCert : Open

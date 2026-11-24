@@ -76,20 +76,17 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Undo
@@ -130,6 +127,7 @@ private data class Act(
     val mods: List<String> = emptyList(),
     val span: Int = 1,
     val tall: Boolean = false,
+    val cmd: String? = null,
 )
 
 private data class DeckProfile(
@@ -166,7 +164,7 @@ private val presentDeck = DeckProfile(
         Act("Next", Icons.Default.ArrowForward, "Right", tall = true),
         Act("Start Slide", Icons.Default.Slideshow, "F5"),
         Act("From Current", Icons.Default.PlayArrow, "F5", listOf("shift")),
-        Act("Laser / Pen", Icons.Default.Edit, "P", listOf("ctrl")),
+        Act("Laser", Icons.Default.Edit, "L", listOf("ctrl")),
         Act("End Slide", Icons.Default.Stop, "Esc"),
         Act("Black screen", Icons.Default.DarkMode, "B"),
         Act("White screen", Icons.Default.LightMode, "W"),
@@ -214,14 +212,13 @@ private val spotifyDeck = DeckProfile(
     title = "Musik",
     desc = "Spotify · YouTube Music · Apple Music · AIMP",
     acts = listOf(
-        Act("Play / Pause", Icons.Default.PlayCircle, "Space", span = 2),
-        Act("Prev Track", Icons.Default.SkipPrevious, "Left", listOf("ctrl")),
-        Act("Next Track", Icons.Default.SkipNext, "Right", listOf("ctrl")),
-        Act("Vol Down", Icons.Default.VolumeDown, "Down", listOf("ctrl")),
-        Act("Vol Up", Icons.Default.VolumeUp, "Up", listOf("ctrl")),
-        Act("Shuffle", Icons.Default.Shuffle, "S", listOf("ctrl")),
-        Act("Repeat", Icons.Default.Repeat, "R", listOf("ctrl")),
-        Act("Cari Lagu", Icons.Default.Search, "L", listOf("ctrl"), span = 2),
+        Act("Play / Pause", Icons.Default.PlayCircle, "MediaPlayPause", span = 2),
+        Act("Prev Track", Icons.Default.SkipPrevious, "MediaPrev"),
+        Act("Next Track", Icons.Default.SkipNext, "MediaNext"),
+        Act("Vol Down", Icons.Default.VolumeDown, "VolumeDown"),
+        Act("Vol Up", Icons.Default.VolumeUp, "VolumeUp"),
+        Act("Mute Audio", Icons.Default.VolumeOff, "VolumeMute"),
+        Act("Cari Lagu", Icons.Default.Search, "K", listOf("ctrl")),
     ),
 )
 
@@ -246,18 +243,18 @@ private val editingDeck = DeckProfile(
 private val designDeck = DeckProfile(
     id = "design",
     title = "Desain",
-    desc = "Photoshop · Figma · Canva · Illustrator · CorelDRAW",
+    desc = "Figma · Canva · Photoshop · Illustrator · CorelDRAW",
     acts = listOf(
         Act("Undo", Icons.Default.Undo, "Z", listOf("ctrl")),
-        Act("Save", Icons.Default.Save, "S", listOf("ctrl")),
+        Act("Redo", Icons.Default.Redo, "Z", listOf("ctrl", "shift")),
+        Act("Duplicate", Icons.Default.ContentCopy, "D", listOf("ctrl")),
+        Act("Deselect", Icons.Default.Close, "Esc"),
         Act("Zoom Out", Icons.Default.ZoomOut, "-", listOf("ctrl")),
         Act("Zoom In", Icons.Default.ZoomIn, "=", listOf("ctrl")),
-        Act("Fit Screen", Icons.Default.FitScreen, "0", listOf("ctrl")),
-        Act("Transform", Icons.Default.Crop, "T", listOf("ctrl")),
-        Act("Duplicate", Icons.Default.ContentCopy, "J", listOf("ctrl")),
-        Act("Deselect", Icons.Default.Close, "D", listOf("ctrl")),
         Act("Group", Icons.Default.Folder, "G", listOf("ctrl")),
         Act("Ungroup", Icons.Default.OpenInNew, "G", listOf("ctrl", "shift")),
+        Act("Reset Zoom", Icons.Default.FitScreen, "0", listOf("ctrl")),
+        Act("Save", Icons.Default.Save, "S", listOf("ctrl")),
     ),
 )
 
@@ -270,7 +267,7 @@ private val obsDeck = DeckProfile(
         Act("Prev Scene / Item", Icons.Default.KeyboardArrowUp, "Up"),
         Act("Next Scene / Item", Icons.Default.KeyboardArrowDown, "Down"),
         Act("Record (Game Bar)", Icons.Default.FiberManualRecord, "R", listOf("win", "alt")),
-        Act("Mute Mic (Win)", Icons.Default.MicOff, "M", listOf("win", "alt")),
+        Act("Mute Mic (PC)", Icons.Default.MicOff, "", cmd = "mic.toggle"),
         Act("Fullscreen Preview", Icons.Default.Fullscreen, "F11"),
         Act("Game Bar Overlay", Icons.Default.Dashboard, "G", listOf("win")),
         Act("Snip Screen", Icons.Default.Crop, "S", listOf("win", "shift"), span = 2),
@@ -282,11 +279,12 @@ private val commsDeck = DeckProfile(
     title = "Meeting",
     desc = "Discord · Zoom · Teams · Google Meet · WhatsApp",
     acts = listOf(
+        Act("Mute Mic (PC)", Icons.Default.MicOff, "", span = 2, cmd = "mic.toggle"),
         Act("Mic (Zoom)", Icons.Default.Mic, "A", listOf("alt")),
         Act("Cam (Zoom)", Icons.Default.Videocam, "V", listOf("alt")),
-        Act("Mic (Meet/Teams)", Icons.Default.MicOff, "D", listOf("ctrl")),
-        Act("Cam (Meet/Teams)", Icons.Default.Videocam, "E", listOf("ctrl")),
-        Act("Mic (Discord)", Icons.Default.MicOff, "M", listOf("ctrl", "shift")),
+        Act("Mic (Meet)", Icons.Default.MicOff, "D", listOf("ctrl")),
+        Act("Cam (Meet)", Icons.Default.Videocam, "E", listOf("ctrl")),
+        Act("Mic (Discord/Teams)", Icons.Default.MicOff, "M", listOf("ctrl", "shift")),
         Act("Deafen (Discord)", Icons.Default.VolumeOff, "D", listOf("ctrl", "shift")),
         Act("Share Screen (Zoom)", Icons.Default.ScreenShare, "S", listOf("alt")),
         Act("Cari Chat", Icons.Default.Search, "K", listOf("ctrl")),
@@ -457,53 +455,74 @@ fun ToolsPage() {
 @Composable
 private fun AppsDeckTab() {
     val activeApp by Core.conn.activeApp.collectAsStateWithLifecycle()
+    val audio by Core.conn.audio.collectAsStateWithLifecycle()
+    val hf = LocalHapticFeedback.current
     var mode by rememberSaveable { mutableStateOf("auto") }
 
     val autoDeck = detectDeck(activeApp)
     val curDeck = if (mode == "auto") autoDeck else (ALL_DECKS.firstOrNull { it.id == mode } ?: autoDeck)
     val appTitle = activeApp.title.ifBlank { activeApp.proc }
+    val micOff = audio.mic == "off"
 
     Column(Modifier.fillMaxSize()) {
-        // Banner konteks aktif (bersih & tanpa pengulangan judul)
+        // Banner konteks aktif + tombol kecil Switch Window (ikon saja tanpa teks) di sampingnya
         Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Surf)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
+            Row(
                 Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (mode == "auto") Good else Ink),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    curDeck.title,
-                    color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (mode == "auto" && appTitle.isNotBlank()) appTitle else curDeck.desc,
-                    color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (mode != "auto") {
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Surf)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Surf2)
-                        .clickable { mode = "auto" }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    Text("Otomatis", color = Good, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (mode == "auto") Good else Ink),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        curDeck.title,
+                        color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (mode == "auto" && appTitle.isNotBlank()) appTitle else curDeck.desc,
+                        color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            } else {
-                Text("AUTO", color = Good, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                if (mode != "auto") {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Surf2)
+                            .clickable { mode = "auto" }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text("Otomatis", color = Good, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Text("AUTO", color = Good, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Surf)
+                    .clickable {
+                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        Core.conn.combo("Tab", "alt")
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.FlipToFront, null, tint = Ink, modifier = Modifier.size(21.dp))
             }
         }
 
@@ -531,11 +550,16 @@ private fun AppsDeckTab() {
                 key = { "${curDeck.id}_${it.label}" },
                 span = { GridItemSpan(it.span) },
             ) { a ->
+                val isMic = a.cmd == "mic.toggle"
                 Tile(
-                    label = a.label,
-                    icon = a.icon,
+                    label = if (isMic && micOff) "Mic Mati (PC)" else a.label,
+                    icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
                     modifier = Modifier.height(if (a.tall) 110.dp else 90.dp),
-                ) { Core.conn.combo(a.key, *a.mods.toTypedArray()) }
+                    active = isMic && micOff,
+                ) {
+                    if (a.cmd != null) Core.conn.send(a.cmd)
+                    else Core.conn.combo(a.key, *a.mods.toTypedArray())
+                }
             }
         }
     }

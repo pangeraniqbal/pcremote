@@ -36,7 +36,7 @@ sealed class MainForm : Form
     public MainForm(bool startHidden)
     {
         hiddenStart = startHidden;
-        Text = "PC Remote";
+        Text = "PC Remote v10.0";
         Icon = MakeIcon();
         BackColor = Bg;
         ForeColor = Ink;
@@ -72,7 +72,7 @@ sealed class MainForm : Form
             return b;
         }
 
-        Row(new Label { Text = "PC Remote", AutoSize = true, Font = new Font("Segoe UI Semibold", 18f), ForeColor = Ink });
+        Row(new Label { Text = "PC Remote v10.0", AutoSize = true, Font = new Font("Segoe UI Semibold", 18f), ForeColor = Ink });
         status.AutoSize = true; status.Font = new Font("Segoe UI", 10f);
         Row(status, 2);
 

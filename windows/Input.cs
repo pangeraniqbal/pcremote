@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using static PCRemote.Native;
 
@@ -90,11 +91,22 @@ static class Input
             foreach (var m in mods)
                 if (Mods.TryGetValue(m, out var mv) && !down.Contains(mv)) down.Add(mv);
 
-        // Windows 10/11 memblokir Alt+Tab via SendInput tanpa UIAccess -> tangani langsung lewat Win32.
+        // Windows 10/11 memblokir Alt+Tab, Win+L, dan Ctrl+Shift+Esc via SendInput tanpa UIAccess -> tangani langsung.
         if (string.Equals(key, "Tab", StringComparison.OrdinalIgnoreCase))
         {
             if (down.Count == 1 && down[0] == 0xA4) { WindowControl.Switch(false); return true; }
             if (down.Count == 2 && down.Contains(0xA4) && down.Contains(0xA0)) { WindowControl.Switch(true); return true; }
+        }
+        if (string.Equals(key, "L", StringComparison.OrdinalIgnoreCase) && down.Count == 1 && down[0] == 0x5B)
+        {
+            Power.Do("lock");
+            return true;
+        }
+        if ((string.Equals(key, "Esc", StringComparison.OrdinalIgnoreCase) || string.Equals(key, "Escape", StringComparison.OrdinalIgnoreCase))
+            && down.Count == 2 && down.Contains(0xA2) && down.Contains(0xA0))
+        {
+            try { Process.Start(new ProcessStartInfo("taskmgr.exe") { UseShellExecute = true }); return true; }
+            catch { }
         }
 
         if (!ResolveKey(key, out ushort vk, out byte extra))
@@ -140,10 +152,25 @@ static class Input
         Send(l);
     }
 
-    // ---- Mouse ----
+    // ---- Mouse (250 Hz High-Resolution Waitable Timer smoother, 0% CPU saat idle) ----
     static readonly object MoveGate = new();
+    static readonly ManualResetEventSlim MoveWake = new(false);
     static double remX, remY;
-    static bool moveRunning;
+    static double fracX, fracY;
+    static int moveThreadStarted;
+
+    static void EnsureMoveThread()
+    {
+        if (Volatile.Read(ref moveThreadStarted) == 1) return;
+        if (Interlocked.Exchange(ref moveThreadStarted, 1) != 0) return;
+        var th = new Thread(SmoothMoveThread)
+        {
+            Name = "PCRemote.MouseSmooth",
+            IsBackground = true,
+            Priority = ThreadPriority.AboveNormal,
+        };
+        th.Start();
+    }
 
     static void RawMove(int dx, int dy)
     {
@@ -158,77 +185,117 @@ static class Input
         int ix, iy;
         lock (MoveGate)
         {
-            ix = (int)Math.Round(remX);
-            iy = (int)Math.Round(remY);
-            remX = 0;
-            remY = 0;
+            double tx = remX + fracX;
+            double ty = remY + fracY;
+            ix = (int)Math.Round(tx);
+            iy = (int)Math.Round(ty);
+            remX = 0; remY = 0;
+            fracX = 0; fracY = 0;
         }
         RawMove(ix, iy);
     }
 
-    public static void Move(int dx, int dy)
+    public static void Move(double dx, double dy)
     {
         if (dx == 0 && dy == 0) return;
-        int stepX, stepY;
-        bool startWorker = false;
+        EnsureMoveThread();
         lock (MoveGate)
         {
             remX += dx;
             remY += dy;
-            // Langkah pertama langsung dieksekusi saat paket tiba (0 ms latensi tambahan),
-            // sisanya dihaluskan oleh worker 250 Hz di sela paket Wi-Fi.
-            if (Math.Abs(remX) <= 2.0 && Math.Abs(remY) <= 2.0)
-            {
-                stepX = (int)Math.Round(remX);
-                stepY = (int)Math.Round(remY);
-            }
-            else
-            {
-                stepX = (int)Math.Round(remX * 0.5);
-                stepY = (int)Math.Round(remY * 0.5);
-            }
-            remX -= stepX;
-            remY -= stepY;
-
-            if ((Math.Abs(remX) >= 0.5 || Math.Abs(remY) >= 0.5) && !moveRunning)
-            {
-                moveRunning = true;
-                startWorker = true;
-            }
+            MoveWake.Set();
         }
-        RawMove(stepX, stepY);
-        if (startWorker) _ = Task.Run(SmoothMoveLoop);
     }
 
-    static async Task SmoothMoveLoop()
+    static void SmoothMoveThread()
     {
-        while (true)
+        // High-Resolution Waitable Timer (Win10 1803+) memberi presisi sub-milidetik tanpa membebani sistem saat idle.
+        IntPtr hTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        bool highRes = hTimer != IntPtr.Zero;
+        double ticksToMs = 1000.0 / Stopwatch.Frequency;
+        const long Tick4ms = -40_000;   // 4.0 ms (250 Hz) dalam satuan 100 ns
+
+        try
         {
-            await Task.Delay(3);
-            int sx, sy;
-            lock (MoveGate)
+            while (true)
             {
-                if (Math.Abs(remX) < 0.5 && Math.Abs(remY) < 0.5)
+                MoveWake.Wait();
+                long lastTs = Stopwatch.GetTimestamp();
+                bool firstTick = true;
+                bool fallbackPeriod = false;
+                if (!highRes) { try { timeBeginPeriod(1); fallbackPeriod = true; } catch { } }
+
+                try
                 {
-                    remX = 0;
-                    remY = 0;
-                    moveRunning = false;
-                    return;
+                    while (true)
+                    {
+                        long nowTs = Stopwatch.GetTimestamp();
+                        double dtMs = firstTick ? 4.0 : Math.Clamp((nowTs - lastTs) * ticksToMs, 1.0, 20.0);
+                        firstTick = false;
+                        lastTs = nowTs;
+
+                        int sx = 0, sy = 0;
+                        bool done = false;
+
+                        lock (MoveGate)
+                        {
+                            double absX = Math.Abs(remX);
+                            double absY = Math.Abs(remY);
+                            if (absX < 0.04 && absY < 0.04)
+                            {
+                                double fx = remX + fracX;
+                                double fy = remY + fracY;
+                                sx = (int)Math.Round(fx);
+                                sy = (int)Math.Round(fy);
+                                remX = 0; remY = 0;
+                                fracX = fx - sx;
+                                fracY = fy - sy;
+                                MoveWake.Reset();
+                                done = true;
+                            }
+                            else
+                            {
+                                // Exponential smoothing berbasis waktu nyata (tau = 13.5 ms):
+                                // responsif sekaligus meratakan jitter paket Wi-Fi menjadi gerakan 250 Hz yang sangat mulus.
+                                double alpha = 1.0 - Math.Exp(-dtMs / 13.5);
+                                double mx = absX < 0.5 ? remX : remX * alpha;
+                                double my = absY < 0.5 ? remY : remY * alpha;
+                                remX -= mx;
+                                remY -= my;
+
+                                fracX += mx;
+                                fracY += my;
+                                sx = (int)Math.Truncate(fracX);
+                                sy = (int)Math.Truncate(fracY);
+                                fracX -= sx;
+                                fracY -= sy;
+                            }
+                        }
+
+                        if (sx != 0 || sy != 0) RawMove(sx, sy);
+                        if (done) break;
+
+                        if (highRes)
+                        {
+                            long due = Tick4ms;
+                            SetWaitableTimer(hTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
+                            WaitForSingleObject(hTimer, 20);
+                        }
+                        else
+                        {
+                            Thread.Sleep(3);
+                        }
+                    }
                 }
-                if (Math.Abs(remX) <= 2.0 && Math.Abs(remY) <= 2.0)
+                finally
                 {
-                    sx = (int)Math.Round(remX);
-                    sy = (int)Math.Round(remY);
+                    if (fallbackPeriod) { try { timeEndPeriod(1); } catch { } }
                 }
-                else
-                {
-                    sx = (int)Math.Round(remX * 0.55);
-                    sy = (int)Math.Round(remY * 0.55);
-                }
-                remX -= sx;
-                remY -= sy;
             }
-            RawMove(sx, sy);
+        }
+        finally
+        {
+            if (highRes) CloseHandle(hTimer);
         }
     }
 
