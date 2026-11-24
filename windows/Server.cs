@@ -24,6 +24,10 @@ sealed class Client
     public int UdpSid;
     public byte[]? UdpKey;
     public uint LastUdpSeq;
+    public volatile bool AudioWant;
+    public IPEndPoint? AudioUdpEp;
+    public long AudioUdpLastSeen;
+    public uint AudioSeq;
     public readonly SemaphoreSlim SendLock = new(1, 1);
 }
 
@@ -43,10 +47,13 @@ sealed class RemoteServer : IDisposable
     readonly X509Certificate2 cert;
     readonly MediaController media = new();
     readonly MacroRunner macros = new();
+    readonly AudioStreamer audioStream = new();
+    readonly byte[] audioPkt = new byte[16 + 1024];
     readonly ConcurrentDictionary<int, Client> clients = new();
     readonly ConcurrentDictionary<int, Client> udpClients = new();
     readonly SemaphoreSlim wake = new(0, 1);
     readonly CancellationTokenSource cts = new();
+    volatile UdpClient? activeUdp;
     TcpListener? listener;
     int nextId;
 
@@ -187,8 +194,11 @@ sealed class RemoteServer : IDisposable
         catch { }
         finally
         {
+            c.AudioWant = false;
+            c.AudioUdpEp = null;
             clients.TryRemove(c.Id, out _);
             if (c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
+            SyncAudioStream();
             try { ws.Abort(); } catch { }
             Raise();
         }
@@ -345,9 +355,21 @@ sealed class RemoteServer : IDisposable
                 {
                     if (!AudioController.SetOutput(id))
                         await SendAsync(c, new { t = "err", msg = "Gagal mengganti perangkat output audio" });
+                    else
+                        audioStream.RestartIfRunning();
                     await SendAsync(c, MixerMsg());
                     Kick();
                 });
+                break;
+            }
+            case "audio.stream":
+            {
+                bool on = J.Bool(r, "on");
+                c.AudioWant = on;
+                if (!on) c.AudioUdpEp = null;
+                SyncAudioStream();
+                string mode = !on ? "" : (c.AudioUdpEp != null && Environment.TickCount64 - c.AudioUdpLastSeen < 8000 ? "udp" : "ws");
+                _ = SendAsync(c, new { t = "audio.stream", on, mode });
                 break;
             }
 
@@ -553,6 +575,90 @@ sealed class RemoteServer : IDisposable
         }
     }
 
+    // ------------------------------------------------------------ Audio streaming (PC -> HP)
+    void SyncAudioStream()
+    {
+        bool any = clients.Values.Any(x => x.Authed && x.AudioWant);
+        if (any) audioStream.Start(OnAudioPacket);
+        else audioStream.Stop();
+    }
+
+    async Task SendBinaryIfIdleAsync(Client c, byte[] bytes)
+    {
+        if (c.Ws.State != WebSocketState.Open) return;
+        if (!c.SendLock.Wait(0)) return; // lewati 1 frame 5 ms bila socket sibuk agar delay tidak menumpuk
+        try
+        {
+            using var to = new CancellationTokenSource(500);
+            await c.Ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Binary, true, to.Token);
+        }
+        catch { }
+        finally { c.SendLock.Release(); }
+    }
+
+    void OnAudioPacket(byte[] pcm, int len, int sampleRate)
+    {
+        if (len <= 0 || len > 1024) return;
+        int total = 16 + len;
+        audioPkt[0] = (byte)'P';
+        audioPkt[1] = (byte)'M';
+        audioPkt[2] = (byte)'A';
+        audioPkt[3] = (byte)'1';
+        BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(12, 2), (ushort)(sampleRate / 100));
+        BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(14, 2), (ushort)len);
+        Buffer.BlockCopy(pcm, 0, audioPkt, 16, len);
+
+        long now = Environment.TickCount64;
+        var udp = activeUdp;
+        foreach (var c in clients.Values)
+        {
+            if (!c.Authed || !c.AudioWant) continue;
+            BinaryPrimitives.WriteInt32LittleEndian(audioPkt.AsSpan(4, 4), c.UdpSid);
+            BinaryPrimitives.WriteUInt32LittleEndian(audioPkt.AsSpan(8, 4), ++c.AudioSeq);
+
+            var ep = c.AudioUdpEp;
+            if (ep != null && udp != null && now - c.AudioUdpLastSeen < 8000)
+            {
+                try { udp.Client.SendTo(audioPkt, 0, total, SocketFlags.None, ep); } catch { }
+            }
+            else if (c.Ws.State == WebSocketState.Open)
+            {
+                var copy = new byte[total];
+                Buffer.BlockCopy(audioPkt, 0, copy, 0, total);
+                _ = SendBinaryIfIdleAsync(c, copy);
+            }
+        }
+    }
+
+    void HandleUdpAudio(byte[] buf, IPEndPoint ep)
+    {
+        int sid = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(4, 4));
+        if (!udpClients.TryGetValue(sid, out var c) || !c.Authed || c.UdpKey == null) return;
+
+        Span<byte> mac = stackalloc byte[32];
+        HMACSHA256.HashData(c.UdpKey, buf.AsSpan(0, 20), mac);
+        if (!CryptographicOperations.FixedTimeEquals(mac[..8], buf.AsSpan(20, 8))) return;
+
+        byte cmd = buf[12];
+        c.LastSeen = Environment.TickCount64;
+        if (cmd == 1)
+        {
+            bool notify = !c.AudioWant || c.AudioUdpEp == null;
+            c.AudioUdpEp = ep;
+            c.AudioUdpLastSeen = Environment.TickCount64;
+            c.AudioWant = true;
+            SyncAudioStream();
+            if (notify) _ = SendAsync(c, new { t = "audio.stream", on = true, mode = "udp" });
+        }
+        else
+        {
+            c.AudioWant = false;
+            c.AudioUdpEp = null;
+            SyncAudioStream();
+            _ = SendAsync(c, new { t = "audio.stream", on = false, mode = "" });
+        }
+    }
+
     // ------------------------------------------------------------ UDP discovery + low-latency mouse fast-path
     void HandleUdpMouse(byte[] buf)
     {
@@ -589,23 +695,37 @@ sealed class RemoteServer : IDisposable
             {
                 using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, Port)) { EnableBroadcast = true };
                 udp.Client.ReceiveBufferSize = 262144;
+                udp.Client.SendBufferSize = 262144;
                 try { udp.Client.IOControl(-1744830452, new byte[] { 0 }, null); } catch { }   // SIO_UDP_CONNRESET
-                while (!cts.IsCancellationRequested)
+                activeUdp = udp;
+                try
                 {
-                    UdpReceiveResult r;
-                    try { r = await udp.ReceiveAsync(cts.Token); }
-                    catch (OperationCanceledException) { return; }
-                    catch (SocketException) { continue; }
-
-                    var b = r.Buffer;
-                    if (b.Length == 28 && b[0] == (byte)'P' && b[1] == (byte)'M' && b[2] == (byte)'V' && b[3] == (byte)'2')
+                    while (!cts.IsCancellationRequested)
                     {
-                        HandleUdpMouse(b);
-                        continue;
+                        UdpReceiveResult r;
+                        try { r = await udp.ReceiveAsync(cts.Token); }
+                        catch (OperationCanceledException) { return; }
+                        catch (SocketException) { continue; }
+
+                        var b = r.Buffer;
+                        if (b.Length == 28 && b[0] == (byte)'P' && b[1] == (byte)'M' && b[2] == (byte)'V' && b[3] == (byte)'2')
+                        {
+                            HandleUdpMouse(b);
+                            continue;
+                        }
+                        if (b.Length == 28 && b[0] == (byte)'P' && b[1] == (byte)'M' && b[2] == (byte)'A' && b[3] == (byte)'1')
+                        {
+                            HandleUdpAudio(b, r.RemoteEndPoint);
+                            continue;
+                        }
+                        if (b.Length != 17 || Encoding.ASCII.GetString(b) != "PCREMOTE_DISCOVER") continue;
+                        var reply = JsonSerializer.SerializeToUtf8Bytes(new { id = Cfg.ServerId, name = Cfg.Name, port = Port });
+                        try { await udp.SendAsync(reply, reply.Length, r.RemoteEndPoint); } catch { }
                     }
-                    if (b.Length != 17 || Encoding.ASCII.GetString(b) != "PCREMOTE_DISCOVER") continue;
-                    var reply = JsonSerializer.SerializeToUtf8Bytes(new { id = Cfg.ServerId, name = Cfg.Name, port = Port });
-                    try { await udp.SendAsync(reply, reply.Length, r.RemoteEndPoint); } catch { }
+                }
+                finally
+                {
+                    if (activeUdp == udp) activeUdp = null;
                 }
             }
             catch { await Task.Delay(2000); }
@@ -615,6 +735,7 @@ sealed class RemoteServer : IDisposable
     public void Dispose()
     {
         cts.Cancel();
+        audioStream.Dispose();
         try { listener?.Stop(); } catch { }
         foreach (var c in clients.Values) try { c.Ws.Abort(); } catch { }
     }

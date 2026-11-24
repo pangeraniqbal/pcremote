@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
@@ -92,6 +94,8 @@ fun MixerSection() {
     val c = Core.conn
     val items by c.mixer.collectAsStateWithLifecycle()
     val outputs by c.outputs.collectAsStateWithLifecycle()
+    val phoneSpk by c.audioStream.collectAsStateWithLifecycle()
+    val spkMode by c.audioStreamMode.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         while (true) {
             c.send("mixer.get")
@@ -102,50 +106,90 @@ fun MixerSection() {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (outputs.isNotEmpty()) {
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Speaker, null, tint = Ink, modifier = Modifier.size(18.dp))
+                Text("Perangkat Output Audio PC", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+            // Tombol Speaker HP (streaming audio PC -> HP berlatensi sangat rendah)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (phoneSpk) Ink else Surf2)
+                    .clickable {
+                        c.togglePhoneSpeaker()
+                        Core.toasts.tryEmit(if (!phoneSpk) "Speaker HP aktif" else "Speaker HP dimatikan")
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Speaker, null, tint = Ink, modifier = Modifier.size(18.dp))
-                    Text("Perangkat Output Audio PC", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                }
-                outputs.forEach { out ->
-                    val isHeadset = out.name.contains("head", ignoreCase = true) || out.name.contains("buds", ignoreCase = true) || out.name.contains("airpods", ignoreCase = true)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (out.active) Ink else Surf2)
-                            .clickable {
-                                if (!out.active) {
-                                    c.setAudioOutput(out.id)
-                                    Core.toasts.tryEmit("Output audio: ${out.name}")
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            if (isHeadset) Icons.Default.Headphones else Icons.Default.Speaker,
-                            null,
-                            tint = if (out.active) Bg else Ink,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            out.name,
-                            color = if (out.active) Bg else Ink,
-                            fontWeight = if (out.active) FontWeight.SemiBold else FontWeight.Normal,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (out.active) {
-                            Icon(Icons.Default.Check, null, tint = Bg, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Default.Smartphone,
+                    null,
+                    tint = if (phoneSpk) Bg else Ink,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Speaker HP",
+                        color = if (phoneSpk) Bg else Ink,
+                        fontWeight = if (phoneSpk) FontWeight.SemiBold else FontWeight.Medium,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (phoneSpk) {
+                        val badge = when (spkMode) {
+                            "udp" -> "Aktif · Latensi rendah"
+                            "ws" -> "Aktif · Mode cadangan"
+                            else -> "Menghubungkan…"
                         }
+                        Text(badge, color = Bg.copy(alpha = 0.72f), fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+                if (phoneSpk) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(Good))
+                }
+            }
+            outputs.forEach { out ->
+                val isHeadset = out.name.contains("head", ignoreCase = true) || out.name.contains("buds", ignoreCase = true) || out.name.contains("airpods", ignoreCase = true)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (out.active) Ink else Surf2)
+                        .clickable {
+                            if (!out.active) {
+                                c.setAudioOutput(out.id)
+                                Core.toasts.tryEmit("Output audio: ${out.name}")
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        if (isHeadset) Icons.Default.Headphones else Icons.Default.Speaker,
+                        null,
+                        tint = if (out.active) Bg else Ink,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        out.name,
+                        color = if (out.active) Bg else Ink,
+                        fontWeight = if (out.active) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (out.active) {
+                        Icon(Icons.Default.Check, null, tint = Bg, modifier = Modifier.size(18.dp))
                     }
                 }
             }

@@ -22,6 +22,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramPacket
@@ -107,6 +108,8 @@ class ConnectionManager(
     val pcApps = MutableStateFlow<List<AppItem>?>(null)
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
     val outputs = MutableStateFlow<List<AudioOutput>>(emptyList())
+    val audioStream = MutableStateFlow(false)
+    val audioStreamMode = MutableStateFlow("")
     val macroProg = MutableStateFlow(MacroProgress())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
@@ -119,6 +122,11 @@ class ConnectionManager(
     @Volatile private var ws: WebSocket? = null
     private var job: Job? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private val audioPlayer = PhoneAudioPlayer(ctx)
+    @Volatile private var curHost = ""
+    @Volatile private var curPort = 0
+    @Volatile private var curUdpSid = 0
+    @Volatile private var curUdpKey = ""
 
     // ---- Jalur cepat UDP terautentikasi (PMV2, 28 byte) khusus gerakan & scroll trackpad ----
     private val udpExec = Executors.newSingleThreadExecutor { r ->
@@ -203,6 +211,8 @@ class ConnectionManager(
     fun stop() {
         job?.cancel()
         job = null
+        audioPlayer.stop()
+        audioStreamMode.value = ""
         stopUdp()
         ws?.close(1000, null)
         ws = null
@@ -217,6 +227,8 @@ class ConnectionManager(
     /** Hapus pairing di HP dan minta PC melupakan perangkat ini. */
     fun forget() {
         scope.launch {
+            audioStream.value = false
+            audioPlayer.stop()
             send("unpair")
             delay(200)
             stop()
@@ -253,7 +265,15 @@ class ConnectionManager(
                     fails = 0
                     state.value = Conn.Online
                     acquireLock()
+                    curHost = cur.host
+                    curPort = cur.port
+                    curUdpSid = r.udpSid
+                    curUdpKey = r.udpKey
                     startUdp(cur.host, cur.port, r.udpSid, r.udpKey)
+                    if (audioStream.value) {
+                        audioPlayer.start(cur.host, cur.port, r.udpSid, r.udpKey) { audioStreamMode.value = "udp" }
+                        send("audio.stream") { put("on", true) }
+                    }
                     try {
                         coroutineScope {
                             val prober = launch {
@@ -273,6 +293,8 @@ class ConnectionManager(
                             pinger.cancel()
                         }
                     } finally {
+                        audioPlayer.stop()
+                        audioStreamMode.value = ""
                         stopUdp()
                         if (ws === sock) ws = null
                         sock.cancel()
@@ -346,6 +368,10 @@ class ConnectionManager(
                 onMsg(text, authed)
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (audioStream.value) audioPlayer.feedBinary(bytes.toByteArray())
+            }
+
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
                 end()
@@ -380,6 +406,12 @@ class ConnectionManager(
                 else Open.Denied(o.optString("reason"), o.optInt("retry"))
             )
             "udp.ok" -> udpReady = true
+            "audio.stream" -> {
+                if (audioStream.value && o.optBoolean("on")) {
+                    val m = o.optString("mode")
+                    if (m.isNotBlank() && audioStreamMode.value != "udp") audioStreamMode.value = m
+                }
+            }
             "media" -> media.value = MediaInfo(
                 o.optBoolean("active"), o.optString("title"), o.optString("artist"), o.optString("app"),
                 o.optBoolean("playing"), o.optDouble("pos", 0.0), o.optDouble("dur", 0.0),
@@ -547,6 +579,23 @@ class ConnectionManager(
         outputs.value = outputs.value.map { it.copy(active = it.id == id) }
         send("audio.out") { put("id", id) }
     }
+
+    fun setPhoneSpeaker(on: Boolean) {
+        audioStream.value = on
+        if (on) {
+            audioStreamMode.value = ""
+            if (state.value is Conn.Online && curHost.isNotBlank() && curUdpSid != 0 && curUdpKey.isNotBlank()) {
+                audioPlayer.start(curHost, curPort, curUdpSid, curUdpKey) { audioStreamMode.value = "udp" }
+                send("audio.stream") { put("on", true) }
+            }
+        } else {
+            audioPlayer.stop()
+            audioStreamMode.value = ""
+            send("audio.stream") { put("on", false) }
+        }
+    }
+
+    fun togglePhoneSpeaker() = setPhoneSpeaker(!audioStream.value)
 
     fun setBrightness(v: Int) {
         val x = v.coerceIn(0, 100)

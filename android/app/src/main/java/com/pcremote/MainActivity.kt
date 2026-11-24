@@ -14,7 +14,7 @@ class MainActivity : ComponentActivity() {
         setContent { AppTheme { App() } }
     }
 
-    // Koneksi hanya aktif saat aplikasi terlihat -> hemat baterai; tersambung ulang dalam <1 dtk saat dibuka.
+    // Koneksi hanya aktif saat aplikasi terlihat -> hemat baterai; tetap hidup bila Speaker HP aktif.
     override fun onStart() {
         super.onStart()
         Core.conn.start()
@@ -22,7 +22,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        Core.conn.stop()
+        if (!Core.conn.audioStream.value) {
+            Core.conn.stop()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            Core.conn.setPhoneSpeaker(false)
+            Core.conn.stop()
+        }
     }
 
     // Tombol volume fisik HP = volume PC (di halaman Musik)

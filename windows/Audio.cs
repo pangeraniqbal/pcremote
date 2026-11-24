@@ -1,7 +1,9 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
+using NAudio.Wave;
 
 namespace PCRemote;
 
@@ -328,4 +330,276 @@ static class AudioController
             }
         }
     }
+}
+
+/// <summary>WASAPI Loopback capture berlatensi sangat rendah (~12 ms buffer, wake setiap 6 ms).</summary>
+sealed class LowLatencyLoopbackCapture : WasapiCapture
+{
+    public LowLatencyLoopbackCapture(MMDevice device, int bufferMs = 12)
+        : base(device, false, bufferMs) { }
+
+    protected override AudioClientStreamFlags GetAudioClientStreamFlags() => AudioClientStreamFlags.Loopback;
+}
+
+/// <summary>
+/// Menangkap audio sistem Windows secara real-time via WASAPI Loopback,
+/// mengonversi ke 16-bit Stereo PCM (48 kHz / 44.1 kHz) tanpa resampling bila sudah cocok,
+/// lalu memecahnya menjadi paket 5 ms (&lt; 1000 byte) agar latensi seminimal mungkin &amp; tanpa fragmentasi UDP.
+/// </summary>
+sealed class AudioStreamer : IDisposable
+{
+    static readonly Guid SubtypeIeeeFloat = new("00000003-0000-0010-8000-00aa00389b71");
+
+    readonly object gate = new();
+    Action<byte[], int, int>? onPacket;
+    LowLatencyLoopbackCapture? cap;
+    MMDevice? dev;
+    volatile bool wantRun;
+    bool timerRaised;
+    int gen;
+
+    // State packetizer (hanya diakses dari callback CaptureThread NAudio)
+    byte[] pktBuf = new byte[960];
+    int pktPos;
+    int pktBytes = 960;
+    int outRate = 48000;
+    int silentRun;
+    bool pktHasAudio;
+    double rsPhase;
+    float prevL, prevR;
+
+    public bool IsRunning => wantRun;
+
+    public void Start(Action<byte[], int, int> packetCallback)
+    {
+        int myGen;
+        lock (gate)
+        {
+            onPacket = packetCallback;
+            if (wantRun && cap != null) return;
+            wantRun = true;
+            myGen = ++gen;
+            if (!timerRaised)
+            {
+                try { Native.timeBeginPeriod(1); timerRaised = true; } catch { }
+            }
+        }
+        StartInternal(myGen);
+    }
+
+    public void Stop()
+    {
+        lock (gate)
+        {
+            wantRun = false;
+            gen++;
+            StopInternalLocked();
+            if (timerRaised)
+            {
+                try { Native.timeEndPeriod(1); } catch { }
+                timerRaised = false;
+            }
+        }
+    }
+
+    public void RestartIfRunning()
+    {
+        int myGen;
+        lock (gate)
+        {
+            if (!wantRun) return;
+            myGen = ++gen;
+            StopInternalLocked();
+        }
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(250);
+            StartInternal(myGen);
+        });
+    }
+
+    void StopInternalLocked()
+    {
+        var c = cap; cap = null;
+        var d = dev; dev = null;
+        if (c != null)
+        {
+            try { c.StopRecording(); } catch { }
+            try { c.Dispose(); } catch { }
+        }
+        if (d != null)
+        {
+            try { d.Dispose(); } catch { }
+        }
+    }
+
+    void StartInternal(int expectedGen)
+    {
+        lock (gate)
+        {
+            if (!wantRun || gen != expectedGen) return;
+            StopInternalLocked();
+            try
+            {
+                using var en = new MMDeviceEnumerator();
+                var d = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                var c = new LowLatencyLoopbackCapture(d, 12);
+                var fmt = c.WaveFormat;
+
+                outRate = fmt.SampleRate == 44100 ? 44100 : 48000;
+                int pktFrames = outRate == 44100 ? 220 : 240; // ~5.0 ms per paket
+                pktBytes = pktFrames * 4;
+                if (pktBuf.Length < pktBytes) pktBuf = new byte[pktBytes];
+                pktPos = 0;
+                silentRun = 0;
+                pktHasAudio = false;
+                rsPhase = 0;
+                prevL = 0; prevR = 0;
+
+                bool isFloat = fmt.Encoding == WaveFormatEncoding.IeeeFloat ||
+                    (fmt is WaveFormatExtensible ext && ext.SubFormat == SubtypeIeeeFloat);
+                int bits = fmt.BitsPerSample;
+                int ch = Math.Max(1, fmt.Channels);
+                int inRate = Math.Max(8000, fmt.SampleRate);
+
+                c.DataAvailable += (_, e) => OnData(e.Buffer, e.BytesRecorded, inRate, ch, bits, isFloat);
+                c.RecordingStopped += (_, _) =>
+                {
+                    bool retry;
+                    int nextGen;
+                    lock (gate)
+                    {
+                        retry = wantRun && gen == expectedGen;
+                        nextGen = retry ? ++gen : gen;
+                    }
+                    if (retry)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(400);
+                            StartInternal(nextGen);
+                        });
+                    }
+                };
+
+                dev = d;
+                cap = c;
+                c.StartRecording();
+            }
+            catch
+            {
+                StopInternalLocked();
+            }
+        }
+    }
+
+    static float ReadSample(byte[] buf, int off, bool isFloat, int bits)
+    {
+        if (isFloat && bits == 32) return BitConverter.ToSingle(buf, off);
+        if (bits == 16) return BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(off, 2)) / 32768f;
+        if (bits == 24)
+        {
+            int v = buf[off] | (buf[off + 1] << 8) | ((sbyte)buf[off + 2] << 16);
+            return v / 8388608f;
+        }
+        if (bits == 32) return BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(off, 4)) / 2147483648f;
+        return 0f;
+    }
+
+    void EmitStereo(float l, float r)
+    {
+        short sl = (short)Math.Clamp((int)MathF.Round(l * 32767f), short.MinValue, short.MaxValue);
+        short sr = (short)Math.Clamp((int)MathF.Round(r * 32767f), short.MinValue, short.MaxValue);
+        if (sl != 0 || sr != 0) pktHasAudio = true;
+
+        pktBuf[pktPos++] = (byte)(sl & 0xFF);
+        pktBuf[pktPos++] = (byte)((sl >> 8) & 0xFF);
+        pktBuf[pktPos++] = (byte)(sr & 0xFF);
+        pktBuf[pktPos++] = (byte)((sr >> 8) & 0xFF);
+
+        if (pktPos >= pktBytes)
+        {
+            if (pktHasAudio)
+            {
+                silentRun = 0;
+                onPacket?.Invoke(pktBuf, pktBytes, outRate);
+            }
+            else if (silentRun < 24) // kirim ~120 ms tail hening agar transisi ke diam bebas bunyi klik
+            {
+                silentRun++;
+                onPacket?.Invoke(pktBuf, pktBytes, outRate);
+            }
+            pktPos = 0;
+            pktHasAudio = false;
+        }
+    }
+
+    void OnData(byte[] buf, int recorded, int inRate, int ch, int bits, bool isFloat)
+    {
+        if (!wantRun || recorded <= 0) return;
+        int bps = bits / 8;
+        int frameBytes = bps * ch;
+        if (frameBytes <= 0) return;
+        int frames = recorded / frameBytes;
+        if (frames <= 0) return;
+
+        if (inRate == outRate)
+        {
+            for (int i = 0; i < frames; i++)
+            {
+                int o = i * frameBytes;
+                ReadStereo(buf, o, ch, bps, bits, isFloat, out float l, out float r);
+                EmitStereo(l, r);
+            }
+        }
+        else
+        {
+            double step = (double)inRate / outRate;
+            double pos = rsPhase;
+            while (pos < frames)
+            {
+                int idx = (int)pos;
+                float frac = (float)(pos - idx);
+                float l0, r0, l1, r1;
+                if (idx == 0)
+                {
+                    l0 = prevL; r0 = prevR;
+                    ReadStereo(buf, 0, ch, bps, bits, isFloat, out l1, out r1);
+                }
+                else
+                {
+                    ReadStereo(buf, (idx - 1) * frameBytes, ch, bps, bits, isFloat, out l0, out r0);
+                    ReadStereo(buf, idx * frameBytes, ch, bps, bits, isFloat, out l1, out r1);
+                }
+                EmitStereo(l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac);
+                pos += step;
+            }
+            rsPhase = pos - frames;
+            ReadStereo(buf, (frames - 1) * frameBytes, ch, bps, bits, isFloat, out prevL, out prevR);
+        }
+    }
+
+    static void ReadStereo(byte[] buf, int o, int ch, int bps, int bits, bool isFloat, out float l, out float r)
+    {
+        if (ch == 1)
+        {
+            l = ReadSample(buf, o, isFloat, bits);
+            r = l;
+        }
+        else if (ch >= 6)
+        {
+            float fl = ReadSample(buf, o, isFloat, bits);
+            float fr = ReadSample(buf, o + bps, isFloat, bits);
+            float fc = ReadSample(buf, o + bps * 2, isFloat, bits) * 0.707f;
+            l = Math.Clamp(fl + fc, -1f, 1f);
+            r = Math.Clamp(fr + fc, -1f, 1f);
+        }
+        else
+        {
+            l = ReadSample(buf, o, isFloat, bits);
+            r = ReadSample(buf, o + bps, isFloat, bits);
+        }
+    }
+
+    public void Dispose() => Stop();
 }
