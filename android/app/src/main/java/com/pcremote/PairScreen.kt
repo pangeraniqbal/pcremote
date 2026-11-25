@@ -3,17 +3,18 @@ package com.pcremote
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -79,11 +80,8 @@ fun PairScreen(reason: String?) {
         scan()
     }
 
-    Column(
-        Modifier.fillMaxSize().background(Bg).statusBarsPadding().imePadding()
-            .verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+    val landscape = isLandscape()
+    val discoveryBlock: @Composable () -> Unit = {
         Text("Hubungkan ke PC", style = MaterialTheme.typography.headlineMedium, color = Ink, fontWeight = FontWeight.SemiBold)
         Text(
             "Buka PC Remote di Windows. Pilih PC di bawah, lalu masukkan PIN 6 digit yang tampil di PC. Cukup sekali — HP akan tersambung otomatis setelahnya.",
@@ -113,7 +111,9 @@ fun PairScreen(reason: String?) {
                 }
             }
         }
+    }
 
+    val formBlock: @Composable () -> Unit = {
         OutlinedTextField(
             value = host, onValueChange = { host = it.trim() }, singleLine = true,
             label = { Text("Alamat IP PC") }, modifier = Modifier.fillMaxWidth(),
@@ -145,6 +145,31 @@ fun PairScreen(reason: String?) {
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = Bg, strokeWidth = 2.dp)
             else Text("Hubungkan", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
-        Spacer(Modifier.height(24.dp))
+    }
+
+    if (landscape) {
+        Row(
+            Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                discoveryBlock()
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                formBlock()
+            }
+        }
+    } else {
+        Column(
+            Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                .verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            discoveryBlock()
+            formBlock()
+            Spacer(Modifier.height(24.dp))
+        }
     }
 }

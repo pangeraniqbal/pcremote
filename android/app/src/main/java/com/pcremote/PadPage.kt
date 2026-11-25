@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -195,21 +197,46 @@ fun PadPage() {
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (kb) 6.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (kb) 6.dp else 10.dp),
-    ) {
-        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val landscape = isLandscape()
+    if (landscape && !kb) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             TouchArea(pad, Modifier.weight(1f).fillMaxHeight())
             ScrollStrip(pad, Modifier.width(42.dp).fillMaxHeight())
+            Column(
+                Modifier.width(124.dp).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { pad.down("left") }, { pad.up("left") })
+                HoldButton("Klik kanan", Modifier.fillMaxWidth().weight(1f), { pad.down("right") }, { pad.up("right") })
+                Row(Modifier.fillMaxWidth().height(50.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconBox(Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
+                    IconBox(Icons.Default.Keyboard, kb, Modifier.weight(1f).fillMaxHeight()) { kb = !kb }
+                }
+            }
         }
-        Row(Modifier.fillMaxWidth().height(if (kb) 50.dp else 64.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HoldButton("Klik kiri", Modifier.weight(1f), { pad.down("left") }, { pad.up("left") })
-            HoldButton("Klik kanan", Modifier.weight(1f), { pad.down("right") }, { pad.up("right") })
-            IconBox(Icons.Default.Mic, false) { startVoice() }
-            IconBox(Icons.Default.Keyboard, kb) { kb = !kb }
+    } else {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (kb || landscape) 6.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (kb || landscape) 6.dp else 10.dp),
+        ) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TouchArea(pad, Modifier.weight(1f).fillMaxHeight())
+                ScrollStrip(pad, Modifier.width(42.dp).fillMaxHeight())
+            }
+            Row(
+                Modifier.fillMaxWidth().height(if (kb && landscape) 42.dp else if (kb) 50.dp else 64.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") })
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") })
+                IconBox(Icons.Default.Mic, false) { startVoice() }
+                IconBox(Icons.Default.Keyboard, kb) { kb = !kb }
+            }
+            if (kb) KeyboardPanel(c)
         }
-        if (kb) KeyboardPanel(c)
     }
 }
 
@@ -222,7 +249,7 @@ fun PadSettingsDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text("Pengaturan trackpad") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Kecepatan kursor: ${"%.1f".format(sens)}", color = Ink)
                 Slider(
                     value = sens, valueRange = 0.5f..3.5f,
@@ -244,10 +271,15 @@ fun PadSettingsDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, active: Boolean, onClick: () -> Unit) {
+private fun IconBox(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean,
+    modifier: Modifier = Modifier.width(54.dp).fillMaxHeight(),
+    onClick: () -> Unit,
+) {
     val hf = LocalHapticFeedback.current
     Box(
-        Modifier.width(54.dp).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(if (active) Ink else Surf2)
+        modifier.clip(RoundedCornerShape(20.dp)).background(if (active) Ink else Surf2)
             .pointerInput(Unit) {
                 detectTapGestures {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -369,7 +401,7 @@ private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, on
     val hf = LocalHapticFeedback.current
     var pressed by remember { mutableStateOf(false) }
     Box(
-        modifier.fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(if (pressed) Ink else Surf2)
+        modifier.clip(RoundedCornerShape(20.dp)).background(if (pressed) Ink else Surf2)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     pressed = true

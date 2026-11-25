@@ -3,11 +3,9 @@ package com.pcremote
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -96,18 +94,11 @@ fun PcPage() {
     val displayBright = (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()).toInt()
     val wifiOn = sys.wifi == "on"
     val btOn = sys.bt == "on"
-    val powerMod = Modifier.height(94.dp)
+    val landscape = isLandscape()
+    val tileH = if (landscape) 80.dp else 94.dp
+    val powerMod = Modifier.height(tileH)
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Header("PC")
-
-        // Kecerahan layar PC
+    val brightnessCard: @Composable () -> Unit = {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -162,13 +153,14 @@ fun PcPage() {
                 }
             }
         }
+    }
 
-        // Wi-Fi & Bluetooth PC
+    val radioRow: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Tile(
                 label = "Wi-Fi",
                 icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
-                modifier = Modifier.height(94.dp).weight(1f),
+                modifier = Modifier.height(tileH).weight(1f),
                 active = wifiOn,
                 sub = radioLabel(sys.wifi, sys.loaded),
             ) {
@@ -181,7 +173,7 @@ fun PcPage() {
             Tile(
                 label = "Bluetooth",
                 icon = if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
-                modifier = Modifier.height(94.dp).weight(1f),
+                modifier = Modifier.height(tileH).weight(1f),
                 active = btOn,
                 sub = radioLabel(sys.bt, sys.loaded),
             ) {
@@ -189,8 +181,9 @@ fun PcPage() {
                 else c.toggleBluetooth()
             }
         }
+    }
 
-        // Timer Mati Otomatis (kompak: semua 5 tombol durasi tampil penuh tanpa terpotong)
+    val timerCard: @Composable () -> Unit = {
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -258,8 +251,9 @@ fun PcPage() {
                 }
             }
         }
+    }
 
-        // Daya PC (non-destruktif di atas, destruktif di bawah)
+    val powerBlock: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Tile("Lock", Icons.Default.Lock, powerMod.weight(1f)) {
                 c.power("lock")
@@ -276,6 +270,40 @@ fun PcPage() {
             Tile("Shutdown", Icons.Default.PowerSettingsNew, powerMod.weight(1f), danger = true) {
                 confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
             }
+        }
+    }
+
+    if (landscape) {
+        Row(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                brightnessCard()
+                timerCard()
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                radioRow()
+                powerBlock()
+            }
+        }
+    } else {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Header("PC")
+            brightnessCard()
+            radioRow()
+            timerCard()
+            powerBlock()
         }
     }
 

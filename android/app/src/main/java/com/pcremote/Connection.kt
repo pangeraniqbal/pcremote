@@ -115,10 +115,12 @@ class ConnectionManager(
     private val base = OkHttpClient.Builder()
         .pingInterval(10, TimeUnit.SECONDS)
         .connectTimeout(4, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
     @Volatile private var ws: WebSocket? = null
+    @Volatile private var lastWsRxAt = 0L
     private var job: Job? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val audioPlayer = PhoneAudioPlayer(ctx)
@@ -223,11 +225,29 @@ class ConnectionManager(
         start()
     }
 
+    /** Dipanggil saat aplikasi kembali ke foreground: pastikan WebSocket tidak setengah-mati (zombie). */
+    fun pingNow() {
+        val w = ws ?: return
+        if (state.value !is Conn.Online) return
+        val idle = SystemClock.elapsedRealtime() - lastWsRxAt
+        if (lastWsRxAt > 0L && idle > 9500L) {
+            reconnectNow()
+            return
+        }
+        if (!w.send("{\"t\":\"ping\"}")) {
+            reconnectNow()
+        } else if (audioStream.value && audioStreamMode.value.isEmpty()) {
+            audioPlayer.nudgeRegister()
+            send("audio.stream") { put("on", true) }
+        }
+    }
+
     /** Hapus pairing di HP dan minta PC melupakan perangkat ini. */
     fun forget() {
         scope.launch {
             audioStream.value = false
             audioPlayer.stop()
+            AudioStreamService.stop(ctx)
             send("unpair")
             delay(200)
             stop()
@@ -261,6 +281,7 @@ class ConnectionManager(
                 is Open.Ok -> {
                     val sock = o.ws
                     ws = sock
+                    lastWsRxAt = SystemClock.elapsedRealtime()
                     fails = 0
                     state.value = Conn.Online
                     acquireLock()
@@ -270,6 +291,7 @@ class ConnectionManager(
                     curUdpKey = r.udpKey
                     startUdp(cur.host, cur.port, r.udpSid, r.udpKey)
                     if (audioStream.value) {
+                        AudioStreamService.start(ctx)
                         audioPlayer.start(cur.host, cur.port, r.udpSid, r.udpKey) { audioStreamMode.value = "udp" }
                         send("audio.stream") { put("on", true) }
                     }
@@ -282,9 +304,33 @@ class ConnectionManager(
                                 }
                             }
                             val pinger = launch {
+                                var stuckTicks = 0
                                 while (true) {
-                                    delay(4000)
-                                    sock.send("{\"t\":\"ping\"}")
+                                    delay(3000)
+                                    val idle = SystemClock.elapsedRealtime() - lastWsRxAt
+                                    if (idle > 9500L) {
+                                        // WebSocket setengah-mati (tidak ada pong/pesan 9.5 dtk): paksa sambung ulang!
+                                        sock.cancel()
+                                        closed.complete(Unit)
+                                        break
+                                    }
+                                    if (!sock.send("{\"t\":\"ping\"}")) {
+                                        sock.cancel()
+                                        closed.complete(Unit)
+                                        break
+                                    }
+                                    // Watchdog Speaker HP: bila masih "Menghubungkan…", kirim ulang registrasi UDP + WS
+                                    if (audioStream.value && audioStreamMode.value.isEmpty()) {
+                                        stuckTicks++
+                                        audioPlayer.nudgeRegister()
+                                        sock.send("{\"t\":\"audio.stream\",\"on\":true}")
+                                        if (stuckTicks >= 3) {
+                                            stuckTicks = 0
+                                            audioPlayer.start(cur.host, cur.port, r.udpSid, r.udpKey) { audioStreamMode.value = "udp" }
+                                        }
+                                    } else {
+                                        stuckTicks = 0
+                                    }
                                 }
                             }
                             closed.await()
@@ -360,14 +406,17 @@ class ConnectionManager(
         val req = Request.Builder().url("https://$host:$port/").build()
         val sock = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                lastWsRxAt = SystemClock.elapsedRealtime()
                 webSocket.send(first.toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                lastWsRxAt = SystemClock.elapsedRealtime()
                 onMsg(text, authed)
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                lastWsRxAt = SystemClock.elapsedRealtime()
                 if (audioStream.value) {
                     if (audioStreamMode.value.isEmpty()) audioStreamMode.value = "ws"
                     audioPlayer.feedBinary(bytes.toByteArray())
@@ -583,12 +632,14 @@ class ConnectionManager(
         audioStream.value = on
         if (on) {
             audioStreamMode.value = ""
+            AudioStreamService.start(ctx)
             if (state.value is Conn.Online && curHost.isNotBlank() && curUdpSid != 0 && curUdpKey.isNotBlank()) {
                 audioPlayer.start(curHost, curPort, curUdpSid, curUdpKey) { audioStreamMode.value = "udp" }
                 send("audio.stream") { put("on", true) }
             }
         } else {
             audioPlayer.stop()
+            AudioStreamService.stop(ctx)
             audioStreamMode.value = ""
             send("audio.stream") { put("on", false) }
         }

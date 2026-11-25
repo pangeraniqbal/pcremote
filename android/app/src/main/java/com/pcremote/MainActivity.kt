@@ -20,6 +20,11 @@ class MainActivity : ComponentActivity() {
         Core.conn.start()
     }
 
+    override fun onResume() {
+        super.onResume()
+        Core.conn.pingNow()
+    }
+
     override fun onStop() {
         super.onStop()
         if (!Core.conn.audioStream.value) {

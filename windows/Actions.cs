@@ -66,9 +66,10 @@ static class Power
     public static void Schedule(string action, int minutes, Action? onChanged = null)
     {
         CancellationTokenSource? cts = null;
+        CancellationTokenSource? prev = null;
         lock (Gate)
         {
-            try { timerCts?.Cancel(); timerCts?.Dispose(); } catch { }
+            prev = timerCts;
             timerCts = null;
             if (minutes <= 0 || action is not ("sleep" or "shutdown" or "restart" or "lock"))
             {
@@ -84,6 +85,7 @@ static class Power
                 timerEndTick = Environment.TickCount64 + minutes * 60_000L;
             }
         }
+        try { prev?.Cancel(); } catch { }
         onChanged?.Invoke();
         if (cts == null) return;
 
@@ -106,6 +108,10 @@ static class Power
                 Do(action);
             }
             catch (OperationCanceledException) { }
+            finally
+            {
+                try { cts.Dispose(); } catch { }
+            }
         });
     }
 
@@ -330,6 +336,7 @@ sealed class MacroRunner
             {
                 if (Volatile.Read(ref cts) == local)
                     onProgress(new MacroState(false, "", "", 0, 0, 0, 0, ""));
+                try { local.Dispose(); } catch { }
             }
         });
     }

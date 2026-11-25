@@ -10,13 +10,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -92,6 +96,7 @@ fun MixerSection() {
     val items by c.mixer.collectAsStateWithLifecycle()
     val phoneSpk by c.audioStream.collectAsStateWithLifecycle()
     val spkMode by c.audioStreamMode.collectAsStateWithLifecycle()
+    val landscape = isLandscape()
 
     LaunchedEffect(st) {
         if (st is Conn.Online) c.watchMixer(true)
@@ -102,7 +107,7 @@ fun MixerSection() {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = if (landscape) 4.dp else 8.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Tombol Speaker HP (streaming audio PC -> HP berlatensi rendah)
@@ -121,7 +126,7 @@ fun MixerSection() {
                     }
                     Core.toasts.tryEmit(msg)
                 }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = if (landscape) 12.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -155,13 +160,23 @@ fun MixerSection() {
 
         if (items.isEmpty()) {
             Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
+        } else if (landscape) {
+            items.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pair.forEach { m ->
+                        key("${m.name}_${m.devId}") { MixerRow(m, Modifier.weight(1f)) }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        } else {
+            items.forEach { m -> key("${m.name}_${m.devId}") { MixerRow(m) } }
         }
-        items.forEach { m -> key("${m.name}_${m.devId}") { MixerRow(m) } }
     }
 }
 
 @Composable
-private fun MixerRow(m: MixerItem) {
+private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier) {
     val c = Core.conn
     var local by remember { mutableStateOf<Float?>(null) }
     var last by remember { mutableLongStateOf(0L) }
@@ -178,7 +193,7 @@ private fun MixerRow(m: MixerItem) {
         }
     }
 
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(horizontal = 14.dp, vertical = 8.dp)) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(horizontal = 14.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(m.name, color = Ink, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -272,6 +287,7 @@ fun MacroSection() {
     val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
     val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val landscape = isLandscape()
     var editing by remember { mutableStateOf<Macro?>(null) }
     var creating by remember { mutableStateOf(false) }
     var curFolder by rememberSaveable { mutableStateOf("") }
@@ -349,10 +365,10 @@ fun MacroSection() {
             }
         }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+            columns = GridCells.Fixed(if (landscape) 3 else 2),
+            horizontalArrangement = Arrangement.spacedBy(if (landscape) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (landscape) 10.dp else 12.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = if (landscape) 14.dp else 24.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(visibleMacros, key = { it.id }) { m ->
@@ -366,7 +382,7 @@ fun MacroSection() {
                         if (m.repeat > 1) append(" · ${m.repeat}×")
                     }
                 }
-                Tile(m.name, Icons.Default.Bolt, Modifier.height(96.dp), active = isRunning, sub = sub, onLong = { editing = m }) {
+                Tile(m.name, Icons.Default.Bolt, Modifier.height(if (landscape) 82.dp else 96.dp), active = isRunning, sub = sub, onLong = { editing = m }) {
                     if (isRunning) {
                         Core.conn.macroCancel()
                         Core.toasts.tryEmit("Macro dihentikan")
@@ -376,7 +392,7 @@ fun MacroSection() {
                     }
                 }
             }
-            item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(96.dp)) { creating = true } }
+            item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(if (landscape) 82.dp else 96.dp)) { creating = true } }
         }
     }
 
@@ -426,14 +442,109 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
     }
 
     val canSave = steps.isNotEmpty() && steps.all { validStep(it.step) }
+    val landscape = isLandscape()
+
+    val formPanel: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, label = { Text("Nama macro") },
+                    singleLine = true, modifier = Modifier.weight(1.2f),
+                )
+                OutlinedTextField(
+                    value = folder, onValueChange = { folder = it.take(20) }, label = { Text("Folder / Grup") },
+                    singleLine = true, modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Folder:", color = Muted, fontSize = 12.sp)
+                QUICK_FOLDERS.forEach { f ->
+                    Pill(f, folder.equals(f, ignoreCase = true)) {
+                        folder = if (folder.equals(f, ignoreCase = true)) "" else f
+                    }
+                }
+                Text(" · Ulangi:", color = Muted, fontSize = 12.sp)
+                listOf(1, 2, 3, 5, 10).forEach { r ->
+                    Pill("${r}×", repeat == r) { repeat = r }
+                }
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Surf)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tambah langkah", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    if (onDelete != null) {
+                        TextButton(
+                            onClick = onDelete,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) { Text("Hapus macro", color = Danger, fontSize = 13.sp) }
+                    }
+                }
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Pill("+ Aplikasi", false) { addStep(Step("launch")) }
+                    Pill("+ URL", false) { addStep(Step("url", v = "https://")) }
+                    Pill("+ Hotkey", false) { addStep(Step("key", mods = listOf("ctrl"))) }
+                    Pill("+ Teks", false) { addStep(Step("text")) }
+                    Pill("+ Perintah", false) { addStep(Step("cmd")) }
+                    Pill("+ Sistem/Media", false) { addStep(Step("sys", v = "playpause", ms = 50)) }
+                    Pill("+ Jeda", false) { addStep(Step("delay", ms = 1000)) }
+                }
+            }
+        }
+    }
+
+    val stepsList: @Composable (Modifier) -> Unit = { mod ->
+        LazyColumn(
+            state = listState,
+            modifier = mod,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 48.dp),
+        ) {
+            if (steps.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        "Belum ada langkah. Pilih salah satu tombol untuk menambahkan aksi.",
+                        color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
+            }
+            itemsIndexed(steps, key = { _, item -> item.uid }) { i, item ->
+                StepRow(
+                    s = item.step, index = i, last = i == steps.lastIndex,
+                    onChange = { steps[i] = item.copy(step = it) },
+                    onDelete = { steps.removeAt(i) },
+                    onMove = { d ->
+                        val j = i + d
+                        if (j in steps.indices) {
+                            val t = steps[i]; steps[i] = steps[j]; steps[j] = t
+                        }
+                    },
+                    onPickApp = { pick = i },
+                )
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = Bg) {
-            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 16.dp, vertical = if (landscape) 6.dp else 12.dp)) {
+                Row(Modifier.fillMaxWidth().padding(bottom = if (landscape) 6.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (initial == null) "Macro baru" else "Ubah macro",
                         style = MaterialTheme.typography.titleLarge, color = Ink,
@@ -455,92 +566,16 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                         ),
                     ) { Text("Simpan") }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = name, onValueChange = { name = it }, label = { Text("Nama macro") },
-                        singleLine = true, modifier = Modifier.weight(1.2f),
-                    )
-                    OutlinedTextField(
-                        value = folder, onValueChange = { folder = it.take(20) }, label = { Text("Folder / Grup") },
-                        singleLine = true, modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Folder:", color = Muted, fontSize = 12.sp)
-                    QUICK_FOLDERS.forEach { f ->
-                        Pill(f, folder.equals(f, ignoreCase = true)) {
-                            folder = if (folder.equals(f, ignoreCase = true)) "" else f
+                if (landscape) {
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.weight(0.95f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                            formPanel()
                         }
+                        stepsList(Modifier.weight(1.15f).fillMaxHeight())
                     }
-                    Text(" · Ulangi:", color = Muted, fontSize = 12.sp)
-                    listOf(1, 2, 3, 5, 10).forEach { r ->
-                        Pill("${r}×", repeat == r) { repeat = r }
-                    }
-                }
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Surf)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Tambah langkah", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        if (onDelete != null) {
-                            TextButton(
-                                onClick = onDelete,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            ) { Text("Hapus macro", color = Danger, fontSize = 13.sp) }
-                        }
-                    }
-                    FlowRow(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Pill("+ Aplikasi", false) { addStep(Step("launch")) }
-                        Pill("+ URL", false) { addStep(Step("url", v = "https://")) }
-                        Pill("+ Hotkey", false) { addStep(Step("key", mods = listOf("ctrl"))) }
-                        Pill("+ Teks", false) { addStep(Step("text")) }
-                        Pill("+ Perintah", false) { addStep(Step("cmd")) }
-                        Pill("+ Sistem/Media", false) { addStep(Step("sys", v = "playpause", ms = 50)) }
-                        Pill("+ Jeda", false) { addStep(Step("delay", ms = 1000)) }
-                    }
-                }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 48.dp),
-                ) {
-                    if (steps.isEmpty()) {
-                        item(key = "empty") {
-                            Text(
-                                "Belum ada langkah. Pilih salah satu tombol di atas untuk menambahkan aksi.",
-                                color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp),
-                            )
-                        }
-                    }
-                    itemsIndexed(steps, key = { _, item -> item.uid }) { i, item ->
-                        StepRow(
-                            s = item.step, index = i, last = i == steps.lastIndex,
-                            onChange = { steps[i] = item.copy(step = it) },
-                            onDelete = { steps.removeAt(i) },
-                            onMove = { d ->
-                                val j = i + d
-                                if (j in steps.indices) {
-                                    val t = steps[i]; steps[i] = steps[j]; steps[j] = t
-                                }
-                            },
-                            onPickApp = { pick = i },
-                        )
-                    }
+                } else {
+                    formPanel()
+                    stepsList(Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp))
                 }
             }
         }

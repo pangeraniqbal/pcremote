@@ -1,5 +1,6 @@
 package com.pcremote
 
+import android.content.res.Configuration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -30,6 +32,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+@Composable
+fun isLandscape(): Boolean = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
 /** Tombol besar (ikon + label). Dipakai di semua halaman Tools supaya konsisten dan mudah ditekan. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -49,7 +54,7 @@ fun Tile(
     val fg = if (active) Bg else if (danger) Danger else Ink
     Column(
         modifier = modifier
-            .heightIn(min = 92.dp)
+            .heightIn(min = 68.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(bg)
             .combinedClickable(

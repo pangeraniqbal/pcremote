@@ -127,19 +127,22 @@ fun AppsPage() {
         }
     }
 
+    val landscape = isLandscape()
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Header("Aplikasi")
+        if (!landscape) {
+            Header("Aplikasi")
+        }
         if (apps.isEmpty()) {
             Text(
                 "Belum ada aplikasi. Tekan + untuk menambahkan dari PC.",
-                color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 12.dp),
+                color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = if (landscape) 6.dp else 0.dp, bottom = 12.dp),
             )
         }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(104.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (landscape) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (landscape) 10.dp else 12.dp),
+            contentPadding = PaddingValues(top = if (landscape) 4.dp else 0.dp, bottom = 16.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(apps, key = { it.id }) { a ->
@@ -223,6 +226,7 @@ private fun AppTile(app: AppItem, onClick: () -> Unit, onLong: () -> Unit) {
 fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss: () -> Unit) {
     val list by Core.conn.pcApps.collectAsStateWithLifecycle()
     val st by Core.conn.state.collectAsStateWithLifecycle()
+    val landscape = isLandscape()
     var q by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { Core.conn.requestApps() }
 
@@ -244,7 +248,7 @@ fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss:
                         Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = Ink)
                         }
-                    else -> LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    else -> LazyColumn(Modifier.heightIn(max = if (landscape) 180.dp else 380.dp)) {
                         items(l.filter { it.name.contains(q, ignoreCase = true) }, key = { it.id }) { a ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { onPick(a) }.padding(vertical = 8.dp, horizontal = 4.dp),

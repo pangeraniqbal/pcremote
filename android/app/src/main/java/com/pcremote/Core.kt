@@ -18,6 +18,8 @@ object Core {
     val padKb = mutableStateOf(false)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
+    fun isInitialized(): Boolean = ::conn.isInitialized
+
     fun init(ctx: Context) {
         if (::conn.isInitialized) return
         val app = ctx.applicationContext

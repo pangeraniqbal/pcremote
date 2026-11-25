@@ -8,9 +8,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -410,13 +412,16 @@ private val TABS = listOf("Deck", "Pintasan", "Macro", "Mixer")
 @Composable
 fun ToolsPage() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val landscape = isLandscape()
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Header("Tools")
+        if (!landscape) {
+            Header("Tools")
+        }
         // Segmented Tab Bar (4 kategori utama tanpa sub-tab bertumpuk)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp)
+                .padding(top = if (landscape) 2.dp else 0.dp, bottom = if (landscape) 6.dp else 10.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Surf)
                 .padding(4.dp),
@@ -427,7 +432,7 @@ fun ToolsPage() {
                 Box(
                     Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(if (landscape) 32.dp else 38.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (sel) Ink else Surf)
                         .clickable { tab = i },
@@ -457,6 +462,7 @@ private fun AppsDeckTab() {
     val activeApp by Core.conn.activeApp.collectAsStateWithLifecycle()
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
     val hf = LocalHapticFeedback.current
+    val landscape = isLandscape()
     var mode by rememberSaveable { mutableStateOf("auto") }
 
     val autoDeck = detectDeck(activeApp)
@@ -465,18 +471,22 @@ private fun AppsDeckTab() {
     val micOff = audio.mic == "off"
 
     Column(Modifier.fillMaxSize()) {
-        // Banner konteks aktif + tombol kecil Switch Window (ikon saja tanpa teks) di sampingnya
+        // Banner konteks aktif + tombol Switch Window (ikon saja, tinggi vertikal sama persis dengan kotak info)
         Row(
-            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = if (landscape) 6.dp else 8.dp)
+                .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 Modifier
                     .weight(1f)
+                    .fillMaxHeight()
                     .clip(RoundedCornerShape(18.dp))
                     .background(Surf)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = if (landscape) 8.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -513,8 +523,9 @@ private fun AppsDeckTab() {
             }
             Box(
                 Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .fillMaxHeight()
+                    .width(54.dp)
+                    .clip(RoundedCornerShape(18.dp))
                     .background(Surf)
                     .clickable {
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -522,13 +533,13 @@ private fun AppsDeckTab() {
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.FlipToFront, null, tint = Ink, modifier = Modifier.size(21.dp))
+                Icon(Icons.Default.FlipToFront, null, tint = Ink, modifier = Modifier.size(22.dp))
             }
         }
 
         // Pemilih profil (Otomatis + Manual override)
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = if (landscape) 6.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Pill("Otomatis", mode == "auto") { mode = "auto" }
@@ -537,12 +548,12 @@ private fun AppsDeckTab() {
             }
         }
 
-        // Tombol aksi sesuai aplikasi aktif
+        // Tombol aksi sesuai aplikasi aktif (2 kolom di portrait, 4 kolom di landscape seperti Stream Deck)
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(top = 2.dp, bottom = 20.dp),
+            columns = GridCells.Fixed(if (landscape) 4 else 2),
+            horizontalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 10.dp),
+            contentPadding = PaddingValues(top = 2.dp, bottom = if (landscape) 12.dp else 20.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(
@@ -554,7 +565,7 @@ private fun AppsDeckTab() {
                 Tile(
                     label = if (isMic && micOff) "Mic Mati (PC)" else a.label,
                     icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
-                    modifier = Modifier.height(if (a.tall) 110.dp else 90.dp),
+                    modifier = Modifier.height(if (landscape) 74.dp else if (a.tall) 110.dp else 90.dp),
                     active = isMic && micOff,
                 ) {
                     if (a.cmd != null) Core.conn.send(a.cmd)
@@ -646,39 +657,12 @@ private fun ShortcutsTab() {
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
     val keys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
+    val landscape = isLandscape()
     var editing by remember { mutableStateOf<Hotkey?>(null) }
     var creating by remember { mutableStateOf(false) }
     val micOff = audio.mic == "off"
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(top = 2.dp, bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // 1. Layar & Mikrofon (3 tombol sejajar tanpa duplikat)
-        SectionTitle("Layar & Mikrofon")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CompactActionBtn(
-                label = if (micOff) "Mic Mati" else "Mikrofon",
-                icon = if (micOff) Icons.Default.MicOff else Icons.Default.Mic,
-                modifier = Modifier.weight(1f),
-                active = micOff,
-            ) { Core.conn.send("mic.toggle") }
-            CompactActionBtn(
-                label = "Snip Layar",
-                icon = Icons.Default.Crop,
-                modifier = Modifier.weight(1f),
-            ) { Core.conn.combo("S", "win", "shift") }
-            CompactActionBtn(
-                label = "Record",
-                icon = Icons.Default.FiberManualRecord,
-                modifier = Modifier.weight(1f),
-            ) { Core.conn.combo("R", "win", "alt") }
-        }
-
-        // 2. Navigasi & Jendela (Kartu kontrol terpadu: Switch window/tab + D-Pad + Kontrol Jendela)
+    val navCard: @Composable () -> Unit = {
         SectionTitle("Navigasi & Jendela")
         Column(
             Modifier
@@ -725,8 +709,31 @@ private fun ShortcutsTab() {
                 }
             }
         }
+    }
 
-        // 3. Edit Cepat (4 kolom dalam 1 baris agar ringkas & cepat dijangkau)
+    val mediaMicSection: @Composable () -> Unit = {
+        SectionTitle("Layar & Mikrofon")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactActionBtn(
+                label = if (micOff) "Mic Mati" else "Mikrofon",
+                icon = if (micOff) Icons.Default.MicOff else Icons.Default.Mic,
+                modifier = Modifier.weight(1f),
+                active = micOff,
+            ) { Core.conn.send("mic.toggle") }
+            CompactActionBtn(
+                label = "Snip Layar",
+                icon = Icons.Default.Crop,
+                modifier = Modifier.weight(1f),
+            ) { Core.conn.combo("S", "win", "shift") }
+            CompactActionBtn(
+                label = "Record",
+                icon = Icons.Default.FiberManualRecord,
+                modifier = Modifier.weight(1f),
+            ) { Core.conn.combo("R", "win", "alt") }
+        }
+    }
+
+    val editSection: @Composable () -> Unit = {
         SectionTitle("Edit Cepat")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CompactActionBtn("Copy", Icons.Default.ContentCopy, Modifier.weight(1f)) { Core.conn.combo("C", "ctrl") }
@@ -734,8 +741,9 @@ private fun ShortcutsTab() {
             CompactActionBtn("Undo", Icons.Default.Undo, Modifier.weight(1f)) { Core.conn.combo("Z", "ctrl") }
             CompactActionBtn("Redo", Icons.Default.Redo, Modifier.weight(1f)) { Core.conn.combo("Y", "ctrl") }
         }
+    }
 
-        // 4. Hotkey Kustom
+    val customHotkeysSection: @Composable () -> Unit = {
         SectionTitle("Hotkey Kustom", actionLabel = "Hotkey baru") { creating = true }
         if (keys.isEmpty()) {
             Box(
@@ -773,6 +781,39 @@ private fun ShortcutsTab() {
                     }
                 }
             }
+        }
+    }
+
+    if (landscape) {
+        Row(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(top = 2.dp, bottom = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1.05f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                navCard()
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                mediaMicSection()
+                editSection()
+                customHotkeysSection()
+            }
+        }
+    } else {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(top = 2.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            mediaMicSection()
+            navCard()
+            editSection()
+            customHotkeysSection()
         }
     }
 

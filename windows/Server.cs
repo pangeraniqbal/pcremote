@@ -15,16 +15,19 @@ namespace PCRemote;
 sealed class Client
 {
     public int Id;
+    public TcpClient? Tcp;
     public WebSocket Ws = null!;
     public string Ip = "";
     public string? DeviceId;
     public string Name = "";
     public volatile bool Authed;
-    public long LastSeen;
+    public long LastWsSeen;
     public int UdpSid;
     public byte[]? UdpKey;
     public uint LastUdpSeq;
     public volatile bool AudioWant;
+    public long AudioWantAt;
+    public volatile bool AudioUdpEverOk;
     public volatile bool MixerWatch;
     public IPEndPoint? AudioUdpEp;
     public long AudioUdpLastSeen;
@@ -83,10 +86,16 @@ sealed class RemoteServer : IDisposable
     public List<string> ConnectedNames() =>
         clients.Values.Where(c => c.Authed).Select(c => c.Name).Distinct().ToList();
 
+    static void Kill(Client c)
+    {
+        try { c.Ws.Abort(); } catch { }
+        try { c.Tcp?.Dispose(); } catch { }
+    }
+
     public void Disconnect(string deviceId)
     {
         foreach (var c in clients.Values.Where(c => c.DeviceId == deviceId))
-            try { c.Ws.Abort(); } catch { }
+            Kill(c);
     }
 
     void Raise() => Changed?.Invoke();
@@ -141,7 +150,7 @@ sealed class RemoteServer : IDisposable
                     IsServer = true,
                     KeepAliveInterval = TimeSpan.FromSeconds(15),
                 });
-                await Session(ws, ip);
+                await Session(tcp, ws, ip);
             }
             catch { }
         }
@@ -166,9 +175,9 @@ sealed class RemoteServer : IDisposable
     }
 
     // ------------------------------------------------------------ session
-    async Task Session(WebSocket ws, string ip)
+    async Task Session(TcpClient tcp, WebSocket ws, string ip)
     {
-        var c = new Client { Id = Interlocked.Increment(ref nextId), Ws = ws, Ip = ip, LastSeen = Environment.TickCount64 };
+        var c = new Client { Id = Interlocked.Increment(ref nextId), Tcp = tcp, Ws = ws, Ip = ip, LastWsSeen = Environment.TickCount64 };
         clients[c.Id] = c;
         try
         {
@@ -180,14 +189,14 @@ sealed class RemoteServer : IDisposable
                 WebSocketReceiveResult r;
                 do
                 {
-                    r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
+                    r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), cts.Token);
                     if (r.MessageType == WebSocketMessageType.Close) return;
                     ms.Write(buf, 0, r.Count);
                     if (ms.Length > 262144) return;
                 } while (!r.EndOfMessage);
 
                 if (r.MessageType != WebSocketMessageType.Text) continue;
-                c.LastSeen = Environment.TickCount64;
+                Volatile.Write(ref c.LastWsSeen, Environment.TickCount64);
                 try { await Dispatch(c, ms.GetBuffer().AsMemory(0, (int)ms.Length)); }
                 catch (JsonException) { }                       // pesan rusak: abaikan, jangan putus
                 catch (WebSocketException) { return; }
@@ -199,12 +208,13 @@ sealed class RemoteServer : IDisposable
         finally
         {
             c.AudioWant = false;
+            c.AudioUdpEverOk = false;
             c.MixerWatch = false;
             c.AudioUdpEp = null;
             clients.TryRemove(c.Id, out _);
             if (c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
             SyncAudioStream();
-            try { ws.Abort(); } catch { }
+            Kill(c);
             Raise();
         }
     }
@@ -213,13 +223,14 @@ sealed class RemoteServer : IDisposable
     {
         if (c.Ws.State != WebSocketState.Open) return;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(msg);
-        await c.SendLock.WaitAsync();
+        if (!await c.SendLock.WaitAsync(3000)) { Kill(c); return; }
         try
         {
+            if (c.Ws.State != WebSocketState.Open) return;
             using var to = new CancellationTokenSource(3000);
             await c.Ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, to.Token);
         }
-        catch { try { c.Ws.Abort(); } catch { } }
+        catch { Kill(c); }
         finally { c.SendLock.Release(); }
     }
 
@@ -259,9 +270,9 @@ sealed class RemoteServer : IDisposable
 
     async Task Authorize(Client c, Device d, string? newToken)
     {
-        // Koneksi lama perangkat yang sama (mis. setengah-mati setelah Wi-Fi putus) ditutup.
+        // Koneksi lama perangkat yang sama (mis. setengah-mati setelah Wi-Fi putus) ditutup segera.
         foreach (var old in clients.Values.Where(o => o != c && o.DeviceId == d.Id))
-            try { old.Ws.Abort(); } catch { }
+            Kill(old);
 
         c.DeviceId = d.Id;
         c.Name = d.Name;
@@ -373,10 +384,20 @@ sealed class RemoteServer : IDisposable
             case "audio.stream":
             {
                 bool on = J.Bool(r, "on");
+                long now = Environment.TickCount64;
                 c.AudioWant = on;
-                if (!on) c.AudioUdpEp = null;
+                if (on)
+                {
+                    Volatile.Write(ref c.AudioWantAt, now);
+                }
+                else
+                {
+                    c.AudioUdpEp = null;
+                    c.AudioUdpEverOk = false;
+                }
                 SyncAudioStream();
-                string mode = !on ? "" : (c.AudioUdpEp != null && Environment.TickCount64 - c.AudioUdpLastSeen < 8000 ? "udp" : "ws");
+                bool udpAlive = c.AudioUdpEp != null && now - Volatile.Read(ref c.AudioUdpLastSeen) < 12000;
+                string mode = !on ? "" : (udpAlive ? "udp" : "ws");
                 _ = SendAsync(c, new { t = "audio.stream", on, mode });
                 break;
             }
@@ -479,7 +500,7 @@ sealed class RemoteServer : IDisposable
 
             case "unpair":
                 if (c.DeviceId != null) Cfg.Remove(c.DeviceId);
-                try { c.Ws.Abort(); } catch { }
+                Kill(c);
                 Raise();
                 break;
         }
@@ -607,8 +628,8 @@ sealed class RemoteServer : IDisposable
             {
                 long now = Environment.TickCount64;
                 foreach (var c in clients.Values)
-                    if (now - c.LastSeen > (c.Authed ? 20000 : 7000))
-                        try { c.Ws.Abort(); } catch { }
+                    if (now - Volatile.Read(ref c.LastWsSeen) > (c.Authed ? 12000 : 7000))
+                        Kill(c);
 
                 if (!clients.Values.Any(c => c.Authed)) { lastM = null; lastA = null; lastAct = null; continue; }
 
@@ -638,10 +659,11 @@ sealed class RemoteServer : IDisposable
         if (!c.SendLock.Wait(0)) return; // lewati 1 frame 5 ms bila socket sibuk agar delay tidak menumpuk
         try
         {
-            using var to = new CancellationTokenSource(500);
+            if (c.Ws.State != WebSocketState.Open) return;
+            using var to = new CancellationTokenSource(3000);
             await c.Ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Binary, true, to.Token);
         }
-        catch { }
+        catch { Kill(c); }
         finally { c.SendLock.Release(); }
     }
 
@@ -669,12 +691,14 @@ sealed class RemoteServer : IDisposable
                 BinaryPrimitives.WriteUInt32LittleEndian(audioPkt.AsSpan(8, 4), ++c.AudioSeq);
 
                 var ep = c.AudioUdpEp;
-                if (ep != null && udp != null && now - c.AudioUdpLastSeen < 8000)
+                if (ep != null && udp != null && now - Volatile.Read(ref c.AudioUdpLastSeen) < 12000)
                 {
                     try { udp.Client.SendTo(audioPkt, 0, total, SocketFlags.None, ep); } catch { }
                 }
-                else if (c.Ws.State == WebSocketState.Open)
+                else if (!c.AudioUdpEverOk && now - Volatile.Read(ref c.AudioWantAt) >= 1200 && c.Ws.State == WebSocketState.Open)
                 {
+                    // Fallback WebSocket Binary HANYA bila UDP benar-benar diblokir firewall (belum pernah sukses UDP).
+                    // Jangan pernah membanjiri kanal kontrol WebSocket saat klien UDP hanya mengalami jeda Wi-Fi singkat!
                     var copy = new byte[total];
                     Buffer.BlockCopy(audioPkt, 0, copy, 0, total);
                     _ = SendBinaryIfIdleAsync(c, copy);
@@ -694,12 +718,14 @@ sealed class RemoteServer : IDisposable
 
         uint seq = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(8, 4));
         byte cmd = buf[12];
-        c.LastSeen = Environment.TickCount64;
+        // JANGAN perbarui c.LastWsSeen dari UDP agar WebSocket yang setengah-mati tetap terdeteksi & segera ditutup!
         if (cmd == 1)
         {
-            bool notify = seq == 1 || !c.AudioWant || c.AudioUdpEp == null || !ep.Equals(c.AudioUdpEp);
+            var prevEp = c.AudioUdpEp;
+            bool notify = seq == 1 || !c.AudioWant || prevEp == null || !ep.Equals(prevEp);
             c.AudioUdpEp = ep;
-            c.AudioUdpLastSeen = Environment.TickCount64;
+            c.AudioUdpEverOk = true;
+            Volatile.Write(ref c.AudioUdpLastSeen, Environment.TickCount64);
             c.AudioWant = true;
             SyncAudioStream();
             if (notify) _ = SendAsync(c, new { t = "audio.stream", on = true, mode = "udp" });
@@ -708,6 +734,7 @@ sealed class RemoteServer : IDisposable
         {
             c.AudioWant = false;
             c.AudioUdpEp = null;
+            c.AudioUdpEverOk = false;
             SyncAudioStream();
             _ = SendAsync(c, new { t = "audio.stream", on = false, mode = "" });
         }
@@ -727,7 +754,6 @@ sealed class RemoteServer : IDisposable
         byte kind = buf[12];
         short dx = BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(13, 2));
         short dy = BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(15, 2));
-        c.LastSeen = Environment.TickCount64;
 
         if (kind == 0)
         {
@@ -791,6 +817,6 @@ sealed class RemoteServer : IDisposable
         cts.Cancel();
         audioStream.Dispose();
         try { listener?.Stop(); } catch { }
-        foreach (var c in clients.Values) try { c.Ws.Abort(); } catch { }
+        foreach (var c in clients.Values) Kill(c);
     }
 }

@@ -152,4 +152,11 @@ static class Native
 
     [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint uPeriod);
     [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint uPeriod);
+
+    // ---- MMCSS Pro Audio (mencegah jitter & throttling CPU/EcoQoS saat aplikasi berjalan di tray) ----
+    [DllImport("avrt.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr AvSetMmThreadCharacteristicsW(string taskName, ref uint taskIndex);
+
+    [DllImport("avrt.dll", SetLastError = true)]
+    public static extern bool AvRevertMmThreadCharacteristics(IntPtr avrtHandle);
 }

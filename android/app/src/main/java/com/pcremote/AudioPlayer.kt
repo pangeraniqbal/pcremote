@@ -26,7 +26,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
     companion object {
         private const val SLOTS = 64
         private const val SLOT_MASK = SLOTS - 1
-        private const val TARGET_PREBUFFER = 6   // 6 paket x 5 ms = 30 ms (anti patah-patah di Wi-Fi)
+        private const val TARGET_PREBUFFER = 5   // 5 paket x 5 ms = 25 ms (delay sangat rendah & tetap mulus)
     }
 
     private val lock = Object()
@@ -42,12 +42,18 @@ class PhoneAudioPlayer(private val ctx: Context) {
     private var firstArrivalAt = 0L
 
     @Volatile private var running = false
+    @Volatile private var forceReg = false
     @Volatile private var sock: DatagramSocket? = null
     @Volatile private var curSid = 0
     @Volatile private var serverAddr: InetAddress? = null
     private var rxThread: Thread? = null
     private var playThread: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
+
+    /** Meminta rxLoop segera mengirim ulang paket registrasi UDP (seq=1) agar handshake tidak pernah macet. */
+    fun nudgeRegister() {
+        forceReg = true
+    }
 
     fun start(host: String, port: Int, sid: Int, keyB64: String, onUdpReceived: () -> Unit) {
         stop()
@@ -150,7 +156,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
         }
     }
 
-    private fun sendCtrl(s: DatagramSocket, addr: InetAddress, port: Int, sid: Int, mac: Mac, cmd: Byte, seq: Int, ctrlBuf: ByteArray, ctrlBb: ByteBuffer) {
+    private fun sendCtrl(s: DatagramSocket, addr: InetAddress, port: Int, sid: Int, mac: Mac, cmd: Byte, seq: Int, ctrlBuf: ByteArray, ctrlBb: ByteBuffer): Boolean {
         ctrlBuf[0] = 'P'.code.toByte()
         ctrlBuf[1] = 'M'.code.toByte()
         ctrlBuf[2] = 'A'.code.toByte()
@@ -163,7 +169,14 @@ class PhoneAudioPlayer(private val ctx: Context) {
         mac.update(ctrlBuf, 0, 20)
         val tag = mac.doFinal()
         System.arraycopy(tag, 0, ctrlBuf, 20, 8)
-        runCatching { s.send(DatagramPacket(ctrlBuf, 28, addr, port)) }
+        return runCatching { s.send(DatagramPacket(ctrlBuf, 28, addr, port)) }.isSuccess
+    }
+
+    private fun openUdpSocket(): DatagramSocket = DatagramSocket().apply {
+        Net.wifi(ctx)?.let { runCatching { it.bindSocket(this) } }
+        runCatching { receiveBufferSize = 262144 }
+        runCatching { trafficClass = 0xB8 }
+        soTimeout = 150
     }
 
     private fun rxLoop(host: String, port: Int, sid: Int, keyBytes: ByteArray, onUdpReceived: () -> Unit) {
@@ -177,12 +190,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
             addr = InetAddress.getByName(host)
             serverAddr = addr
             mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(keyBytes, "HmacSHA256")) }
-            s = DatagramSocket().apply {
-                Net.wifi(ctx)?.let { runCatching { it.bindSocket(this) } }
-                runCatching { receiveBufferSize = 262144 }
-                runCatching { trafficClass = 0xB8 }
-                soTimeout = 200
-            }
+            s = openUdpSocket()
             sock = s
 
             // Registrasi awal (seq=1 agar server selalu balas audio.stream mode=udp)
@@ -190,29 +198,56 @@ class PhoneAudioPlayer(private val ctx: Context) {
             var lastKeepAlive = SystemClock.uptimeMillis()
             var initBursts = 1
             var gotUdp = false
+            forceReg = false
 
             val rxBuf = ByteArray(1500)
             val rxBb = ByteBuffer.wrap(rxBuf).order(ByteOrder.LITTLE_ENDIAN)
             val dp = DatagramPacket(rxBuf, rxBuf.size)
 
             while (running) {
+                val cur = s ?: break
                 val now = SystemClock.uptimeMillis()
+                if (forceReg) {
+                    forceReg = false
+                    lastKeepAlive = now
+                    if (!sendCtrl(cur, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)) {
+                        runCatching { cur.close() }
+                        s = runCatching { openUdpSocket() }.getOrNull()?.also { ns ->
+                            sock = ns
+                            sendCtrl(ns, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
+                        }
+                        continue
+                    }
+                }
                 if (!gotUdp && initBursts < 4 && now - lastKeepAlive >= 150L * initBursts) {
                     initBursts++
-                    sendCtrl(s, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
+                    sendCtrl(cur, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
                 }
-                if (now - lastKeepAlive >= 1800) {
+                if (now - lastKeepAlive >= 1500) {
                     lastKeepAlive = now
-                    sendCtrl(s, addr, port, sid, mac, 1, 2, ctrlBuf, ctrlBb)
+                    if (!sendCtrl(cur, addr, port, sid, mac, 1, if (gotUdp) 2 else 1, ctrlBuf, ctrlBb)) {
+                        // Wi-Fi sempat berganti/rebind: buka ulang socket UDP otomatis tanpa memutus audio
+                        runCatching { cur.close() }
+                        s = runCatching { openUdpSocket() }.getOrNull()?.also { ns ->
+                            sock = ns
+                            sendCtrl(ns, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
+                        }
+                        continue
+                    }
                 }
 
                 dp.length = rxBuf.size
                 try {
-                    s.receive(dp)
+                    cur.receive(dp)
                 } catch (_: java.net.SocketTimeoutException) {
                     continue
                 } catch (_: Exception) {
                     if (!running) break
+                    runCatching { cur.close() }
+                    s = runCatching { openUdpSocket() }.getOrNull()?.also { ns ->
+                        sock = ns
+                        sendCtrl(ns, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
+                    }
                     continue
                 }
 
@@ -247,7 +282,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
     private fun buildTrack(sr: Int): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        val targetBuf = maxOf(minBuf, sr * 4 * 40 / 1000) // ~40 ms FastMixer buffer: delay rendah & tahan burst WASAPI 10 ms
+        val targetBuf = maxOf(minBuf, sr * 4 * 44 / 1000) // ~44 ms FastMixer buffer: delay rendah & tahan jitter Wi-Fi
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -295,6 +330,23 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 buf[i + 1] = ((s shr 8) and 0xFF).toByte()
             }
         }
+    }
+
+    /** Memadukan 2 frame stereo terakhir menjadi 1 frame agar koreksi clock-drift benar-benar bebas klik. */
+    private fun trimOneFrameSmooth(buf: ByteArray, len: Int): Int {
+        if (len < 16) return len
+        val p1 = len - 8
+        val p2 = len - 4
+        for (ch in 0..1) {
+            val i1 = p1 + ch * 2
+            val i2 = p2 + ch * 2
+            val s1 = (buf[i1 + 1].toInt() shl 8) or (buf[i1].toInt() and 0xFF)
+            val s2 = (buf[i2 + 1].toInt() shl 8) or (buf[i2].toInt() and 0xFF)
+            val avg = (s1 + s2) shr 1
+            buf[i1] = (avg and 0xFF).toByte()
+            buf[i1 + 1] = ((avg shr 8) and 0xFF).toByte()
+        }
+        return len - 4
     }
 
     private fun playLoop() {
@@ -351,8 +403,9 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         ahead = (maxSeq - playSeq).toInt()
                         lastPktAt = SystemClock.uptimeMillis()
                     } else if (ahead > 0) {
-                        // Paket lebih baru sudah datang: tunggu 10 ms kalau tertukar urutan di Wi-Fi
-                        lock.wait(10)
+                        // Paket lebih baru sudah datang: beri waktu 16 ms (saat ahead kecil) agar paket Wi-Fi
+                        // yang hanya terlambat retransmisi sempat tiba utuh tanpa perlu PLC.
+                        lock.wait(if (ahead <= 3) 16L else 10L)
                         if (slotSeq[idx] == playSeq) {
                             gotLen = slotLen[idx]
                             gotRate = slotRate[idx]
@@ -407,8 +460,8 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         needFadeIn = false
                     }
                     // Jaga FastMixer tetap murni (JANGAN ubah playbackRate!):
-                    // bila antrean menumpuk (>= 50 ms), buang 1 frame stereo (0.02 ms) per paket agar delay turun tanpa klik.
-                    val writeLen = if (ahead >= 10 && gotLen >= 16) gotLen - 4 else gotLen
+                    // bila antrean menumpuk (>= 50 ms), padukan 2 frame terakhir -> 1 frame (0.02 ms) bebas klik.
+                    val writeLen = if (ahead >= 10) trimOneFrameSmooth(outBuf, gotLen) else gotLen
                     t.write(outBuf, 0, writeLen, AudioTrack.WRITE_BLOCKING)
                 } else if (lostPkt && track != null && curRate > 0) {
                     // PLC halus untuk 1 paket yang benar-benar hilang di Wi-Fi

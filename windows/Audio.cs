@@ -275,6 +275,8 @@ sealed class AudioStreamer : IDisposable
     CancellationTokenSource? runCts;
     Thread? worker;
 
+    sealed class DevRef { public volatile string Id = ""; }
+
     sealed class Packetizer
     {
         public byte[] RawBuf = new byte[16384];
@@ -297,11 +299,11 @@ sealed class AudioStreamer : IDisposable
             try { runCts?.Cancel(); } catch { }
             var cts = new CancellationTokenSource();
             runCts = cts;
-            var th = new Thread(() => CaptureLoop(cts.Token))
+            var th = new Thread(() => CaptureLoop(cts))
             {
                 Name = "PCRemote.AudioLoopback",
                 IsBackground = true,
-                Priority = ThreadPriority.AboveNormal,
+                Priority = ThreadPriority.Highest,
             };
             worker = th;
             th.Start();
@@ -316,22 +318,44 @@ sealed class AudioStreamer : IDisposable
             old = runCts;
             runCts = null;
         }
-        // Cancel di luar lock -> TIDAK PERNAH deadlock atau memblokir thread server/UDP!
+        // Cancel di luar lock (tanpa Dispose di sini agar CaptureLoop tidak kena ObjectDisposedException!)
         if (old != null)
         {
             try { old.Cancel(); } catch { }
-            try { old.Dispose(); } catch { }
         }
     }
 
-    void CaptureLoop(CancellationToken ct)
+    void CaptureLoop(CancellationTokenSource ownCts)
     {
+        var ct = ownCts.Token;
+        uint mmIdx = 0;
+        IntPtr hMmcss = IntPtr.Zero;
+        try { hMmcss = Native.AvSetMmThreadCharacteristicsW("Pro Audio", ref mmIdx); } catch { }
+
         IntPtr hTimer = Native.CreateWaitableTimerExW(
             IntPtr.Zero, null, Native.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Native.TIMER_ALL_ACCESS);
         bool highRes = hTimer != IntPtr.Zero;
         bool periodSet = false;
         if (!highRes) { try { Native.timeBeginPeriod(1); periodSet = true; } catch { } }
         var st = new Packetizer();
+
+        // Pantau perubahan perangkat audio default di task terpisah agar thread penangkap audio TIDAK PERNAH
+        // terhambat 5-25 ms oleh panggilan COM IPC ke Windows AudioSrv.
+        var watchedDev = new DevRef();
+        _ = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    using var wen = new MMDeviceEnumerator();
+                    using var wdef = wen.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                    watchedDev.Id = wdef.ID ?? "";
+                }
+                catch { watchedDev.Id = ""; }
+                try { await Task.Delay(1000, ct); } catch { break; }
+            }
+        });
 
         try
         {
@@ -345,10 +369,11 @@ sealed class AudioStreamer : IDisposable
                     using var en = new MMDeviceEnumerator();
                     dev = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
                     string curDevId = dev.ID ?? "";
+                    watchedDev.Id = curDevId;
                     ac = dev.AudioClient;
                     var fmt = ac.MixFormat;
 
-                    // Buffer WASAPI 40 ms (400.000 x 100 ns): aman dari overflow namun ditarik tiap 4 ms!
+                    // Buffer WASAPI 40 ms (400.000 x 100 ns): aman dari overflow & ditarik tiap 2.5 ms!
                     ac.Initialize(AudioClientShareMode.Shared, AudioClientStreamFlags.Loopback, 400_000, 0, fmt, Guid.Empty);
                     cap = ac.AudioCaptureClient;
 
@@ -368,7 +393,6 @@ sealed class AudioStreamer : IDisposable
                     int frameBytes = Math.Max(1, (bits / 8) * ch);
 
                     ac.Start();
-                    long lastDevCheck = Environment.TickCount64;
 
                     while (!ct.IsCancellationRequested)
                     {
@@ -400,19 +424,10 @@ sealed class AudioStreamer : IDisposable
                             packetFrames = cap.GetNextPacketSize();
                         }
 
-                        // Periksa tiap 500 ms apakah perangkat output default Windows berganti (mis. headset dicolok/dicabut)
-                        long now = Environment.TickCount64;
-                        if (now - lastDevCheck >= 500)
-                        {
-                            lastDevCheck = now;
-                            try
-                            {
-                                using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                                if (!string.Equals(def.ID, curDevId, StringComparison.OrdinalIgnoreCase))
-                                    break; // pindah mulus ke perangkat output baru
-                            }
-                            catch { break; }
-                        }
+                        // Cek perpindahan output default secara non-blocking (1 nanodetik, bebas jitter)
+                        string latestId = watchedDev.Id;
+                        if (latestId.Length > 0 && !string.Equals(latestId, curDevId, StringComparison.OrdinalIgnoreCase))
+                            break;
 
                         WaitTick(hTimer, highRes);
                     }
@@ -420,7 +435,7 @@ sealed class AudioStreamer : IDisposable
                 catch
                 {
                     if (ct.IsCancellationRequested) break;
-                    ct.WaitHandle.WaitOne(250);
+                    try { ct.WaitHandle.WaitOne(250); } catch { break; }
                 }
                 finally
                 {
@@ -435,6 +450,8 @@ sealed class AudioStreamer : IDisposable
         {
             if (highRes) Native.CloseHandle(hTimer);
             if (periodSet) { try { Native.timeEndPeriod(1); } catch { } }
+            if (hMmcss != IntPtr.Zero) { try { Native.AvRevertMmThreadCharacteristics(hMmcss); } catch { } }
+            try { ownCts.Dispose(); } catch { }
         }
     }
 
@@ -442,13 +459,13 @@ sealed class AudioStreamer : IDisposable
     {
         if (highRes)
         {
-            long due = -40_000; // 4.0 ms (250 Hz)
+            long due = -25_000; // 2.5 ms (400 Hz) -> varians keterlambatan paket sangat minimal
             Native.SetWaitableTimer(hTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
             Native.WaitForSingleObject(hTimer, 20);
         }
         else
         {
-            Thread.Sleep(4);
+            Thread.Sleep(2);
         }
     }
 
