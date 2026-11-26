@@ -10,10 +10,27 @@ sealed class MediaController
     static readonly MediaSnap None = new(false, "", "", "", false, 0, 0, false);
     GlobalSystemMediaTransportControlsSessionManager? mgr;
 
+    static async Task<T?> WithTimeout<T>(Task<T> task, int ms = 2000)
+    {
+        var done = await Task.WhenAny(task, Task.Delay(ms));
+        return done == task ? await task : default;
+    }
+
+    static async Task<bool> WithTimeoutBool(Task<bool> task, int ms = 2000)
+    {
+        var done = await Task.WhenAny(task, Task.Delay(ms));
+        return done == task && await task;
+    }
+
     async Task<GlobalSystemMediaTransportControlsSessionManager?> Mgr()
     {
         if (mgr != null) return mgr;
-        try { mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync(); } catch { }
+        try
+        {
+            var m = await WithTimeout(GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(), 2000);
+            if (m != null) mgr = m;
+        }
+        catch { }
         return mgr;
     }
 
@@ -25,7 +42,13 @@ sealed class MediaController
             var s = m?.GetCurrentSession();
             if (s == null) return None;
 
-            var props = await s.TryGetMediaPropertiesAsync();
+            var props = await WithTimeout(s.TryGetMediaPropertiesAsync().AsTask(), 2000);
+            if (props == null)
+            {
+                // WinRT SMTC sempat macet: reset manager agar pulih di siklus berikutnya tanpa memblokir server.
+                mgr = null;
+                return None;
+            }
             var tl = s.GetTimelineProperties();
             var pb = s.GetPlaybackInfo();
 
@@ -41,7 +64,11 @@ sealed class MediaController
             return new MediaSnap(true, props.Title ?? "", props.Artist ?? "", AppName(s.SourceAppUserModelId),
                 playing, Math.Round(pos, 1), Math.Round(dur, 1), canSeek);
         }
-        catch { return None; }
+        catch
+        {
+            mgr = null;
+            return None;
+        }
     }
 
     static string AppName(string id)
@@ -64,14 +91,14 @@ sealed class MediaController
             {
                 bool ok = a switch
                 {
-                    "next" => await s.TrySkipNextAsync(),
-                    "prev" => await s.TrySkipPreviousAsync(),
-                    _ => await s.TryTogglePlayPauseAsync(),
+                    "next" => await WithTimeoutBool(s.TrySkipNextAsync().AsTask(), 2000),
+                    "prev" => await WithTimeoutBool(s.TrySkipPreviousAsync().AsTask(), 2000),
+                    _ => await WithTimeoutBool(s.TryTogglePlayPauseAsync().AsTask(), 2000),
                 };
                 if (ok) return;
             }
         }
-        catch { }
+        catch { mgr = null; }
         // Tidak ada sesi media / aksi ditolak -> pakai tombol media global.
         Input.Combo(null, a switch { "next" => "MediaNext", "prev" => "MediaPrev", _ => "MediaPlayPause" });
     }
@@ -84,8 +111,8 @@ sealed class MediaController
             if (s == null) return;
             var tl = s.GetTimelineProperties();
             long ticks = (long)((Math.Max(0, sec) + tl.StartTime.TotalSeconds) * TimeSpan.TicksPerSecond);
-            await s.TryChangePlaybackPositionAsync(ticks);
+            await WithTimeoutBool(s.TryChangePlaybackPositionAsync(ticks).AsTask(), 2000);
         }
-        catch { }
+        catch { mgr = null; }
     }
 }

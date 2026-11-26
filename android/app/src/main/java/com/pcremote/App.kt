@@ -1,6 +1,7 @@
 package com.pcremote
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -237,6 +240,24 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                 Text(label, color = Muted, fontSize = 12.sp)
             }
         }
+        if (st is Conn.Lost) {
+            Row(
+                Modifier
+                    .padding(end = 2.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Surf2)
+                    .clickable {
+                        Core.conn.reconnectNow()
+                        Core.toasts.tryEmit("Menghubungkan ulang…")
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(Icons.Default.Refresh, null, tint = Ink, modifier = Modifier.size(14.dp))
+                Text("Sambungkan", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+        }
         Box {
             IconButton(onClick = { menu = true }, modifier = if (compact) Modifier.size(36.dp) else Modifier) {
                 Icon(Icons.Default.MoreVert, "Menu", tint = Ink, modifier = if (compact) Modifier.size(20.dp) else Modifier)
@@ -246,10 +267,17 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                     text = { Text("Pengaturan trackpad") },
                     onClick = { menu = false; Core.padSettings.value = true },
                 )
-                DropdownMenuItem(text = { Text("Hubungkan ulang") }, onClick = { menu = false; Core.conn.reconnectNow() })
+                DropdownMenuItem(
+                    text = { Text("Hubungkan ulang") },
+                    onClick = {
+                        menu = false
+                        Core.conn.reconnectNow()
+                        Core.toasts.tryEmit("Menghubungkan ulang…")
+                    },
+                )
                 DropdownMenuItem(text = { Text("Lupakan PC ini", color = Danger) }, onClick = { menu = false; Core.conn.forget() })
                 DropdownMenuItem(
-                    text = { Text("PC Remote v12.0", color = Muted, fontSize = 12.sp) },
+                    text = { Text("PC Remote v12.1", color = Muted, fontSize = 12.sp) },
                     onClick = {},
                     enabled = false,
                 )

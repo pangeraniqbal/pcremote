@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 
 namespace PCRemote;
 
@@ -21,6 +22,7 @@ sealed class Client
     public string? DeviceId;
     public string Name = "";
     public volatile bool Authed;
+    public int Closed;
     public long LastWsSeen;
     public int UdpSid;
     public byte[]? UdpKey;
@@ -60,7 +62,7 @@ sealed class RemoteServer : IDisposable
     readonly SemaphoreSlim mixerWake = new(0, 1);
     readonly CancellationTokenSource cts = new();
     volatile UdpClient? activeUdp;
-    TcpListener? listener;
+    volatile TcpListener? listener;
     int nextId;
 
     public RemoteServer(Config cfg, PinGuard pin)
@@ -72,12 +74,24 @@ sealed class RemoteServer : IDisposable
 
     public void Start()
     {
-        listener = new TcpListener(IPAddress.Any, Port);
-        listener.Start(16);
+        var l = new TcpListener(IPAddress.Any, Port);
+        l.Start(32);
+        listener = l;
+        try { SystemEvents.PowerModeChanged += OnPowerModeChanged; } catch { }
         _ = Task.Run(AcceptLoop);
         _ = Task.Run(DiscoveryLoop);
         _ = Task.Run(StateLoop);
         _ = Task.Run(MixerLoop);
+    }
+
+    void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            // Setelah PC bangun dari Sleep/Hibernate, tutup socket lama agar HP bisa langsung reconnect mulus.
+            foreach (var c in clients.Values) Kill(c);
+            Kick(200);
+        }
     }
 
     public List<string> ConnectedIds() =>
@@ -86,10 +100,23 @@ sealed class RemoteServer : IDisposable
     public List<string> ConnectedNames() =>
         clients.Values.Where(c => c.Authed).Select(c => c.Name).Distinct().ToList();
 
-    static void Kill(Client c)
+    void Kill(Client c)
     {
+        bool first = Interlocked.Exchange(ref c.Closed, 1) == 0;
+        c.Authed = false;
+        c.AudioWant = false;
+        c.AudioUdpEverOk = false;
+        c.MixerWatch = false;
+        c.AudioUdpEp = null;
+        clients.TryRemove(c.Id, out _);
+        if (c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
         try { c.Ws.Abort(); } catch { }
         try { c.Tcp?.Dispose(); } catch { }
+        if (first)
+        {
+            SyncAudioStream();
+            Raise();
+        }
     }
 
     public void Disconnect(string deviceId)
@@ -98,20 +125,61 @@ sealed class RemoteServer : IDisposable
             Kill(c);
     }
 
+    /// <summary>Beritahu HP secara instan bahwa perangkat dihapus lalu putuskan sesi.</summary>
+    public void Revoke(string deviceId)
+    {
+        var targets = clients.Values.Where(c => c.DeviceId == deviceId).ToList();
+        if (targets.Count == 0) return;
+        _ = Task.Run(async () =>
+        {
+            foreach (var c in targets)
+            {
+                try { await SendAsync(c, new { t = "unpaired", reason = "bad_token" }); } catch { }
+            }
+            await Task.Delay(150);
+            foreach (var c in targets) Kill(c);
+        });
+    }
+
     void Raise() => Changed?.Invoke();
 
-    // ------------------------------------------------------------ accept / TLS / handshake
+    // ------------------------------------------------------------ accept / TLS / handshake (self-healing)
     async Task AcceptLoop()
     {
         while (!cts.IsCancellationRequested)
         {
+            TcpListener? cur = listener;
+            if (cur == null)
+            {
+                try
+                {
+                    cur = new TcpListener(IPAddress.Any, Port);
+                    cur.Start(32);
+                    listener = cur;
+                }
+                catch
+                {
+                    try { await Task.Delay(1000, cts.Token); } catch { break; }
+                    continue;
+                }
+            }
+
             try
             {
-                var tcp = await listener!.AcceptTcpClientAsync(cts.Token);
-                _ = Task.Run(() => HandleTcp(tcp));
+                while (!cts.IsCancellationRequested)
+                {
+                    var tcp = await cur.AcceptTcpClientAsync(cts.Token);
+                    _ = Task.Run(() => HandleTcp(tcp));
+                }
             }
             catch (OperationCanceledException) { break; }
-            catch { await Task.Delay(200); }
+            catch
+            {
+                // Jika TcpListener rusak (mis. setelah Sleep/reset adaptor jaringan), buat ulang otomatis!
+                try { cur.Stop(); } catch { }
+                if (listener == cur) listener = null;
+                try { await Task.Delay(500, cts.Token); } catch { break; }
+            }
         }
     }
 
@@ -121,7 +189,14 @@ sealed class RemoteServer : IDisposable
         {
             try
             {
-                if (clients.Count >= 16) return;
+                // Jangan pernah mengunci koneksi baru jika slot penuh: usir sesi paling lama/tidak aktif lebih dulu!
+                while (clients.Count >= 16)
+                {
+                    var oldest = clients.Values.OrderBy(x => Volatile.Read(ref x.LastWsSeen)).FirstOrDefault();
+                    if (oldest == null) break;
+                    Kill(oldest);
+                }
+
                 tcp.NoDelay = true;
                 tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
                 string ip = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "";
@@ -142,8 +217,11 @@ sealed class RemoteServer : IDisposable
                 var accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(key + WsGuid)));
                 var resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                            "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-                await ssl.WriteAsync(Encoding.ASCII.GetBytes(resp));
-                await ssl.FlushAsync();
+                using (var wr = new CancellationTokenSource(5000))
+                {
+                    await ssl.WriteAsync(Encoding.ASCII.GetBytes(resp), wr.Token);
+                    await ssl.FlushAsync(wr.Token);
+                }
 
                 using var ws = WebSocket.CreateFromStream(ssl, new WebSocketCreationOptions
                 {
@@ -207,15 +285,7 @@ sealed class RemoteServer : IDisposable
         catch { }
         finally
         {
-            c.AudioWant = false;
-            c.AudioUdpEverOk = false;
-            c.MixerWatch = false;
-            c.AudioUdpEp = null;
-            clients.TryRemove(c.Id, out _);
-            if (c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
-            SyncAudioStream();
             Kill(c);
-            Raise();
         }
     }
 
@@ -283,14 +353,18 @@ sealed class RemoteServer : IDisposable
         c.UdpKey = udpKey;
         c.LastUdpSeq = 0;
         udpClients[udpSid] = c;
+        // Wajib set Authed=true SEBELUM mengirim auth ok!
+        // Mencegah race condition jika HP langsung mengirim audio.stream / UDP PMA1 seketika setelah menerima auth ok.
+        c.Authed = true;
 
         if (newToken == null)
             await SendAsync(c, new { t = "auth", ok = true, serverId = Cfg.ServerId, name = Cfg.Name, udpSid, udpKey = udpKeyB64 });
         else
             await SendAsync(c, new { t = "auth", ok = true, token = newToken, serverId = Cfg.ServerId, name = Cfg.Name, udpSid, udpKey = udpKeyB64 });
-        c.Authed = true;
-        Cfg.Touch(d);
-        await SendInitial(c);
+
+        // Jalankan disk I/O & snapshot awal di background agar Session() langsung siap membaca pesan HP (< 1 ms)!
+        _ = Task.Run(() => Cfg.Touch(d));
+        _ = Task.Run(() => SendInitial(c));
         Kick();
         Raise();
     }
@@ -578,13 +652,17 @@ sealed class RemoteServer : IDisposable
 
     async Task SendInitial(Client c)
     {
-        var m = await media.SnapshotAsync();
-        var a = await Task.Run(AudioController.Snapshot);
-        var act = WindowControl.GetActiveApp();
-        await SendAsync(c, MediaMsg(m));
-        await SendAsync(c, AudioMsg(a));
-        await SendAsync(c, ActiveMsg(act));
-        _ = Task.Run(async () => await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())));
+        try
+        {
+            var act = WindowControl.GetActiveApp();
+            await SendAsync(c, ActiveMsg(act));
+            var a = await Task.Run(AudioController.Snapshot);
+            await SendAsync(c, AudioMsg(a));
+            var m = await media.SnapshotAsync();
+            await SendAsync(c, MediaMsg(m));
+            _ = Task.Run(async () => { try { await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())); } catch { } });
+        }
+        catch { }
     }
 
     void Kick(int delayMs = 0)
@@ -814,6 +892,7 @@ sealed class RemoteServer : IDisposable
 
     public void Dispose()
     {
+        try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
         cts.Cancel();
         audioStream.Dispose();
         try { listener?.Stop(); } catch { }

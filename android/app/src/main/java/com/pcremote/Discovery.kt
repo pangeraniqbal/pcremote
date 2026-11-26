@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -17,13 +18,26 @@ import java.net.SocketTimeoutException
 
 object Net {
     /**
-     * Jaringan Wi-Fi aktif. Dengan mengikat socket ke sini, koneksi ke PC tetap lewat Wi-Fi
-     * walau Wi-Fi "tanpa internet" (Android biasanya memindahkan trafik ke data seluler).
+     * Jaringan Wi-Fi aktif. Memprioritaskan activeNetwork agar tidak mengikat ke jaringan Wi-Fi lama/suspended.
      */
     @Suppress("DEPRECATION")
     fun wifi(ctx: Context): Network? = try {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        cm.allNetworks.firstOrNull { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
+        val active = cm.activeNetwork
+        if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+            active
+        } else {
+            val all = cm.allNetworks.filter {
+                cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                all.firstOrNull {
+                    cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) == true
+                } ?: all.firstOrNull()
+            } else {
+                all.firstOrNull()
+            }
+        }
     } catch (e: Exception) {
         null
     }
@@ -36,40 +50,48 @@ object Discovery {
     suspend fun scan(ctx: Context, timeoutMs: Long = 1800, onlyId: String? = null): List<Found> =
         withContext(Dispatchers.IO) {
             val found = LinkedHashMap<String, Found>()
-            try {
-                DatagramSocket().use { s ->
-                    Net.wifi(ctx)?.let { runCatching { it.bindSocket(s) } }
-                    s.broadcast = true
-                    s.soTimeout = 250
-                    val payload = "PCREMOTE_DISCOVER".toByteArray()
-                    val targets = broadcastTargets()
-                    val end = SystemClock.elapsedRealtime() + timeoutMs
-                    var lastSend = 0L
-                    val buf = ByteArray(512)
-                    while (isActive && SystemClock.elapsedRealtime() < end) {
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastSend >= 500) {
-                            lastSend = now
-                            for (t in targets) runCatching { s.send(DatagramPacket(payload, payload.size, t, PORT)) }
-                        }
-                        try {
-                            val p = DatagramPacket(buf, buf.size)
-                            s.receive(p)
-                            val o = JSONObject(String(p.data, 0, p.length))
-                            val id = o.optString("id")
-                            val host = p.address?.hostAddress
-                            if (id.isEmpty() || host == null) continue
-                            found[id] = Found(id, o.optString("name", "PC"), host, o.optInt("port", PORT))
-                            if (onlyId != null && id == onlyId) break
-                        } catch (e: SocketTimeoutException) {
-                            // lanjut menunggu
-                        } catch (e: Exception) {
-                            // paket tidak valid: abaikan
+            val wifiNet = Net.wifi(ctx)
+            val passes = if (wifiNet != null) listOf(wifiNet, null) else listOf(null)
+            val perPass = (timeoutMs / passes.size).coerceAtLeast(600L)
+
+            for (net in passes) {
+                if (!isActive) break
+                try {
+                    DatagramSocket().use { s ->
+                        net?.let { runCatching { it.bindSocket(s) } }
+                        s.broadcast = true
+                        s.soTimeout = 200
+                        val payload = "PCREMOTE_DISCOVER".toByteArray()
+                        val targets = broadcastTargets()
+                        val end = SystemClock.elapsedRealtime() + perPass
+                        var lastSend = 0L
+                        val buf = ByteArray(512)
+                        while (isActive && SystemClock.elapsedRealtime() < end) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastSend >= 400) {
+                                lastSend = now
+                                for (t in targets) runCatching { s.send(DatagramPacket(payload, payload.size, t, PORT)) }
+                            }
+                            try {
+                                val p = DatagramPacket(buf, buf.size)
+                                s.receive(p)
+                                val o = JSONObject(String(p.data, 0, p.length))
+                                val id = o.optString("id")
+                                val host = p.address?.hostAddress
+                                if (id.isEmpty() || host == null) continue
+                                found[id] = Found(id, o.optString("name", "PC"), host, o.optInt("port", PORT))
+                                if (onlyId != null && id == onlyId) return@withContext found.values.toList()
+                            } catch (e: SocketTimeoutException) {
+                                // lanjut menunggu
+                            } catch (e: Exception) {
+                                // paket tidak valid: abaikan
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    // lanjut ke jalur jaringan default
                 }
-            } catch (e: Exception) {
-                // socket gagal dibuat: kembalikan yang sudah ada
+                if (found.isNotEmpty() && (onlyId == null || found.containsKey(onlyId))) break
             }
             found.values.toList()
         }

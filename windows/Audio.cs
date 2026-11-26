@@ -274,6 +274,7 @@ sealed class AudioStreamer : IDisposable
     volatile Action<byte[], int, int>? onPacket;
     CancellationTokenSource? runCts;
     Thread? worker;
+    int runGen;
 
     sealed class DevRef { public volatile string Id = ""; }
 
@@ -297,9 +298,10 @@ sealed class AudioStreamer : IDisposable
             onPacket = packetCallback;
             if (runCts != null && !runCts.IsCancellationRequested && worker != null && worker.IsAlive) return;
             try { runCts?.Cancel(); } catch { }
+            int myGen = Interlocked.Increment(ref runGen);
             var cts = new CancellationTokenSource();
             runCts = cts;
-            var th = new Thread(() => CaptureLoop(cts))
+            var th = new Thread(() => CaptureLoop(cts, myGen))
             {
                 Name = "PCRemote.AudioLoopback",
                 IsBackground = true,
@@ -315,6 +317,7 @@ sealed class AudioStreamer : IDisposable
         CancellationTokenSource? old;
         lock (gate)
         {
+            Interlocked.Increment(ref runGen);
             old = runCts;
             runCts = null;
         }
@@ -325,7 +328,7 @@ sealed class AudioStreamer : IDisposable
         }
     }
 
-    void CaptureLoop(CancellationTokenSource ownCts)
+    void CaptureLoop(CancellationTokenSource ownCts, int myGen)
     {
         var ct = ownCts.Token;
         uint mmIdx = 0;
@@ -409,11 +412,11 @@ sealed class AudioStreamer : IDisposable
                                     {
                                         if (st.RawBuf.Length < bytes) st.RawBuf = new byte[bytes];
                                         Marshal.Copy(ptr, st.RawBuf, 0, bytes);
-                                        ProcessFrames(st, st.RawBuf, frames, inRate, ch, bits, isFloat);
+                                        ProcessFrames(st, st.RawBuf, frames, inRate, ch, bits, isFloat, myGen);
                                     }
                                     else
                                     {
-                                        EmitSilentFrames(st, frames, inRate);
+                                        EmitSilentFrames(st, frames, inRate, myGen);
                                     }
                                 }
                             }
@@ -482,7 +485,7 @@ sealed class AudioStreamer : IDisposable
         return 0f;
     }
 
-    void EmitStereo(Packetizer st, float l, float r)
+    void EmitStereo(Packetizer st, float l, float r, int myGen)
     {
         short sl = (short)Math.Clamp((int)MathF.Round(l * 32767f), short.MinValue, short.MaxValue);
         short sr = (short)Math.Clamp((int)MathF.Round(r * 32767f), short.MinValue, short.MaxValue);
@@ -493,19 +496,19 @@ sealed class AudioStreamer : IDisposable
 
         if (st.PktPos >= st.PktBytes)
         {
-            onPacket?.Invoke(st.PktBuf, st.PktBytes, st.OutRate);
+            if (Volatile.Read(ref runGen) == myGen) onPacket?.Invoke(st.PktBuf, st.PktBytes, st.OutRate);
             st.PktPos = 0;
         }
     }
 
-    void EmitSilentFrames(Packetizer st, int frames, int inRate)
+    void EmitSilentFrames(Packetizer st, int frames, int inRate, int myGen)
     {
         int outFrames = inRate == st.OutRate ? frames : (int)Math.Round(frames * (double)st.OutRate / inRate);
-        for (int i = 0; i < outFrames; i++) EmitStereo(st, 0f, 0f);
+        for (int i = 0; i < outFrames; i++) EmitStereo(st, 0f, 0f, myGen);
         st.PrevL = 0; st.PrevR = 0;
     }
 
-    void ProcessFrames(Packetizer st, byte[] buf, int frames, int inRate, int ch, int bits, bool isFloat)
+    void ProcessFrames(Packetizer st, byte[] buf, int frames, int inRate, int ch, int bits, bool isFloat, int myGen)
     {
         int bps = bits / 8;
         int frameBytes = bps * ch;
@@ -514,7 +517,7 @@ sealed class AudioStreamer : IDisposable
             for (int i = 0; i < frames; i++)
             {
                 ReadStereo(buf, i * frameBytes, ch, bps, bits, isFloat, out float l, out float r);
-                EmitStereo(st, l, r);
+                EmitStereo(st, l, r, myGen);
             }
         }
         else
@@ -536,7 +539,7 @@ sealed class AudioStreamer : IDisposable
                     ReadStereo(buf, (idx - 1) * frameBytes, ch, bps, bits, isFloat, out l0, out r0);
                     ReadStereo(buf, idx * frameBytes, ch, bps, bits, isFloat, out l1, out r1);
                 }
-                EmitStereo(st, l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac);
+                EmitStereo(st, l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac, myGen);
                 pos += step;
             }
             st.RsPhase = pos - frames;

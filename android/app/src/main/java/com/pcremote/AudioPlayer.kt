@@ -172,8 +172,8 @@ class PhoneAudioPlayer(private val ctx: Context) {
         return runCatching { s.send(DatagramPacket(ctrlBuf, 28, addr, port)) }.isSuccess
     }
 
-    private fun openUdpSocket(): DatagramSocket = DatagramSocket().apply {
-        Net.wifi(ctx)?.let { runCatching { it.bindSocket(this) } }
+    private fun openUdpSocket(bindWifi: Boolean): DatagramSocket = DatagramSocket().apply {
+        if (bindWifi) Net.wifi(ctx)?.let { runCatching { it.bindSocket(this) } }
         runCatching { receiveBufferSize = 262144 }
         runCatching { trafficClass = 0xB8 }
         soTimeout = 150
@@ -184,17 +184,24 @@ class PhoneAudioPlayer(private val ctx: Context) {
         var s: DatagramSocket? = null
         var addr: InetAddress? = null
         var mac: Mac? = null
+        var bindWifi = true
         val ctrlBuf = ByteArray(28)
         val ctrlBb = ByteBuffer.wrap(ctrlBuf).order(ByteOrder.LITTLE_ENDIAN)
         try {
             addr = InetAddress.getByName(host)
             serverAddr = addr
             mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(keyBytes, "HmacSHA256")) }
-            s = openUdpSocket()
+            s = openUdpSocket(bindWifi)
             sock = s
 
             // Registrasi awal (seq=1 agar server selalu balas audio.stream mode=udp)
-            sendCtrl(s, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
+            if (!sendCtrl(s, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)) {
+                bindWifi = false
+                runCatching { s.close() }
+                s = openUdpSocket(false)
+                sock = s
+                sendCtrl(s, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
+            }
             var lastKeepAlive = SystemClock.uptimeMillis()
             var initBursts = 1
             var gotUdp = false
@@ -204,6 +211,14 @@ class PhoneAudioPlayer(private val ctx: Context) {
             val rxBb = ByteBuffer.wrap(rxBuf).order(ByteOrder.LITTLE_ENDIAN)
             val dp = DatagramPacket(rxBuf, rxBuf.size)
 
+            fun reopen(): DatagramSocket? {
+                bindWifi = !bindWifi
+                return runCatching { openUdpSocket(bindWifi) }.getOrNull()?.also { ns ->
+                    sock = ns
+                    sendCtrl(ns, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
+                }
+            }
+
             while (running) {
                 val cur = s ?: break
                 val now = SystemClock.uptimeMillis()
@@ -212,10 +227,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     lastKeepAlive = now
                     if (!sendCtrl(cur, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)) {
                         runCatching { cur.close() }
-                        s = runCatching { openUdpSocket() }.getOrNull()?.also { ns ->
-                            sock = ns
-                            sendCtrl(ns, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
-                        }
+                        s = reopen()
                         continue
                     }
                 }
@@ -228,10 +240,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     if (!sendCtrl(cur, addr, port, sid, mac, 1, if (gotUdp) 2 else 1, ctrlBuf, ctrlBb)) {
                         // Wi-Fi sempat berganti/rebind: buka ulang socket UDP otomatis tanpa memutus audio
                         runCatching { cur.close() }
-                        s = runCatching { openUdpSocket() }.getOrNull()?.also { ns ->
-                            sock = ns
-                            sendCtrl(ns, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
-                        }
+                        s = reopen()
                         continue
                     }
                 }
@@ -244,10 +253,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 } catch (_: Exception) {
                     if (!running) break
                     runCatching { cur.close() }
-                    s = runCatching { openUdpSocket() }.getOrNull()?.also { ns ->
-                        sock = ns
-                        sendCtrl(ns, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
-                    }
+                    s = reopen()
                     continue
                 }
 

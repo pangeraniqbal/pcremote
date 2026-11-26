@@ -2,10 +2,15 @@ package com.pcremote
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -114,14 +119,16 @@ class ConnectionManager(
 
     private val base = OkHttpClient.Builder()
         .pingInterval(10, TimeUnit.SECONDS)
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .writeTimeout(4000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
     @Volatile private var ws: WebSocket? = null
+    @Volatile private var pendingWs: WebSocket? = null
     @Volatile private var lastWsRxAt = 0L
     private var job: Job? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val audioPlayer = PhoneAudioPlayer(ctx)
     @Volatile private var curHost = ""
@@ -203,8 +210,42 @@ class ConnectionManager(
         runCatching { s.send(DatagramPacket(udpBuf, 28, addr, udpPort)) }
     }
 
+    @Volatile private var lastNetKickAt = 0L
+
+    // ------------------------------------------------------------------ network monitor
+    private fun registerNetWatch() {
+        if (netCallback != null) return
+        runCatching {
+            val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (state.value is Conn.Lost && now - lastNetKickAt > 1500L) {
+                        lastNetKickAt = now
+                        scope.launch { reconnectNow() }
+                    }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            netCallback = cb
+        }
+    }
+
+    private fun unregisterNetWatch() {
+        val cb = netCallback ?: return
+        netCallback = null
+        runCatching {
+            val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(cb)
+        }
+    }
+
     // ------------------------------------------------------------------ lifecycle
     fun start() {
+        registerNetWatch()
         if (job?.isActive == true) return
         job = scope.launch { runLoop() }
     }
@@ -212,17 +253,34 @@ class ConnectionManager(
     fun stop() {
         job?.cancel()
         job = null
+        val p = pendingWs; pendingWs = null
+        p?.cancel()
+        val w = ws; ws = null
+        w?.cancel()
         audioPlayer.stop()
         audioStreamMode.value = ""
         stopUdp()
-        ws?.close(1000, null)
-        ws = null
+        runCatching { base.connectionPool.evictAll() }
         releaseLock()
+        unregisterNetWatch()
     }
 
     fun reconnectNow() {
+        if (state.value !is Conn.Unpaired) state.value = Conn.Connecting
         stop()
         start()
+    }
+
+    private fun handleUnpaired(reason: String) {
+        scope.launch {
+            audioStream.value = false
+            audioStreamMode.value = ""
+            audioPlayer.stop()
+            AudioStreamService.stop(ctx)
+            stop()
+            store.clearSaved()
+            state.value = Conn.Unpaired(reason)
+        }
     }
 
     /** Dipanggil saat aplikasi kembali ke foreground: pastikan WebSocket tidak setengah-mati (zombie). */
@@ -275,7 +333,8 @@ class ConnectionManager(
             currentCoroutineContext().ensureActive()
             val closed = CompletableDeferred<Unit>()
             val hello = JSONObject().put("t", "hello").put("id", id).put("token", cur.token).put("name", Build.MODEL)
-            val o = open(cur.host, cur.port, cur.fp, hello, closed)
+            val useWifiBind = (fails % 2 == 0)
+            val o = open(cur.host, cur.port, cur.fp, hello, closed, useWifiBind)
 
             when (val r = o.res) {
                 is Open.Ok -> {
@@ -352,6 +411,10 @@ class ConnectionManager(
                 is Open.Denied -> {
                     o.ws.cancel()
                     if (r.reason == "bad_token") {
+                        audioStream.value = false
+                        audioStreamMode.value = ""
+                        audioPlayer.stop()
+                        AudioStreamService.stop(ctx)
                         store.clearSaved()
                         state.value = Conn.Unpaired("PC tidak mengenali HP ini lagi. Pasangkan ulang dengan PIN.")
                         return
@@ -362,6 +425,10 @@ class ConnectionManager(
 
                 is Open.BadCert -> {
                     o.ws.cancel()
+                    audioStream.value = false
+                    audioStreamMode.value = ""
+                    audioPlayer.stop()
+                    AudioStreamService.stop(ctx)
                     store.clearSaved()
                     state.value = Conn.Unpaired("Identitas PC berubah (sertifikat baru). Pasangkan ulang dengan PIN.")
                     return
@@ -371,8 +438,8 @@ class ConnectionManager(
                     o.ws.cancel()
                     fails++
                     state.value = if (fails < 3) Conn.Connecting else Conn.Lost
-                    // IP PC mungkin berubah (DHCP): cari ulang berdasarkan ID server.
-                    if (fails % 2 == 0) rediscover(cur)?.let { cur = it }
+                    // IP PC mungkin berubah (DHCP) atau jaringan berpindah: langsung scan ulang sejak gagal pertama!
+                    if (fails == 1 || fails % 2 == 1) rediscover(cur)?.let { cur = it }
                     delay(backoff(fails))
                 }
             }
@@ -388,10 +455,10 @@ class ConnectionManager(
     }
 
     // ------------------------------------------------------------------ socket
-    private fun clientFor(trust: PinTrust): OkHttpClient {
+    private fun clientFor(trust: PinTrust, useWifiBind: Boolean): OkHttpClient {
         val sc = SSLContext.getInstance("TLS")
         sc.init(null, arrayOf<TrustManager>(trust), null)
-        val rawFactory = Net.wifi(ctx)?.socketFactory ?: SocketFactory.getDefault()
+        val rawFactory = (if (useWifiBind) Net.wifi(ctx)?.socketFactory else null) ?: SocketFactory.getDefault()
         val b = base.newBuilder()
             .socketFactory(NoDelaySocketFactory(rawFactory))
             .sslSocketFactory(sc.socketFactory, trust)
@@ -399,9 +466,16 @@ class ConnectionManager(
         return b.build()
     }
 
-    private suspend fun open(host: String, port: Int, fp: String?, first: JSONObject, closed: CompletableDeferred<Unit>): Opened {
+    private suspend fun open(
+        host: String,
+        port: Int,
+        fp: String?,
+        first: JSONObject,
+        closed: CompletableDeferred<Unit>,
+        useWifiBind: Boolean = true,
+    ): Opened {
         val trust = PinTrust(fp)
-        val http = clientFor(trust)
+        val http = clientFor(trust, useWifiBind)
         val authed = CompletableDeferred<Open>()
         val req = Request.Builder().url("https://$host:$port/").build()
         val sock = http.newWebSocket(req, object : WebSocketListener() {
@@ -442,20 +516,36 @@ class ConnectionManager(
                 closed.complete(Unit)
             }
         })
-        val res = withTimeoutOrNull(7000) { authed.await() } ?: Open.Fail("timeout")
+        pendingWs = sock
+        val res = try {
+            withTimeoutOrNull(5000) { authed.await() } ?: Open.Fail("timeout")
+        } catch (ce: CancellationException) {
+            sock.cancel()
+            throw ce
+        } finally {
+            if (pendingWs === sock) pendingWs = null
+        }
         return Opened(res, sock, trust)
     }
 
     private fun onMsg(text: String, authed: CompletableDeferred<Open>) {
         val o = try { JSONObject(text) } catch (e: Exception) { return }
         when (o.optString("t")) {
-            "auth" -> authed.complete(
-                if (o.optBoolean("ok")) Open.Ok(
-                    o.optString("token", ""), o.optString("serverId"), o.optString("name"),
-                    o.optInt("udpSid", 0), o.optString("udpKey", ""),
+            "auth" -> {
+                val ok = o.optBoolean("ok")
+                val reason = o.optString("reason")
+                authed.complete(
+                    if (ok) Open.Ok(
+                        o.optString("token", ""), o.optString("serverId"), o.optString("name"),
+                        o.optInt("udpSid", 0), o.optString("udpKey", ""),
+                    )
+                    else Open.Denied(reason, o.optInt("retry"))
                 )
-                else Open.Denied(o.optString("reason"), o.optInt("retry"))
-            )
+                if (!ok && reason == "bad_token" && state.value is Conn.Online) {
+                    handleUnpaired("PC tidak mengenali HP ini lagi. Pasangkan ulang dengan PIN.")
+                }
+            }
+            "unpaired" -> handleUnpaired("Perangkat dihapus dari PC. Pasangkan ulang dengan PIN.")
             "udp.ok" -> udpReady = true
             "audio.stream" -> {
                 if (audioStream.value && o.optBoolean("on")) {
@@ -513,10 +603,13 @@ class ConnectionManager(
 
     // ------------------------------------------------------------------ pairing (sekali saja)
     suspend fun pair(host: String, port: Int, pin: String): PairResult {
-        val closed = CompletableDeferred<Unit>()
         val msg = JSONObject().put("t", "pair").put("pin", pin).put("id", store.deviceId()).put("name", Build.MODEL)
-        val o = open(host, port, null, msg, closed)
-        o.ws.close(1000, null)
+        var o = open(host, port, null, msg, CompletableDeferred(), useWifiBind = true)
+        if (o.res is Open.Fail && Net.wifi(ctx) != null) {
+            o.ws.cancel()
+            o = open(host, port, null, msg, CompletableDeferred(), useWifiBind = false)
+        }
+        o.ws.cancel()
         return when (val r = o.res) {
             is Open.Ok ->
                 if (r.token.isEmpty()) PairResult.Err("Respons PC tidak valid")
