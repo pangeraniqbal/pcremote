@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
@@ -60,17 +61,24 @@ object Discovery {
                     DatagramSocket().use { s ->
                         net?.let { runCatching { it.bindSocket(s) } }
                         s.broadcast = true
-                        s.soTimeout = 200
+                        s.soTimeout = 150
                         val payload = "PCREMOTE_DISCOVER".toByteArray()
                         val targets = broadcastTargets()
-                        val end = SystemClock.elapsedRealtime() + perPass
+                        val startAt = SystemClock.elapsedRealtime()
+                        val end = startAt + perPass
                         var lastSend = 0L
+                        var swept = false
                         val buf = ByteArray(512)
                         while (isActive && SystemClock.elapsedRealtime() < end) {
                             val now = SystemClock.elapsedRealtime()
-                            if (now - lastSend >= 400) {
+                            if (now - lastSend >= 350) {
                                 lastSend = now
                                 for (t in targets) runCatching { s.send(DatagramPacket(payload, payload.size, t, PORT)) }
+                            }
+                            // Fallback unicast /24: bila router memblokir UDP broadcast 255.255.255.255 setelah sleep/hibernate
+                            if (!swept && now - startAt >= 320 && (found.isEmpty() || (onlyId != null && !found.containsKey(onlyId)))) {
+                                swept = true
+                                sweepUnicastSubnets(s, payload)
                             }
                             try {
                                 val p = DatagramPacket(buf, buf.size)
@@ -95,6 +103,40 @@ object Discovery {
             }
             found.values.toList()
         }
+
+    /** Kirim probe 17 byte secara unicast ke seluruh host /24 di LAN privat lokal (< 5 ms). */
+    private fun sweepUnicastSubnets(s: DatagramSocket, payload: ByteArray) {
+        val prefixes = LinkedHashSet<Pair<ByteArray, Int>>()
+        runCatching {
+            for (ni in NetworkInterface.getNetworkInterfaces().toList()) {
+                if (!ni.isUp || ni.isLoopback) continue
+                for (ia in ni.interfaceAddresses) {
+                    val addr = ia.address as? Inet4Address ?: continue
+                    val b = addr.address
+                    val b0 = b[0].toInt() and 0xFF
+                    val b1 = b[1].toInt() and 0xFF
+                    val isPrivate = (b0 == 192 && b1 == 168) || b0 == 10 || (b0 == 172 && b1 in 16..31)
+                    if (!isPrivate) continue
+                    val selfLast = b[3].toInt() and 0xFF
+                    if (prefixes.none { it.first[0] == b[0] && it.first[1] == b[1] && it.first[2] == b[2] }) {
+                        prefixes.add(byteArrayOf(b[0], b[1], b[2], 0) to selfLast)
+                    }
+                    if (prefixes.size >= 2) break
+                }
+                if (prefixes.size >= 2) break
+            }
+        }
+        for ((base, self) in prefixes) {
+            val ip = base.clone()
+            for (h in 1..254) {
+                if (h == self) continue
+                ip[3] = h.toByte()
+                runCatching {
+                    s.send(DatagramPacket(payload, payload.size, InetAddress.getByAddress(ip), PORT))
+                }
+            }
+        }
+    }
 
     private fun broadcastTargets(): List<InetAddress> {
         val l = LinkedHashSet<InetAddress>()

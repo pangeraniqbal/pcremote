@@ -175,7 +175,7 @@ sealed class MainForm : Form
         };
         verBadge.Controls.Add(new Label
         {
-            Text = "v12.1", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+            Text = "v12.2", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI Semibold", 8.5f), ForeColor = Muted, BackColor = Panel,
         });
         status.AutoSize = false;
@@ -305,11 +305,12 @@ sealed class MainForm : Form
 
         // ---- System Tray
         tray.Icon = Icon;
-        tray.Text = "PC Remote v12.1";
+        tray.Text = "PC Remote v12.2";
         tray.Visible = true;
         var menu = new ContextMenuStrip();
         menu.Items.Add("Buka PC Remote", null, (_, _) => ShowWindow());
         menu.Items.Add("Buat PIN Baru", null, (_, _) => pin.Regenerate());
+        menu.Items.Add("Segarkan jaringan", null, (_, _) => { server.ResetNetwork(killClients: false, force: true); UpdateAddr(); });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Keluar", null, (_, _) => { quitting = true; Close(); });
         tray.ContextMenuStrip = menu;
@@ -327,6 +328,7 @@ sealed class MainForm : Form
         server = new RemoteServer(cfg, pin);
         pin.Changed += () => Post(Refresh2);
         server.Changed += () => Post(Refresh2);
+        try { NetworkChange.NetworkAddressChanged += OnNetAddrChanged; } catch { }
         try { server.Start(); }
         catch (Exception ex)
         {
@@ -337,6 +339,8 @@ sealed class MainForm : Form
         timer.Start();
         Refresh2();
     }
+
+    void OnNetAddrChanged(object? sender, EventArgs e) => Post(UpdateAddr);
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -425,7 +429,7 @@ sealed class MainForm : Form
         var names = server.ConnectedNames();
         status.Text = names.Count > 0 ? "●  Terhubung: " + string.Join(", ", names) : "●  Menunggu perangkat terhubung…";
         status.ForeColor = names.Count > 0 ? Good : Muted;
-        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v12.1";
+        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v12.2";
         var p = pin.Pin;
         pinLabel.Text = p.Length == 6 ? p.Insert(3, " ") : p;
         UpdateAddr();
@@ -546,6 +550,7 @@ sealed class MainForm : Form
     {
         if (disposing)
         {
+            try { NetworkChange.NetworkAddressChanged -= OnNetAddrChanged; } catch { }
             timer.Dispose();
             tip.Dispose();
             devNameFont.Dispose();

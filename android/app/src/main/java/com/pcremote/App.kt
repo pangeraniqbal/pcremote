@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,10 +47,12 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -207,6 +210,11 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
     val st by Core.conn.state.collectAsStateWithLifecycle()
     val name by Core.conn.serverName.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
+    var editIp by remember { mutableStateOf(false) }
+    var ipText by remember { mutableStateOf("") }
+    LaunchedEffect(editIp) {
+        if (editIp) ipText = Core.store.lastHost() ?: ""
+    }
     val (label, color) = when (st) {
         is Conn.Online -> "Terhubung" to Good
         is Conn.Connecting -> "Menghubungkan…" to Muted
@@ -275,13 +283,45 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                         Core.toasts.tryEmit("Menghubungkan ulang…")
                     },
                 )
+                if (st !is Conn.Online) {
+                    DropdownMenuItem(
+                        text = { Text("Ganti IP PC") },
+                        onClick = { menu = false; editIp = true },
+                    )
+                }
                 DropdownMenuItem(text = { Text("Lupakan PC ini", color = Danger) }, onClick = { menu = false; Core.conn.forget() })
                 DropdownMenuItem(
-                    text = { Text("PC Remote v12.1", color = Muted, fontSize = 12.sp) },
+                    text = { Text("PC Remote v12.2", color = Muted, fontSize = 12.sp) },
                     onClick = {},
                     enabled = false,
                 )
             }
         }
+    }
+    if (editIp) {
+        AlertDialog(
+            onDismissRequest = { editIp = false },
+            title = { Text("Ganti alamat IP PC") },
+            text = {
+                OutlinedTextField(
+                    value = ipText,
+                    onValueChange = { ipText = it.trim() },
+                    label = { Text("Alamat IP baru (tanpa pairing ulang)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = ipText.isNotBlank(),
+                    onClick = {
+                        Core.conn.updateHost(ipText)
+                        Core.toasts.tryEmit("Menyambungkan ke $ipText…")
+                        editIp = false
+                    },
+                ) { Text("Sambungkan") }
+            },
+            dismissButton = { TextButton(onClick = { editIp = false }) { Text("Batal") } },
+        )
     }
 }

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -61,6 +62,9 @@ sealed class RemoteServer : IDisposable
     readonly SemaphoreSlim wake = new(0, 1);
     readonly SemaphoreSlim mixerWake = new(0, 1);
     readonly CancellationTokenSource cts = new();
+    readonly object netGate = new();
+    CancellationTokenSource netCts = new();
+    long lastNetResetTick;
     volatile UdpClient? activeUdp;
     volatile TcpListener? listener;
     int nextId;
@@ -74,24 +78,85 @@ sealed class RemoteServer : IDisposable
 
     public void Start()
     {
-        var l = new TcpListener(IPAddress.Any, Port);
-        l.Start(32);
-        listener = l;
         try { SystemEvents.PowerModeChanged += OnPowerModeChanged; } catch { }
+        try { NetworkChange.NetworkAddressChanged += OnNetworkChanged; } catch { }
+        try { NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged; } catch { }
         _ = Task.Run(AcceptLoop);
         _ = Task.Run(DiscoveryLoop);
         _ = Task.Run(StateLoop);
         _ = Task.Run(MixerLoop);
     }
 
+    CancellationToken CurrentNetToken()
+    {
+        lock (netGate) return cts.IsCancellationRequested ? cts.Token : netCts.Token;
+    }
+
+    /// <summary>
+    /// Memaksa TcpListener dan UdpClient melakukan rebind bersih (mis. setelah laptop bangun dari Hibernate/Sleep
+    /// atau adaptor Wi-Fi mendapat IP DHCP baru). Koneksi klien yang sedang sehat tidak terputus kecuali killClients=true.
+    /// </summary>
+    public void ResetNetwork(bool killClients = false, bool force = false)
+    {
+        if (cts.IsCancellationRequested) return;
+        long now = Environment.TickCount64;
+        if (!force && now - Interlocked.Read(ref lastNetResetTick) < 1500) return;
+        Interlocked.Exchange(ref lastNetResetTick, now);
+
+        if (killClients)
+        {
+            foreach (var c in clients.Values) Kill(c);
+        }
+
+        CancellationTokenSource old;
+        lock (netGate)
+        {
+            old = netCts;
+            netCts = new CancellationTokenSource();
+        }
+        try { old.Cancel(); } catch { }
+        // Dispose old CTS setelah loop sempat merespons
+        _ = Task.Delay(2000).ContinueWith(_ => { try { old.Dispose(); } catch { } });
+        Kick(200);
+    }
+
     void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Resume)
         {
-            // Setelah PC bangun dari Sleep/Hibernate, tutup socket lama agar HP bisa langsung reconnect mulus.
-            foreach (var c in clients.Values) Kill(c);
-            Kick(200);
+            // Setelah laptop bangun dari Hibernate/Sleep: tutup sesi pre-sleep & rebind penuh TCP + UDP.
+            ResetNetwork(killClients: true, force: true);
+            // Rebind ulang 5 detik kemudian (saat driver Wi-Fi selesai konek & dapat IP) bila belum ada HP yang tersambung.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(5000, cts.Token);
+                    if (!cts.IsCancellationRequested && clients.IsEmpty)
+                        ResetNetwork(killClients: false, force: true);
+                }
+                catch { }
+            });
         }
+    }
+
+    void OnNetworkChanged(object? sender, EventArgs e)
+    {
+        // Rebind TcpListener & UdpClient agar selalu aktif di adaptor Wi-Fi/IP terbaru tanpa memutus sesi aktif.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(600, cts.Token);
+                ResetNetwork(killClients: false, force: false);
+            }
+            catch { }
+        });
+    }
+
+    void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        if (e.IsAvailable) OnNetworkChanged(sender, EventArgs.Empty);
     }
 
     public List<string> ConnectedIds() =>
@@ -143,43 +208,42 @@ sealed class RemoteServer : IDisposable
 
     void Raise() => Changed?.Invoke();
 
-    // ------------------------------------------------------------ accept / TLS / handshake (self-healing)
+    // ------------------------------------------------------------ accept / TLS / handshake (self-healing + auto-rebind)
     async Task AcceptLoop()
     {
         while (!cts.IsCancellationRequested)
         {
-            TcpListener? cur = listener;
-            if (cur == null)
-            {
-                try
-                {
-                    cur = new TcpListener(IPAddress.Any, Port);
-                    cur.Start(32);
-                    listener = cur;
-                }
-                catch
-                {
-                    try { await Task.Delay(1000, cts.Token); } catch { break; }
-                    continue;
-                }
-            }
-
+            var netTok = CurrentNetToken();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, netTok);
+            TcpListener? cur = null;
             try
             {
-                while (!cts.IsCancellationRequested)
+                cur = new TcpListener(IPAddress.Any, Port);
+                cur.Start(32);
+                listener = cur;
+                while (!linked.Token.IsCancellationRequested)
                 {
-                    var tcp = await cur.AcceptTcpClientAsync(cts.Token);
+                    var tcp = await cur.AcceptTcpClientAsync(linked.Token);
                     _ = Task.Run(() => HandleTcp(tcp));
                 }
             }
-            catch (OperationCanceledException) { break; }
+            catch (OperationCanceledException)
+            {
+                if (cts.IsCancellationRequested) break;
+            }
             catch
             {
-                // Jika TcpListener rusak (mis. setelah Sleep/reset adaptor jaringan), buat ulang otomatis!
-                try { cur.Stop(); } catch { }
-                if (listener == cur) listener = null;
-                try { await Task.Delay(500, cts.Token); } catch { break; }
+                if (cts.IsCancellationRequested) break;
             }
+            finally
+            {
+                if (cur != null)
+                {
+                    try { cur.Stop(); } catch { }
+                    if (listener == cur) listener = null;
+                }
+            }
+            try { await Task.Delay(netTok.IsCancellationRequested ? 150 : 600, cts.Token); } catch { break; }
         }
     }
 
@@ -849,6 +913,8 @@ sealed class RemoteServer : IDisposable
     {
         while (!cts.IsCancellationRequested)
         {
+            var netTok = CurrentNetToken();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, netTok);
             try
             {
                 using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, Port)) { EnableBroadcast = true };
@@ -858,12 +924,21 @@ sealed class RemoteServer : IDisposable
                 activeUdp = udp;
                 try
                 {
-                    while (!cts.IsCancellationRequested)
+                    while (!linked.Token.IsCancellationRequested)
                     {
                         UdpReceiveResult r;
-                        try { r = await udp.ReceiveAsync(cts.Token); }
-                        catch (OperationCanceledException) { return; }
-                        catch (SocketException) { continue; }
+                        try { r = await udp.ReceiveAsync(linked.Token); }
+                        catch (OperationCanceledException)
+                        {
+                            if (cts.IsCancellationRequested) return;
+                            break; // rebind bersih setelah ResetNetwork()
+                        }
+                        catch (SocketException se)
+                        {
+                            // Abaikan hanya ConnectionReset; untuk error jaringan (Hibernate/Wi-Fi reset) -> buat ulang UdpClient!
+                            if (se.SocketErrorCode == SocketError.ConnectionReset) continue;
+                            break;
+                        }
 
                         var b = r.Buffer;
                         if (b.Length == 28 && b[0] == (byte)'P' && b[1] == (byte)'M' && b[2] == (byte)'V' && b[3] == (byte)'2')
@@ -886,14 +961,19 @@ sealed class RemoteServer : IDisposable
                     if (activeUdp == udp) activeUdp = null;
                 }
             }
-            catch { await Task.Delay(2000); }
+            catch { }
+            if (cts.IsCancellationRequested) break;
+            try { await Task.Delay(netTok.IsCancellationRequested ? 150 : 800, cts.Token); } catch { break; }
         }
     }
 
     public void Dispose()
     {
         try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
+        try { NetworkChange.NetworkAddressChanged -= OnNetworkChanged; } catch { }
+        try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
         cts.Cancel();
+        lock (netGate) { try { netCts.Cancel(); } catch { } }
         audioStream.Dispose();
         try { listener?.Stop(); } catch { }
         foreach (var c in clients.Values) Kill(c);

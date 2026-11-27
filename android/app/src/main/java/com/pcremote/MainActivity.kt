@@ -22,7 +22,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        Core.conn.pingNow()
+        Core.conn.onAppResume()
     }
 
     override fun onStop() {

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -117,19 +118,29 @@ class ConnectionManager(
     val macroProg = MutableStateFlow(MacroProgress())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
-    private val base = OkHttpClient.Builder()
+    private fun buildBaseClient(): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 })
         .pingInterval(10, TimeUnit.SECONDS)
         .connectTimeout(3500, TimeUnit.MILLISECONDS)
         .writeTimeout(4000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
+    @Volatile private var base: OkHttpClient = buildBaseClient()
     @Volatile private var ws: WebSocket? = null
     @Volatile private var pendingWs: WebSocket? = null
     @Volatile private var lastWsRxAt = 0L
+    @Volatile private var lastResumeReconnectAt = 0L
     private var job: Job? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
+
+    private fun resetHttpEngine() {
+        val old = base
+        base = buildBaseClient()
+        runCatching { old.dispatcher.cancelAll() }
+        runCatching { old.connectionPool.evictAll() }
+    }
     private val audioPlayer = PhoneAudioPlayer(ctx)
     @Volatile private var curHost = ""
     @Volatile private var curPort = 0
@@ -244,10 +255,10 @@ class ConnectionManager(
     }
 
     // ------------------------------------------------------------------ lifecycle
-    fun start() {
+    fun start(rediscoverFirst: Boolean = false) {
         registerNetWatch()
         if (job?.isActive == true) return
-        job = scope.launch { runLoop() }
+        job = scope.launch { runLoop(rediscoverFirst) }
     }
 
     fun stop() {
@@ -260,15 +271,36 @@ class ConnectionManager(
         audioPlayer.stop()
         audioStreamMode.value = ""
         stopUdp()
+        runCatching { base.dispatcher.cancelAll() }
         runCatching { base.connectionPool.evictAll() }
         releaseLock()
         unregisterNetWatch()
     }
 
-    fun reconnectNow() {
+    fun reconnectNow(rediscoverFirst: Boolean = true) {
         if (state.value !is Conn.Unpaired) state.value = Conn.Connecting
         stop()
-        start()
+        resetHttpEngine()
+        start(rediscoverFirst)
+    }
+
+    /** Dipanggil saat aplikasi dibuka kembali (onResume): pastikan koneksi pulih instan tanpa perlu restart app. */
+    fun onAppResume() {
+        val s = state.value
+        when (s) {
+            is Conn.Online -> pingNow()
+            is Conn.Lost -> {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastResumeReconnectAt > 2000L) {
+                    lastResumeReconnectAt = now
+                    reconnectNow(rediscoverFirst = true)
+                }
+            }
+            is Conn.Boot, is Conn.Connecting -> {
+                if (job?.isActive != true) start(rediscoverFirst = true)
+            }
+            is Conn.Unpaired -> {}
+        }
     }
 
     private fun handleUnpaired(reason: String) {
@@ -300,6 +332,16 @@ class ConnectionManager(
         }
     }
 
+    fun updateHost(newHost: String) {
+        val h = newHost.trim()
+        if (h.isEmpty()) return
+        scope.launch {
+            val s = store.saved() ?: return@launch
+            store.save(s.copy(host = h))
+            reconnectNow(rediscoverFirst = false)
+        }
+    }
+
     /** Hapus pairing di HP dan minta PC melupakan perangkat ini. */
     fun forget() {
         scope.launch {
@@ -317,7 +359,7 @@ class ConnectionManager(
     // ------------------------------------------------------------------ connect loop
     private fun backoff(n: Int) = minOf(600L * n, 3000L)
 
-    private suspend fun runLoop() {
+    private suspend fun runLoop(rediscoverFirst: Boolean = false) {
         val first = store.saved()
         if (first == null) {
             state.value = Conn.Unpaired(null)
@@ -328,6 +370,11 @@ class ConnectionManager(
         state.value = Conn.Connecting
         val id = store.deviceId()
         var fails = 0
+        var lostSinceAt = 0L
+
+        if (rediscoverFirst) {
+            rediscover(cur, 1200)?.let { cur = it }
+        }
 
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -342,6 +389,7 @@ class ConnectionManager(
                     ws = sock
                     lastWsRxAt = SystemClock.elapsedRealtime()
                     fails = 0
+                    lostSinceAt = 0L
                     state.value = Conn.Online
                     acquireLock()
                     curHost = cur.host
@@ -437,7 +485,17 @@ class ConnectionManager(
                 is Open.Fail -> {
                     o.ws.cancel()
                     fails++
+                    if (lostSinceAt == 0L) lostSinceAt = SystemClock.elapsedRealtime()
                     state.value = if (fails < 3) Conn.Connecting else Conn.Lost
+                    // Bila PC mati lama (> 90 dtk), matikan Speaker HP otomatis agar tidak terus "Menghubungkan…" & boros baterai.
+                    if (audioStream.value && SystemClock.elapsedRealtime() - lostSinceAt > 90_000L) {
+                        audioStream.value = false
+                        audioStreamMode.value = ""
+                        audioPlayer.stop()
+                        AudioStreamService.stop(ctx)
+                    }
+                    // Reset total mesin HTTP tiap 5x gagal agar Dispatcher/Pool tidak pernah penuh/macet walau PC mati berjam-jam.
+                    if (fails % 5 == 0) resetHttpEngine()
                     // IP PC mungkin berubah (DHCP) atau jaringan berpindah: langsung scan ulang sejak gagal pertama!
                     if (fails == 1 || fails % 2 == 1) rediscover(cur)?.let { cur = it }
                     delay(backoff(fails))
@@ -446,8 +504,8 @@ class ConnectionManager(
         }
     }
 
-    private suspend fun rediscover(s: Saved): Saved? {
-        val f = Discovery.scan(ctx, 1500, s.serverId).firstOrNull { it.id == s.serverId } ?: return null
+    private suspend fun rediscover(s: Saved, timeoutMs: Long = 1500): Saved? {
+        val f = Discovery.scan(ctx, timeoutMs, s.serverId).firstOrNull { it.id == s.serverId } ?: return null
         if (f.host == s.host && f.port == s.port) return null
         val n = s.copy(host = f.host, port = f.port)
         store.save(n)
