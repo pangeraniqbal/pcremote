@@ -65,7 +65,6 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -165,14 +164,9 @@ fun PadPage() {
     pad.natural = natural
     pad.density = density
     var kb by Core.padKb
-    val view = LocalView.current
 
     DisposableEffect(Unit) {
-        view.keepScreenOn = true            // layar tetap menyala saat memakai trackpad
-        onDispose {
-            view.keepScreenOn = false
-            Core.padKb.value = false
-        }
+        onDispose { Core.padKb.value = false }
     }
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -197,8 +191,10 @@ fun PadPage() {
         }
     }
 
+    val wide = isWideLayout()
+    val compact = isCompactChrome()
     val landscape = isLandscape()
-    if (landscape && !kb) {
+    if (wide && !kb) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -218,22 +214,30 @@ fun PadPage() {
             }
         }
     } else {
+        val tight = kb && landscape
+        val btnH = when {
+            tight -> 38.dp
+            kb -> 48.dp
+            compact -> 52.dp
+            else -> 64.dp
+        }
+        val iconW = if (compact) 48.dp else 54.dp
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (kb || landscape) 6.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (kb || landscape) 6.dp else 10.dp),
+            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (tight) 4.dp else if (kb || compact) 6.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (tight) 4.dp else if (kb || compact) 6.dp else 10.dp),
         ) {
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TouchArea(pad, Modifier.weight(1f).fillMaxHeight())
-                ScrollStrip(pad, Modifier.width(42.dp).fillMaxHeight())
+                ScrollStrip(pad, Modifier.width(if (compact) 38.dp else 42.dp).fillMaxHeight())
             }
             Row(
-                Modifier.fillMaxWidth().height(if (kb && landscape) 42.dp else if (kb) 50.dp else 64.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().height(btnH),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") })
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") })
-                IconBox(Icons.Default.Mic, false) { startVoice() }
-                IconBox(Icons.Default.Keyboard, kb) { kb = !kb }
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact)
+                IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight()) { startVoice() }
+                IconBox(Icons.Default.Keyboard, kb, Modifier.width(iconW).fillMaxHeight()) { kb = !kb }
             }
             if (kb) KeyboardPanel(c)
         }
@@ -397,7 +401,7 @@ private fun ScrollStrip(pad: PadSender, modifier: Modifier) {
 }
 
 @Composable
-private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, onUp: () -> Unit) {
+private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, onUp: () -> Unit, compact: Boolean = false) {
     val hf = LocalHapticFeedback.current
     var pressed by remember { mutableStateOf(false) }
     Box(
@@ -416,7 +420,16 @@ private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, on
                 })
             },
         contentAlignment = Alignment.Center,
-    ) { Text(label, color = if (pressed) Bg else Ink, fontWeight = FontWeight.SemiBold) }
+    ) {
+        Text(
+            label,
+            color = if (pressed) Bg else Ink,
+            fontSize = if (compact) 13.sp else 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 private const val SENT = "\u200B"

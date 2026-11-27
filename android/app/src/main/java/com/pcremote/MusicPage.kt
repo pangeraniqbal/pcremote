@@ -177,7 +177,7 @@ private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double
     val (track, artist) = cleanTrack(rawTitle, rawArtist)
     if (track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
 
-    val ua = "PCRemote/12.2 (https://github.com/pcremote)"
+    val ua = "PCRemote/13.0 (https://github.com/pcremote)"
     val loaded = withContext(Dispatchers.IO) {
         // 1. LRCLIB exact
         if (artist.isNotBlank()) {
@@ -280,7 +280,8 @@ fun MusicPage() {
     var retryTick by remember { mutableIntStateOf(0) }
     var lyricsState by remember { mutableStateOf<LyricsState>(LyricsState.Idle) }
     val lyricsListState = rememberLazyListState()
-    val landscape = isLandscape()
+    val wide = isWideLayout()
+    val compact = isCompactChrome()
 
     LaunchedEffect(vHoldUntil) {
         if (vHoldUntil > 0L) {
@@ -433,7 +434,7 @@ fun MusicPage() {
         }
     }
 
-    if (landscape) {
+    if (wide) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -488,6 +489,50 @@ fun MusicPage() {
             ) {
                 controlsBlock(true)
             }
+        }
+    } else if (compact) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.size(46.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(24.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
+                        color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    val sub = buildString {
+                        if (m.artist.isNotBlank()) append(m.artist)
+                        if (m.app.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(m.app)
+                        }
+                    }
+                    if (sub.isNotBlank()) {
+                        Text(sub, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (m.active && m.title.isNotBlank()) {
+                    Pill(if (showLyrics) "Tutup" else "Lirik", showLyrics) { showLyrics = !showLyrics }
+                }
+            }
+            if (showLyrics && m.active && m.title.isNotBlank()) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    lyricsBody(Modifier.height(180.dp))
+                }
+            }
+            controlsBlock(true)
         }
     } else {
         Column(

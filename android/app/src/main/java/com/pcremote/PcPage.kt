@@ -94,8 +94,9 @@ fun PcPage() {
     val displayBright = (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()).toInt()
     val wifiOn = sys.wifi == "on"
     val btOn = sys.bt == "on"
-    val landscape = isLandscape()
-    val tileH = if (landscape) 80.dp else 94.dp
+    val wide = isWideLayout()
+    val compact = isCompactChrome()
+    val tileH = if (compact) 80.dp else 94.dp
     val powerMod = Modifier.height(tileH)
 
     val brightnessCard: @Composable () -> Unit = {
@@ -273,7 +274,7 @@ fun PcPage() {
         }
     }
 
-    if (landscape) {
+    if (wide) {
         Row(
             Modifier
                 .fillMaxSize()
@@ -296,10 +297,12 @@ fun PcPage() {
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = if (compact) 6.dp else 0.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Header("PC")
+            if (!compact) {
+                Header("PC")
+            }
             brightnessCard()
             radioRow()
             timerCard()

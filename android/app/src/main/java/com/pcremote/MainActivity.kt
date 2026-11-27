@@ -18,23 +18,28 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Core.conn.start()
+        Core.conn.resumeScreenIfWanted()
     }
 
     override fun onResume() {
         super.onResume()
         Core.conn.onAppResume()
+        Core.conn.resumeScreenIfWanted()
     }
 
     override fun onStop() {
         super.onStop()
         if (!Core.conn.audioStream.value) {
             Core.conn.stop()
+        } else {
+            Core.conn.pauseScreenForBackground()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         if (isFinishing) {
+            Core.conn.setScreenStream(false)
             Core.conn.setPhoneSpeaker(false)
             Core.conn.stop()
         }

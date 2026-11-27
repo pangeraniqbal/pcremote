@@ -96,7 +96,8 @@ fun MixerSection() {
     val items by c.mixer.collectAsStateWithLifecycle()
     val phoneSpk by c.audioStream.collectAsStateWithLifecycle()
     val spkMode by c.audioStreamMode.collectAsStateWithLifecycle()
-    val landscape = isLandscape()
+    val wide = isWideLayout()
+    val compact = isCompactChrome()
 
     LaunchedEffect(st) {
         if (st is Conn.Online) c.watchMixer(true)
@@ -107,7 +108,7 @@ fun MixerSection() {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = if (landscape) 4.dp else 8.dp, bottom = 16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = if (compact) 4.dp else 8.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Tombol Speaker HP (streaming audio PC -> HP berlatensi rendah)
@@ -126,7 +127,7 @@ fun MixerSection() {
                     }
                     Core.toasts.tryEmit(msg)
                 }
-                .padding(horizontal = 16.dp, vertical = if (landscape) 12.dp else 14.dp),
+                .padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -160,7 +161,7 @@ fun MixerSection() {
 
         if (items.isEmpty()) {
             Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
-        } else if (landscape) {
+        } else if (wide) {
             items.chunked(2).forEach { pair ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     pair.forEach { m ->
@@ -287,7 +288,8 @@ fun MacroSection() {
     val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
     val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val landscape = isLandscape()
+    val wide = isWideLayout()
+    val compact = isCompactChrome()
     var editing by remember { mutableStateOf<Macro?>(null) }
     var creating by remember { mutableStateOf(false) }
     var curFolder by rememberSaveable { mutableStateOf("") }
@@ -302,7 +304,7 @@ fun MacroSection() {
         if (curFolder.isEmpty()) macros else macros.filter { it.folder.trim().equals(curFolder, ignoreCase = true) }
     }
 
-    Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = if (compact) 4.dp else 8.dp)) {
         if (prog.running) {
             val totalOps = (prog.totalSteps * prog.totalLoops).coerceAtLeast(1)
             val doneOps = ((prog.loop - 1).coerceAtLeast(0) * prog.totalSteps + prog.step).coerceIn(0, totalOps)
@@ -365,10 +367,10 @@ fun MacroSection() {
             }
         }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(if (landscape) 3 else 2),
-            horizontalArrangement = Arrangement.spacedBy(if (landscape) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (landscape) 10.dp else 12.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = if (landscape) 14.dp else 24.dp),
+            columns = GridCells.Fixed(if (wide) 3 else 2),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = if (compact) 14.dp else 24.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(visibleMacros, key = { it.id }) { m ->
@@ -382,7 +384,7 @@ fun MacroSection() {
                         if (m.repeat > 1) append(" · ${m.repeat}×")
                     }
                 }
-                Tile(m.name, Icons.Default.Bolt, Modifier.height(if (landscape) 82.dp else 96.dp), active = isRunning, sub = sub, onLong = { editing = m }) {
+                Tile(m.name, Icons.Default.Bolt, Modifier.height(if (compact) 80.dp else 96.dp), active = isRunning, sub = sub, onLong = { editing = m }) {
                     if (isRunning) {
                         Core.conn.macroCancel()
                         Core.toasts.tryEmit("Macro dihentikan")
@@ -392,7 +394,7 @@ fun MacroSection() {
                     }
                 }
             }
-            item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(if (landscape) 82.dp else 96.dp)) { creating = true } }
+            item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(if (compact) 80.dp else 96.dp)) { creating = true } }
         }
     }
 

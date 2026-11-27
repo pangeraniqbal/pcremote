@@ -32,9 +32,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun isLandscape(): Boolean = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+@Composable
+fun isScreenActive(): Boolean = Core.conn.screenStream.collectAsStateWithLifecycle().value
+
+/** True hanya saat layar lebar penuh tersedia (landscape tanpa split tampilan layar PC). */
+@Composable
+fun isWideLayout(): Boolean = isLandscape() && !isScreenActive()
+
+/** True saat ruang vertikal lebih ringkas (landscape atau tampilan layar PC sedang aktif). */
+@Composable
+fun isCompactChrome(): Boolean = isLandscape() || isScreenActive()
 
 /** Tombol besar (ikon + label). Dipakai di semua halaman Tools supaya konsisten dan mudah ditekan. */
 @OptIn(ExperimentalFoundationApi::class)

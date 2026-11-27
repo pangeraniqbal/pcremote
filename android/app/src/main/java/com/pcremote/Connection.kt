@@ -115,8 +115,13 @@ class ConnectionManager(
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
     val audioStream = MutableStateFlow(false)
     val audioStreamMode = MutableStateFlow("")
+    val screenStream = MutableStateFlow(false)
     val macroProg = MutableStateFlow(MacroProgress())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    private val screenClient = ScreenStreamClient(ctx, scope)
+    val screenFrame = screenClient.frame
+    val screenConnected = screenClient.connected
 
     private fun buildBaseClient(): OkHttpClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 })
@@ -144,6 +149,9 @@ class ConnectionManager(
     private val audioPlayer = PhoneAudioPlayer(ctx)
     @Volatile private var curHost = ""
     @Volatile private var curPort = 0
+    @Volatile private var curFp = ""
+    @Volatile private var curDeviceId = ""
+    @Volatile private var curToken = ""
     @Volatile private var curUdpSid = 0
     @Volatile private var curUdpKey = ""
 
@@ -270,6 +278,7 @@ class ConnectionManager(
         w?.cancel()
         audioPlayer.stop()
         audioStreamMode.value = ""
+        screenClient.stop(clearFrame = !screenStream.value)
         stopUdp()
         runCatching { base.dispatcher.cancelAll() }
         runCatching { base.connectionPool.evictAll() }
@@ -307,6 +316,8 @@ class ConnectionManager(
         scope.launch {
             audioStream.value = false
             audioStreamMode.value = ""
+            screenStream.value = false
+            screenClient.stop(clearFrame = true)
             audioPlayer.stop()
             AudioStreamService.stop(ctx)
             stop()
@@ -346,6 +357,8 @@ class ConnectionManager(
     fun forget() {
         scope.launch {
             audioStream.value = false
+            screenStream.value = false
+            screenClient.stop(clearFrame = true)
             audioPlayer.stop()
             AudioStreamService.stop(ctx)
             send("unpair")
@@ -394,6 +407,9 @@ class ConnectionManager(
                     acquireLock()
                     curHost = cur.host
                     curPort = cur.port
+                    curFp = cur.fp
+                    curDeviceId = id
+                    curToken = cur.token
                     curUdpSid = r.udpSid
                     curUdpKey = r.udpKey
                     startUdp(cur.host, cur.port, r.udpSid, r.udpKey)
@@ -401,6 +417,9 @@ class ConnectionManager(
                         AudioStreamService.start(ctx)
                         audioPlayer.start(cur.host, cur.port, r.udpSid, r.udpKey) { audioStreamMode.value = "udp" }
                         send("audio.stream") { put("on", true) }
+                    }
+                    if (screenStream.value) {
+                        screenClient.start(cur.host, cur.port, cur.fp, id, cur.token)
                     }
                     try {
                         coroutineScope {
@@ -447,6 +466,7 @@ class ConnectionManager(
                     } finally {
                         audioPlayer.stop()
                         audioStreamMode.value = ""
+                        screenClient.stop(clearFrame = false)
                         stopUdp()
                         if (ws === sock) ws = null
                         sock.cancel()
@@ -461,6 +481,8 @@ class ConnectionManager(
                     if (r.reason == "bad_token") {
                         audioStream.value = false
                         audioStreamMode.value = ""
+                        screenStream.value = false
+                        screenClient.stop(clearFrame = true)
                         audioPlayer.stop()
                         AudioStreamService.stop(ctx)
                         store.clearSaved()
@@ -475,6 +497,8 @@ class ConnectionManager(
                     o.ws.cancel()
                     audioStream.value = false
                     audioStreamMode.value = ""
+                    screenStream.value = false
+                    screenClient.stop(clearFrame = true)
                     audioPlayer.stop()
                     AudioStreamService.stop(ctx)
                     store.clearSaved()
@@ -797,6 +821,32 @@ class ConnectionManager(
     }
 
     fun togglePhoneSpeaker() = setPhoneSpeaker(!audioStream.value)
+
+    fun setScreenStream(on: Boolean) {
+        screenStream.value = on
+        if (on) {
+            if (state.value is Conn.Online && curHost.isNotBlank() && curDeviceId.isNotBlank() && curToken.isNotBlank()) {
+                screenClient.start(curHost, curPort, curFp, curDeviceId, curToken)
+            }
+        } else {
+            screenClient.stop(clearFrame = true)
+        }
+    }
+
+    fun toggleScreenStream() = setScreenStream(!screenStream.value)
+
+    /** Hemat baterai/Wi-Fi: hentikan sementara stream layar saat aplikasi tidak terlihat, lalu lanjutkan otomatis saat dibuka. */
+    fun pauseScreenForBackground() {
+        screenClient.stop(clearFrame = false)
+    }
+
+    fun resumeScreenIfWanted() {
+        if (screenStream.value && state.value is Conn.Online && curHost.isNotBlank() && curDeviceId.isNotBlank() && curToken.isNotBlank()) {
+            if (!screenClient.connected.value) {
+                screenClient.start(curHost, curPort, curFp, curDeviceId, curToken)
+            }
+        }
+    }
 
     fun watchMixer(on: Boolean) = send("mixer.watch") { put("on", on) }
 

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Security;
@@ -23,6 +24,8 @@ sealed class Client
     public string? DeviceId;
     public string Name = "";
     public volatile bool Authed;
+    public volatile bool IsScreen;
+    public CancellationTokenSource? ScreenCts;
     public int Closed;
     public long LastWsSeen;
     public int UdpSid;
@@ -55,6 +58,7 @@ sealed class RemoteServer : IDisposable
     readonly MediaController media = new();
     readonly MacroRunner macros = new();
     readonly AudioStreamer audioStream = new();
+    readonly ScreenStreamer screenStream = new();
     readonly object audioPktGate = new();
     readonly byte[] audioPkt = new byte[16 + 1024];
     readonly ConcurrentDictionary<int, Client> clients = new();
@@ -168,11 +172,16 @@ sealed class RemoteServer : IDisposable
     void Kill(Client c)
     {
         bool first = Interlocked.Exchange(ref c.Closed, 1) == 0;
+        bool wasScreen = c.IsScreen;
         c.Authed = false;
+        c.IsScreen = false;
         c.AudioWant = false;
         c.AudioUdpEverOk = false;
         c.MixerWatch = false;
         c.AudioUdpEp = null;
+        var scts = Interlocked.Exchange(ref c.ScreenCts, null);
+        if (scts != null) { try { scts.Cancel(); } catch { } }
+        if (wasScreen) screenStream.Unregister(c.Id);
         clients.TryRemove(c.Id, out _);
         if (c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
         try { c.Ws.Abort(); } catch { }
@@ -180,7 +189,7 @@ sealed class RemoteServer : IDisposable
         if (first)
         {
             SyncAudioStream();
-            Raise();
+            if (!wasScreen) Raise();
         }
     }
 
@@ -404,8 +413,8 @@ sealed class RemoteServer : IDisposable
 
     async Task Authorize(Client c, Device d, string? newToken)
     {
-        // Koneksi lama perangkat yang sama (mis. setengah-mati setelah Wi-Fi putus) ditutup segera.
-        foreach (var old in clients.Values.Where(o => o != c && o.DeviceId == d.Id))
+        // Koneksi kontrol lama perangkat yang sama (mis. setengah-mati setelah Wi-Fi putus) ditutup segera (jangan tutup stream layar).
+        foreach (var old in clients.Values.Where(o => o != c && !o.IsScreen && o.DeviceId == d.Id))
             Kill(old);
 
         c.DeviceId = d.Id;
@@ -433,6 +442,70 @@ sealed class RemoteServer : IDisposable
         Raise();
     }
 
+    async Task ScreenSub(Client c, JsonElement r)
+    {
+        var dev = Cfg.Find(J.Str(r, "id"));
+        if (dev == null || !Cfg.Verify(dev, J.Str(r, "token")))
+        {
+            await SendAsync(c, new { t = "auth", ok = false, reason = "bad_token" });
+            return;
+        }
+        // Tutup stream layar lama dari HP yang sama bila ada
+        foreach (var old in clients.Values.Where(o => o != c && o.IsScreen && o.DeviceId == dev.Id))
+            Kill(old);
+
+        c.DeviceId = dev.Id;
+        c.Name = dev.Name;
+        c.IsScreen = true;
+        await SendAsync(c, new { t = "screen.ok" });
+        if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
+
+        var sink = screenStream.Register(c.Id);
+        var scts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        c.ScreenCts = scts;
+        if (Volatile.Read(ref c.Closed) != 0)
+        {
+            screenStream.Unregister(c.Id);
+            try { scts.Cancel(); } catch { }
+            try { scts.Dispose(); } catch { }
+            return;
+        }
+        _ = Task.Run(() => ScreenSendLoop(c, sink, scts));
+    }
+
+    async Task ScreenSendLoop(Client c, ScreenSink sink, CancellationTokenSource scts)
+    {
+        var ct = scts.Token;
+        var sw = new Stopwatch();
+        try
+        {
+            while (!ct.IsCancellationRequested && c.Ws.State == WebSocketState.Open)
+            {
+                var frame = await sink.WaitFrameAsync(ct);
+                if (frame == null || ct.IsCancellationRequested || c.Ws.State != WebSocketState.Open) break;
+
+                if (!await c.SendLock.WaitAsync(3000, ct)) { Kill(c); break; }
+                try
+                {
+                    if (c.Ws.State != WebSocketState.Open) break;
+                    sw.Restart();
+                    using var to = new CancellationTokenSource(3000);
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, to.Token);
+                    await c.Ws.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Binary, true, linked.Token);
+                    screenStream.ReportSendTime(sw.ElapsedMilliseconds);
+                }
+                catch { Kill(c); break; }
+                finally { c.SendLock.Release(); }
+            }
+        }
+        catch { }
+        finally
+        {
+            screenStream.Unregister(c.Id);
+            try { scts.Dispose(); } catch { }
+        }
+    }
+
     // ------------------------------------------------------------ dispatch
     async Task Dispatch(Client c, ReadOnlyMemory<byte> data)
     {
@@ -440,11 +513,18 @@ sealed class RemoteServer : IDisposable
         var r = doc.RootElement;
         var t = J.Str(r, "t");
 
+        if (c.IsScreen)
+        {
+            if (t == "ping") await SendAsync(c, new { t = "pong" });
+            return;
+        }
+
         if (!c.Authed)
         {
             if (t == "hello") await Hello(c, r);
             else if (t == "pair") await Pair(c, r);
-            else c.Ws.Abort();
+            else if (t == "screen.sub") await ScreenSub(c, r);
+            else Kill(c);
             return;
         }
 
@@ -637,10 +717,21 @@ sealed class RemoteServer : IDisposable
                 break;
 
             case "unpair":
-                if (c.DeviceId != null) Cfg.Remove(c.DeviceId);
-                Kill(c);
+            {
+                var devId = c.DeviceId;
+                if (devId != null)
+                {
+                    Cfg.Remove(devId);
+                    foreach (var other in clients.Values.Where(x => x.DeviceId == devId))
+                        Kill(other);
+                }
+                else
+                {
+                    Kill(c);
+                }
                 Raise();
                 break;
+            }
         }
     }
 
@@ -770,7 +861,7 @@ sealed class RemoteServer : IDisposable
             {
                 long now = Environment.TickCount64;
                 foreach (var c in clients.Values)
-                    if (now - Volatile.Read(ref c.LastWsSeen) > (c.Authed ? 12000 : 7000))
+                    if (now - Volatile.Read(ref c.LastWsSeen) > ((c.Authed || c.IsScreen) ? 12000 : 7000))
                         Kill(c);
 
                 if (!clients.Values.Any(c => c.Authed)) { lastM = null; lastA = null; lastAct = null; continue; }
@@ -975,6 +1066,7 @@ sealed class RemoteServer : IDisposable
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
         audioStream.Dispose();
+        screenStream.Dispose();
         try { listener?.Stop(); } catch { }
         foreach (var c in clients.Values) Kill(c);
     }

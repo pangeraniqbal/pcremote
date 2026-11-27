@@ -1,5 +1,6 @@
 package com.pcremote
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,11 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
@@ -54,6 +59,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,14 +68,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+
+private val ScreenBackdrop = Color(0xFF0E0F11)
 
 @Composable
 fun App() {
@@ -105,6 +120,149 @@ private fun PageContent() {
 }
 
 @Composable
+private fun ScreenMonitorView(
+    fillPane: Boolean,
+    maxHeight: Dp = 280.dp,
+    applyBottomIme: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val frame by Core.conn.screenFrame.collectAsStateWithLifecycle()
+    val connected by Core.conn.screenConnected.collectAsStateWithLifecycle()
+    val connState by Core.conn.state.collectAsStateWithLifecycle()
+
+    val aspect = remember(frame?.width, frame?.height) {
+        val f = frame
+        if (f != null && f.width > 0 && f.height > 0) {
+            (f.width.toFloat() / f.height.toFloat()).coerceIn(1.33f, 2.6f)
+        } else {
+            16f / 9f
+        }
+    }
+
+    val boxMod = if (fillPane) {
+        val insets = if (applyBottomIme) {
+            WindowInsets.ime.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
+        } else {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
+        }
+        modifier
+            .fillMaxWidth()
+            .background(ScreenBackdrop)
+            .windowInsetsPadding(insets)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .background(ScreenBackdrop)
+    }
+
+    Box(boxMod, contentAlignment = Alignment.Center) {
+        val innerMod = if (fillPane) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier.fillMaxWidth().aspectRatio(aspect)
+        }
+        Box(innerMod, contentAlignment = Alignment.Center) {
+            val f = frame
+            if (f != null) {
+                Image(
+                    bitmap = f.image,
+                    contentDescription = "Layar PC",
+                    contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.Medium,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (!connected) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xB31B1C1F))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (connState is Conn.Online) "Menyambung ulang…" else "PC terputus",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = Ink,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        if (connState is Conn.Online) "Memuat layar PC…" else "Menunggu koneksi PC…",
+                        color = Muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactBottomNavBar() {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Surf)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NAV.forEachIndexed { i, n ->
+            val selected = Core.tab.intValue == i
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { Core.tab.intValue = i }
+                    .padding(vertical = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box(
+                    Modifier
+                        .height(24.dp)
+                        .fillMaxWidth(0.76f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) Ink else Color.Transparent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        n.icon,
+                        contentDescription = n.label,
+                        tint = if (selected) Bg else Muted,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Text(
+                    n.label,
+                    color = if (selected) Ink else Muted,
+                    fontSize = 10.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MainScreen() {
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -117,9 +275,44 @@ private fun MainScreen() {
     }
 
     val landscape = isLandscape()
+    val screenOn = isScreenActive()
     val hideNav = Core.tab.intValue == 3 && Core.padKb.value
+    val view = LocalView.current
+    val keepScreenOn = screenOn || Core.tab.intValue == 3
+    DisposableEffect(view, keepScreenOn) {
+        view.keepScreenOn = keepScreenOn
+        onDispose { view.keepScreenOn = false }
+    }
 
-    if (landscape) {
+    if (landscape && screenOn) {
+        val rightInsets = WindowInsets.ime.union(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
+        )
+        Scaffold(
+            containerColor = Bg,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = { TopBar(compact = true, startSafeInset = true) },
+            snackbarHost = { SnackbarHost(snack) },
+        ) { pad ->
+            Row(Modifier.padding(pad).fillMaxSize()) {
+                Column(Modifier.weight(1.08f).fillMaxHeight()) {
+                    ScreenMonitorView(
+                        fillPane = true,
+                        applyBottomIme = hideNav,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                    if (!hideNav) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
+                        CompactBottomNavBar()
+                    }
+                }
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Line.copy(alpha = 0.35f)))
+                Box(Modifier.weight(0.92f).fillMaxHeight().windowInsetsPadding(rightInsets)) {
+                    PageContent()
+                }
+            }
+        }
+    } else if (landscape) {
         Row(Modifier.fillMaxSize().background(Bg)) {
             if (!hideNav) {
                 NavigationRail(
@@ -194,8 +387,17 @@ private fun MainScreen() {
             } else {
                 Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()
             }
-            Box(mod) {
-                PageContent()
+            Column(mod) {
+                if (screenOn) {
+                    ScreenMonitorView(
+                        fillPane = false,
+                        maxHeight = if (hideNav) 124.dp else 280.dp,
+                    )
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
+                }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    PageContent()
+                }
             }
         }
     }
@@ -209,12 +411,15 @@ private fun MainScreen() {
 private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
     val st by Core.conn.state.collectAsStateWithLifecycle()
     val name by Core.conn.serverName.collectAsStateWithLifecycle()
+    val screenOn by Core.conn.screenStream.collectAsStateWithLifecycle()
+    val hf = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
     var editIp by remember { mutableStateOf(false) }
     var ipText by remember { mutableStateOf("") }
     LaunchedEffect(editIp) {
         if (editIp) ipText = Core.store.lastHost() ?: ""
     }
+    val online = st is Conn.Online
     val (label, color) = when (st) {
         is Conn.Online -> "Terhubung" to Good
         is Conn.Connecting -> "Menghubungkan…" to Muted
@@ -228,30 +433,38 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
         }
         Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(sides)).height(42.dp).padding(start = 16.dp, end = 4.dp)
     } else {
-        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
+        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 4.dp)
     }
     Row(topMod, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(if (compact) 8.dp else 10.dp).clip(CircleShape).background(color))
         if (compact) {
             Row(
-                Modifier.weight(1f).padding(start = 10.dp),
+                Modifier.weight(1f).padding(start = 10.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(name.ifBlank { "PC" }, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    name.ifBlank { "PC" },
+                    color = Ink,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
                 Text("·", color = Muted, fontSize = 13.sp)
                 Text(label, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         } else {
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
                 Text(name.ifBlank { "PC" }, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(label, color = Muted, fontSize = 12.sp)
+                Text(label, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (st is Conn.Lost) {
             Row(
                 Modifier
-                    .padding(end = 2.dp)
+                    .padding(end = 6.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Surf2)
                     .clickable {
@@ -265,6 +478,30 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                 Icon(Icons.Default.Refresh, null, tint = Ink, modifier = Modifier.size(14.dp))
                 Text("Sambungkan", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
+        }
+        // Tombol ikon-saja untuk menampilkan / menyembunyikan layar Windows secara real-time
+        Box(
+            Modifier
+                .padding(end = 2.dp)
+                .size(if (compact) 32.dp else 38.dp)
+                .clip(RoundedCornerShape(if (compact) 10.dp else 12.dp))
+                .background(if (screenOn) Ink else if (online) Surf2 else Surf)
+                .clickable {
+                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (!screenOn && !online) {
+                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                    } else {
+                        Core.conn.toggleScreenStream()
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.DesktopWindows,
+                contentDescription = if (screenOn) "Tutup layar PC" else "Tampilkan layar PC",
+                tint = if (screenOn) Bg else if (online) Ink else Muted,
+                modifier = Modifier.size(if (compact) 18.dp else 20.dp),
+            )
         }
         Box {
             IconButton(onClick = { menu = true }, modifier = if (compact) Modifier.size(36.dp) else Modifier) {
@@ -291,7 +528,7 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                 }
                 DropdownMenuItem(text = { Text("Lupakan PC ini", color = Danger) }, onClick = { menu = false; Core.conn.forget() })
                 DropdownMenuItem(
-                    text = { Text("PC Remote v12.2", color = Muted, fontSize = 12.sp) },
+                    text = { Text("PC Remote v13.0", color = Muted, fontSize = 12.sp) },
                     onClick = {},
                     enabled = false,
                 )

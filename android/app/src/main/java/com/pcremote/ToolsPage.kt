@@ -412,16 +412,16 @@ private val TABS = listOf("Deck", "Pintasan", "Macro", "Mixer")
 @Composable
 fun ToolsPage() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val landscape = isLandscape()
+    val compact = isCompactChrome()
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        if (!landscape) {
+        if (!compact) {
             Header("Tools")
         }
         // Segmented Tab Bar (4 kategori utama tanpa sub-tab bertumpuk)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(top = if (landscape) 2.dp else 0.dp, bottom = if (landscape) 6.dp else 10.dp)
+                .padding(top = if (compact) 4.dp else 0.dp, bottom = if (compact) 6.dp else 10.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Surf)
                 .padding(4.dp),
@@ -432,7 +432,7 @@ fun ToolsPage() {
                 Box(
                     Modifier
                         .weight(1f)
-                        .height(if (landscape) 32.dp else 38.dp)
+                        .height(if (compact) 32.dp else 38.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (sel) Ink else Surf)
                         .clickable { tab = i },
@@ -462,7 +462,8 @@ private fun AppsDeckTab() {
     val activeApp by Core.conn.activeApp.collectAsStateWithLifecycle()
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
     val hf = LocalHapticFeedback.current
-    val landscape = isLandscape()
+    val wide = isWideLayout()
+    val compact = isCompactChrome()
     var mode by rememberSaveable { mutableStateOf("auto") }
 
     val autoDeck = detectDeck(activeApp)
@@ -475,7 +476,7 @@ private fun AppsDeckTab() {
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(bottom = if (landscape) 6.dp else 8.dp)
+                .padding(bottom = if (compact) 6.dp else 8.dp)
                 .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -486,7 +487,7 @@ private fun AppsDeckTab() {
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(18.dp))
                     .background(Surf)
-                    .padding(horizontal = 14.dp, vertical = if (landscape) 8.dp else 10.dp),
+                    .padding(horizontal = 14.dp, vertical = if (compact) 8.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -539,7 +540,7 @@ private fun AppsDeckTab() {
 
         // Pemilih profil (Otomatis + Manual override)
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = if (landscape) 6.dp else 8.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = if (compact) 6.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Pill("Otomatis", mode == "auto") { mode = "auto" }
@@ -548,12 +549,12 @@ private fun AppsDeckTab() {
             }
         }
 
-        // Tombol aksi sesuai aplikasi aktif (2 kolom di portrait, 4 kolom di landscape seperti Stream Deck)
+        // Tombol aksi sesuai aplikasi aktif (2 kolom di portrait/split, 4 kolom di landscape penuh seperti Stream Deck)
         LazyVerticalGrid(
-            columns = GridCells.Fixed(if (landscape) 4 else 2),
-            horizontalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 10.dp),
-            contentPadding = PaddingValues(top = 2.dp, bottom = if (landscape) 12.dp else 20.dp),
+            columns = GridCells.Fixed(if (wide) 4 else 2),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+            contentPadding = PaddingValues(top = 2.dp, bottom = if (compact) 12.dp else 20.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(
@@ -565,7 +566,7 @@ private fun AppsDeckTab() {
                 Tile(
                     label = if (isMic && micOff) "Mic Mati (PC)" else a.label,
                     icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
-                    modifier = Modifier.height(if (landscape) 74.dp else if (a.tall) 110.dp else 90.dp),
+                    modifier = Modifier.height(if (compact) 74.dp else if (a.tall) 110.dp else 90.dp),
                     active = isMic && micOff,
                 ) {
                     if (a.cmd != null) Core.conn.send(a.cmd)
@@ -657,7 +658,7 @@ private fun ShortcutsTab() {
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
     val keys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
-    val landscape = isLandscape()
+    val wide = isWideLayout()
     var editing by remember { mutableStateOf<Hotkey?>(null) }
     var creating by remember { mutableStateOf(false) }
     val micOff = audio.mic == "off"
@@ -784,7 +785,7 @@ private fun ShortcutsTab() {
         }
     }
 
-    if (landscape) {
+    if (wide) {
         Row(
             Modifier
                 .fillMaxSize()
