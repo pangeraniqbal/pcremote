@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,7 +37,6 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -88,16 +86,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-// ============================================================ App Mixer (Real-Time Semua Output + Speaker HP)
+// ============================================================ App Volume Mixer (Real-Time Semua Output, tampil di bawah Volume Musik)
 @Composable
-fun MixerSection() {
+fun AppMixerPanel(narrow: Boolean = false) {
     val c = Core.conn
     val st by c.state.collectAsStateWithLifecycle()
     val items by c.mixer.collectAsStateWithLifecycle()
-    val phoneSpk by c.audioStream.collectAsStateWithLifecycle()
-    val spkMode by c.audioStreamMode.collectAsStateWithLifecycle()
-    val wide = isWideLayout()
-    val compact = isCompactChrome()
 
     LaunchedEffect(st) {
         if (st is Conn.Online) c.watchMixer(true)
@@ -108,76 +102,28 @@ fun MixerSection() {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = if (compact) 4.dp else 8.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
     ) {
-        // Tombol Speaker HP (streaming audio PC -> HP berlatensi rendah)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(if (phoneSpk) Ink else Surf)
-                .clickable {
-                    val turningOn = !phoneSpk
-                    c.togglePhoneSpeaker()
-                    val msg = when {
-                        !turningOn -> "Speaker HP dimatikan"
-                        st !is Conn.Online -> "Menunggu koneksi ke PC…"
-                        else -> "Speaker HP aktif"
-                    }
-                    Core.toasts.tryEmit(msg)
-                }
-                .padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                Icons.Default.Smartphone,
-                null,
-                tint = if (phoneSpk) Bg else Ink,
-                modifier = Modifier.size(22.dp),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Speaker HP",
-                    color = if (phoneSpk) Bg else Ink,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                )
-                if (phoneSpk) {
-                    val badge = when (spkMode) {
-                        "udp" -> "Aktif · Latensi rendah"
-                        "ws" -> "Aktif · Mode cadangan"
-                        else -> "Menghubungkan…"
-                    }
-                    Text(badge, color = Bg.copy(alpha = 0.72f), fontSize = 12.sp, maxLines = 1)
-                }
-            }
-            if (phoneSpk) {
-                Box(Modifier.size(9.dp).clip(CircleShape).background(Good))
-            }
-        }
-
         if (items.isEmpty()) {
-            Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
-        } else if (wide) {
-            items.chunked(2).forEach { pair ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    pair.forEach { m ->
-                        key("${m.name}_${m.devId}") { MixerRow(m, Modifier.weight(1f)) }
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Surf)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp)
             }
         } else {
-            items.forEach { m -> key("${m.name}_${m.devId}") { MixerRow(m) } }
+            items.forEach { m -> key("${m.name}_${m.devId}") { MixerRow(m, narrow = narrow) } }
         }
     }
 }
 
 @Composable
-private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier) {
+private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolean = false) {
     val c = Core.conn
     var local by remember { mutableStateOf<Float?>(null) }
     var last by remember { mutableLongStateOf(0L) }
@@ -194,16 +140,16 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier) {
         }
     }
 
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(horizontal = 14.dp, vertical = 8.dp)) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (narrow) 6.dp else 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(m.name, color = Ink, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(m.name, color = Ink, fontWeight = FontWeight.Medium, fontSize = if (narrow) 13.sp else 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (m.dev.isNotBlank()) {
                     Text(m.dev, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Text("${shown.toInt()}%", color = Muted, fontSize = 13.sp)
-            IconButton(onClick = { c.mixerSet(m, mute = !m.muted) }) {
+            Text("${shown.toInt()}%", color = Muted, fontSize = if (narrow) 12.sp else 13.sp)
+            IconButton(onClick = { c.mixerSet(m, mute = !m.muted) }, modifier = if (narrow) Modifier.size(36.dp) else Modifier) {
                 Icon(if (m.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (m.muted) Danger else Ink)
             }
         }

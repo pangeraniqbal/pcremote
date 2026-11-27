@@ -407,18 +407,19 @@ private fun detectDeck(act: ActiveAppInfo): DeckProfile {
     return defaultDeck
 }
 
-private val TABS = listOf("Deck", "Pintasan", "Macro", "Mixer")
+private val TABS = listOf("Deck", "Pintasan", "Macro")
 
 @Composable
 fun ToolsPage() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val safeTab = tab.coerceIn(0, TABS.lastIndex)
     val compact = isCompactChrome()
     val narrow = isNarrowPane()
     Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 16.dp)) {
         if (!compact) {
             Header("Tools")
         }
-        // Segmented Tab Bar (4 kategori utama tanpa sub-tab bertumpuk)
+        // Segmented Tab Bar (3 kategori utama: Deck, Pintasan, Macro)
         Row(
             Modifier
                 .fillMaxWidth()
@@ -429,7 +430,7 @@ fun ToolsPage() {
             horizontalArrangement = Arrangement.spacedBy(if (narrow) 2.dp else 4.dp),
         ) {
             TABS.forEachIndexed { i, title ->
-                val sel = tab == i
+                val sel = safeTab == i
                 Box(
                     Modifier
                         .weight(1f)
@@ -442,7 +443,7 @@ fun ToolsPage() {
                     Text(
                         title,
                         color = if (sel) Bg else Muted,
-                        fontSize = if (narrow) 11.5.sp else 13.sp,
+                        fontSize = if (narrow) 12.sp else 13.sp,
                         fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
@@ -451,11 +452,10 @@ fun ToolsPage() {
                 }
             }
         }
-        when (tab) {
+        when (safeTab) {
             0 -> AppsDeckTab()
             1 -> ShortcutsTab()
-            2 -> MacroSection()
-            else -> MixerSection()
+            else -> MacroSection()
         }
     }
 }

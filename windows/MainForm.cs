@@ -10,7 +10,7 @@ sealed class RoundedPanel : Panel
 {
     public Color FillColor { get; set; } = Color.FromArgb(38, 40, 44);
     public Color BorderColor { get; set; } = Color.FromArgb(56, 59, 66);
-    public int Radius { get; set; } = 16;
+    public int Radius { get; set; } = 14;
 
     public RoundedPanel()
     {
@@ -45,8 +45,8 @@ sealed class PillButton : Control
     {
         Text = text;
         Cursor = Cursors.Hand;
-        Height = 36;
-        Font = new Font("Segoe UI Semibold", 9.5f);
+        Height = 34;
+        Font = new Font("Segoe UI Semibold", 9.2f);
         DoubleBuffered = true;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         BackColor = Color.FromArgb(38, 40, 44);
@@ -57,6 +57,7 @@ sealed class PillButton : Control
     protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { down = true; Invalidate(); } base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -72,6 +73,57 @@ sealed class PillButton : Control
         e.Graphics.FillPath(fill, path);
         TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(0, 0, Width, Height), fg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+}
+
+sealed class ToggleSwitch : Control
+{
+    bool isChecked;
+    public event EventHandler? CheckedChanged;
+
+    public bool Checked
+    {
+        get => isChecked;
+        set
+        {
+            if (isChecked == value) return;
+            isChecked = value;
+            Invalidate();
+            CheckedChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public ToggleSwitch()
+    {
+        Size = new Size(42, 24);
+        Cursor = Cursors.Hand;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnClick(EventArgs e)
+    {
+        Checked = !Checked;
+        base.OnClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var surf = Parent is RoundedPanel rp ? rp.FillColor : (Parent?.BackColor ?? Color.FromArgb(38, 40, 44));
+        e.Graphics.Clear(surf);
+        if (Width <= 4 || Height <= 4) return;
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        var trackRect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using var trackPath = UiShape.RoundRect(trackRect, (Height - 1f) / 2f);
+        using var trackBrush = new SolidBrush(isChecked ? Color.FromArgb(242, 242, 243) : Color.FromArgb(58, 61, 68));
+        e.Graphics.FillPath(trackBrush, trackPath);
+
+        float pad = Math.Max(3f, Height * 0.14f);
+        float knob = Height - pad * 2f;
+        float x = isChecked ? Width - knob - pad : pad;
+        using var knobBrush = new SolidBrush(isChecked ? Color.FromArgb(27, 28, 31) : Color.FromArgb(154, 158, 166));
+        e.Graphics.FillEllipse(knobBrush, x, pad, knob, knob);
     }
 }
 
@@ -91,7 +143,7 @@ static class UiShape
     }
 }
 
-/// <summary>Jendela utama modern bertema gelap + ikon system tray.</summary>
+/// <summary>Jendela utama ringkas bertema gelap monokrom + ikon system tray.</summary>
 sealed class MainForm : Form
 {
     static readonly Color Bg = Color.FromArgb(27, 28, 31);
@@ -110,9 +162,10 @@ sealed class MainForm : Form
     readonly NotifyIcon tray = new();
     readonly Label status = new(), pinLabel = new(), addr = new(), devCount = new(), emptyDev = new();
     readonly ListBox list = new();
-    readonly CheckBox auto = new();
-    readonly PillButton removeBtn = new("Hapus perangkat terpilih");
-    readonly PillButton copyBtn = new("Salin IP");
+    readonly ToggleSwitch auto = new();
+    readonly PillButton removeBtn = new("Hapus");
+    readonly PillButton copyBtn = new("Salin");
+    readonly PillButton refreshNetBtn = new("Refresh IP");
     readonly Font devNameFont = new("Segoe UI Semibold", 9.5f);
     readonly Font devTimeFont = new("Segoe UI", 8.5f);
     readonly ToolTip tip = new();
@@ -136,13 +189,13 @@ sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(448, 656);
+        ClientSize = new Size(400, 540);
         Font = new Font("Segoe UI", 9.5f);
         DoubleBuffered = true;
 
         var root = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(20, 18, 20, 14), BackColor = Bg,
+            Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(18, 16, 18, 16), BackColor = Bg,
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -156,114 +209,114 @@ sealed class MainForm : Form
         Label SectionCap(string s) => new()
         {
             Text = s, AutoSize = true, ForeColor = Muted,
-            Font = new Font("Segoe UI Semibold", 8.2f), BackColor = Panel,
+            Font = new Font("Segoe UI Semibold", 8f), BackColor = Panel,
         };
 
-        // ---- Header (Judul + Badge Versi + Status Koneksi)
-        var head = new Panel { Size = new Size(408, 56), BackColor = Bg };
+        // ---- Header
+        var head = new Panel { Size = new Size(364, 48), BackColor = Bg };
         var titleLbl = new Label
         {
             Text = "PC Remote", AutoSize = true, Location = new Point(0, 0),
-            Font = new Font("Segoe UI Semibold", 17.5f), ForeColor = Ink, BackColor = Bg,
+            Font = new Font("Segoe UI Semibold", 16f), ForeColor = Ink, BackColor = Bg,
         };
         var verBadge = new RoundedPanel
         {
-            Size = new Size(56, 24), Location = new Point(352, 5),
+            Size = new Size(50, 22), Location = new Point(314, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Padding = new Padding(5, 2, 5, 2),
-            FillColor = Panel, BorderColor = Line, Radius = 12,
+            Padding = new Padding(4, 1, 4, 1),
+            FillColor = Panel, BorderColor = Line, Radius = 11,
         };
         verBadge.Controls.Add(new Label
         {
             Text = "v13.1", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
-            Font = new Font("Segoe UI Semibold", 8.5f), ForeColor = Muted, BackColor = Panel,
+            Font = new Font("Segoe UI Semibold", 8.2f), ForeColor = Muted, BackColor = Panel,
         });
         status.AutoSize = false;
-        status.Size = new Size(406, 22);
-        status.Location = new Point(2, 34);
+        status.Size = new Size(362, 20);
+        status.Location = new Point(1, 28);
         status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         status.AutoEllipsis = true;
-        status.Font = new Font("Segoe UI", 9.5f);
+        status.Font = new Font("Segoe UI", 9f);
         status.BackColor = Bg;
         head.Controls.AddRange(new Control[] { titleLbl, verBadge, status });
         AddRow(head);
 
-        // ---- Card 1: PIN Pairing
-        var pinCard = new RoundedPanel { Size = new Size(408, 96) };
-        var pinCap = SectionCap("PIN PAIRING (SEKALI PAKAI)");
-        pinCap.Location = new Point(16, 12);
+        // ---- Card 1: PIN
+        var pinCard = new RoundedPanel { Size = new Size(364, 84) };
+        var pinCap = SectionCap("PIN");
+        pinCap.Location = new Point(14, 10);
         pinLabel.AutoSize = true;
-        pinLabel.Location = new Point(14, 34);
-        pinLabel.Font = new Font("Consolas", 28f, FontStyle.Bold);
+        pinLabel.Location = new Point(12, 28);
+        pinLabel.Font = new Font("Consolas", 26f, FontStyle.Bold);
         pinLabel.ForeColor = Ink;
         pinLabel.BackColor = Panel;
-        var newPinBtn = new PillButton("PIN Baru")
+        var newPinBtn = new PillButton("Baru")
         {
-            Size = new Size(100, 38), Location = new Point(292, 38),
+            Size = new Size(84, 36), Location = new Point(266, 30),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             FillColor = Ink, HoverColor = Color.FromArgb(220, 222, 226), TextColor = Bg,
         };
         newPinBtn.Click += (_, _) => pin.Regenerate();
         pinCard.Controls.AddRange(new Control[] { pinCap, pinLabel, newPinBtn });
-        AddRow(pinCard, 12);
+        AddRow(pinCard, 10);
 
-        // ---- Card 2: Alamat Jaringan PC
-        var netCard = new RoundedPanel { Size = new Size(408, 82) };
-        var netCap = SectionCap("ALAMAT PC (INPUT MANUAL)");
-        netCap.Location = new Point(16, 12);
+        // ---- Card 2: IP
+        var netCard = new RoundedPanel { Size = new Size(364, 72) };
+        var netCap = SectionCap("IP");
+        netCap.Location = new Point(14, 10);
         addr.AutoSize = false;
-        addr.Size = new Size(276, 36);
-        addr.Location = new Point(16, 34);
+        addr.Size = new Size(248, 32);
+        addr.Location = new Point(14, 29);
         addr.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         addr.AutoEllipsis = true;
         addr.Font = new Font("Consolas", 10.5f);
         addr.ForeColor = Ink;
         addr.BackColor = Panel;
         addr.TextAlign = ContentAlignment.MiddleLeft;
-        copyBtn.Size = new Size(92, 34);
-        copyBtn.Location = new Point(300, 34);
+        copyBtn.Size = new Size(84, 34);
+        copyBtn.Location = new Point(266, 26);
         copyBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         copyBtn.Click += (_, _) => CopyIp();
         netCard.Controls.AddRange(new Control[] { netCap, addr, copyBtn });
         AddRow(netCard, 10);
 
-        // ---- Card 3: Perangkat Terpasang
-        var devCard = new RoundedPanel { Size = new Size(408, 196) };
-        var devCap = SectionCap("PERANGKAT TERPASANG");
-        devCap.Location = new Point(16, 12);
+        // ---- Card 3: Perangkat
+        var devCard = new RoundedPanel { Size = new Size(364, 178) };
+        var devCap = SectionCap("PERANGKAT");
+        devCap.Location = new Point(14, 10);
         devCount.AutoSize = false;
-        devCount.Size = new Size(110, 18);
-        devCount.Location = new Point(282, 11);
+        devCount.Size = new Size(60, 16);
+        devCount.Location = new Point(290, 10);
         devCount.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         devCount.TextAlign = ContentAlignment.MiddleRight;
-        devCount.Font = new Font("Segoe UI Semibold", 8.5f);
+        devCount.Font = new Font("Segoe UI Semibold", 8.2f);
         devCount.ForeColor = Muted;
         devCount.BackColor = Panel;
 
-        list.Location = new Point(12, 34);
-        list.Size = new Size(384, 104);
+        list.Location = new Point(10, 30);
+        list.Size = new Size(344, 96);
         list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         list.BackColor = Panel;
         list.ForeColor = Ink;
         list.BorderStyle = BorderStyle.None;
         list.DrawMode = DrawMode.OwnerDrawFixed;
-        list.ItemHeight = 34;
+        list.ItemHeight = 32;
         list.IntegralHeight = false;
         list.DrawItem += DrawDeviceItem;
         list.SelectedIndexChanged += (_, _) => removeBtn.Enabled = list.SelectedItem is Item;
 
-        emptyDev.Text = "Belum ada HP yang terpasang.\nBuka PC Remote di HP dan masukkan PIN di atas.";
+        emptyDev.Text = "Belum ada perangkat";
         emptyDev.AutoSize = false;
-        emptyDev.Size = new Size(376, 54);
-        emptyDev.Location = new Point(16, 56);
+        emptyDev.Size = new Size(336, 30);
+        emptyDev.Location = new Point(14, 62);
         emptyDev.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         emptyDev.TextAlign = ContentAlignment.MiddleCenter;
         emptyDev.ForeColor = Muted;
         emptyDev.BackColor = Panel;
         emptyDev.Font = new Font("Segoe UI", 9f);
 
-        removeBtn.Size = new Size(376, 36);
-        removeBtn.Location = new Point(16, 146);
+        removeBtn.Size = new Size(336, 34);
+        removeBtn.Location = new Point(14, 132);
         removeBtn.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         removeBtn.TextColor = Danger;
         removeBtn.Enabled = false;
@@ -272,45 +325,45 @@ sealed class MainForm : Form
         devCard.Controls.AddRange(new Control[] { devCap, devCount, emptyDev, list, removeBtn });
         AddRow(devCard, 10);
 
-        // ---- Card 4: Pengaturan Cepat
-        var setCard = new RoundedPanel { Size = new Size(408, 104) };
-        auto.Text = "Jalankan otomatis saat Windows menyala";
-        auto.AutoSize = true;
-        auto.Location = new Point(16, 14);
-        auto.ForeColor = Ink;
-        auto.BackColor = Panel;
-        auto.Font = new Font("Segoe UI", 9.5f);
+        // ---- Card 4: Pengaturan
+        var setCard = new RoundedPanel { Size = new Size(364, 92) };
+        var autoLbl = new Label
+        {
+            Text = "Mulai otomatis", AutoSize = true, Location = new Point(14, 14),
+            ForeColor = Ink, BackColor = Panel, Font = new Font("Segoe UI", 9.5f), Cursor = Cursors.Hand,
+        };
+        auto.Location = new Point(308, 12);
+        auto.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         auto.Checked = IsAutoStart();
         auto.CheckedChanged += (_, _) => SetAutoStart(auto.Checked);
+        autoLbl.Click += (_, _) => auto.Checked = !auto.Checked;
 
-        var fwBtn = new PillButton("Izinkan di Firewall (TCP & UDP)")
+        var fwBtn = new PillButton("Firewall")
         {
-            Size = new Size(376, 38), Location = new Point(16, 50),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            Size = new Size(164, 34), Location = new Point(14, 46),
         };
         fwBtn.Click += (_, _) => AllowFirewall();
-        setCard.Controls.AddRange(new Control[] { auto, fwBtn });
+
+        refreshNetBtn.Size = new Size(164, 34);
+        refreshNetBtn.Location = new Point(186, 46);
+        refreshNetBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        refreshNetBtn.Click += (_, _) => RefreshNetwork();
+
+        setCard.Controls.AddRange(new Control[] { autoLbl, auto, fwBtn, refreshNetBtn });
         AddRow(setCard, 10);
 
-        // ---- Footer
-        AddRow(new Label
-        {
-            Text = "Menutup jendela hanya menyembunyikan ke System Tray. Klik kanan ikon tray untuk keluar.",
-            AutoSize = false, Height = 32, TextAlign = ContentAlignment.MiddleCenter,
-            ForeColor = Muted, Font = new Font("Segoe UI", 8.2f), BackColor = Bg,
-        }, 8);
         Controls.Add(root);
         ResumeLayout(true);
-        list.ItemHeight = (int)Math.Round(34 * DeviceDpi / 96f);
+        list.ItemHeight = (int)Math.Round(32 * DeviceDpi / 96f);
 
         // ---- System Tray
         tray.Icon = Icon;
         tray.Text = "PC Remote v13.1";
         tray.Visible = true;
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Buka PC Remote", null, (_, _) => ShowWindow());
-        menu.Items.Add("Buat PIN Baru", null, (_, _) => pin.Regenerate());
-        menu.Items.Add("Segarkan jaringan", null, (_, _) => { server.ResetNetwork(killClients: false, force: true); UpdateAddr(); });
+        menu.Items.Add("Buka", null, (_, _) => ShowWindow());
+        menu.Items.Add("PIN Baru", null, (_, _) => pin.Regenerate());
+        menu.Items.Add("Refresh Jaringan", null, (_, _) => RefreshNetwork());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Keluar", null, (_, _) => { quitting = true; Close(); });
         tray.ContextMenuStrip = menu;
@@ -376,12 +429,12 @@ sealed class MainForm : Form
         using var dotBrush = new SolidBrush(it.Online ? Good : Line);
         e.Graphics.FillEllipse(dotBrush, e.Bounds.X + 10, dotY, 8, 8);
 
-        var nameRect = new Rectangle(e.Bounds.X + 26, e.Bounds.Y, e.Bounds.Width - 150, e.Bounds.Height);
+        var nameRect = new Rectangle(e.Bounds.X + 26, e.Bounds.Y, e.Bounds.Width - 134, e.Bounds.Height);
         TextRenderer.DrawText(e.Graphics, it.D.Name, devNameFont, nameRect, Ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
         string right = it.Online ? "Online" : it.D.LastSeen.ToString("dd MMM HH:mm");
-        var timeRect = new Rectangle(e.Bounds.Right - 124, e.Bounds.Y, 114, e.Bounds.Height);
+        var timeRect = new Rectangle(e.Bounds.Right - 108, e.Bounds.Y, 98, e.Bounds.Height);
         TextRenderer.DrawText(e.Graphics, right, devTimeFont, timeRect, it.Online ? Good : Muted,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
     }
@@ -393,9 +446,17 @@ sealed class MainForm : Form
         {
             Clipboard.SetText(primaryIp);
             copyBtn.Text = "Tersalin";
-            _ = Task.Delay(1400).ContinueWith(_ => Post(() => copyBtn.Text = "Salin IP"));
+            _ = Task.Delay(1200).ContinueWith(_ => Post(() => copyBtn.Text = "Salin"));
         }
         catch { }
+    }
+
+    void RefreshNetwork()
+    {
+        server.ResetNetwork(killClients: false, force: true);
+        UpdateAddr();
+        refreshNetBtn.Text = "Diperbarui";
+        _ = Task.Delay(1200).ContinueWith(_ => Post(() => refreshNetBtn.Text = "Refresh IP"));
     }
 
     void UpdateAddr()
@@ -403,7 +464,7 @@ sealed class MainForm : Form
         var ips = GetLocalIps();
         primaryIp = ips.FirstOrDefault() ?? "";
         copyBtn.Enabled = !string.IsNullOrEmpty(primaryIp);
-        string full = ips.Count == 0 ? "(tidak ada jaringan)" : string.Join(" / ", ips) + $"  :{RemoteServer.Port}";
+        string full = ips.Count == 0 ? "Tidak ada jaringan" : string.Join(" / ", ips) + $" :{RemoteServer.Port}";
         addr.Text = full;
         tip.SetToolTip(addr, full);
     }
@@ -427,7 +488,7 @@ sealed class MainForm : Form
     void Refresh2()
     {
         var names = server.ConnectedNames();
-        status.Text = names.Count > 0 ? "●  Terhubung: " + string.Join(", ", names) : "●  Menunggu perangkat terhubung…";
+        status.Text = names.Count > 0 ? "●  " + string.Join(", ", names) : "●  Siap";
         status.ForeColor = names.Count > 0 ? Good : Muted;
         tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v13.1";
         var p = pin.Pin;
@@ -447,7 +508,7 @@ sealed class MainForm : Form
         list.EndUpdate();
         list.Visible = devs.Count > 0;
         emptyDev.Visible = devs.Count == 0;
-        devCount.Text = devs.Count > 0 ? $"{devs.Count} perangkat" : "";
+        devCount.Text = devs.Count > 0 ? devs.Count.ToString() : "";
         removeBtn.Enabled = list.SelectedItem is Item;
     }
 
@@ -483,7 +544,7 @@ sealed class MainForm : Form
     void RemoveSelected()
     {
         if (list.SelectedItem is not Item it) return;
-        if (MessageBox.Show($"Hapus \"{it.D.Name}\"? HP itu harus pairing ulang dengan PIN.", "PC Remote",
+        if (MessageBox.Show($"Hapus \"{it.D.Name}\"?", "PC Remote",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         cfg.Remove(it.D.Id);
         server.Revoke(it.D.Id);
@@ -519,7 +580,7 @@ sealed class MainForm : Form
         {
             Process.Start(new ProcessStartInfo("cmd.exe", cmd)
             { Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden });
-            MessageBox.Show("Aturan firewall ditambahkan (TCP & UDP port " + p + ").", "PC Remote");
+            MessageBox.Show($"Firewall diizinkan (port {p}).", "PC Remote");
         }
         catch { /* UAC dibatalkan */ }
     }

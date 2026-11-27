@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -277,9 +280,11 @@ fun MusicPage() {
     var vHoldUntil by remember { mutableLongStateOf(0L) }
     var lastVol by remember { mutableLongStateOf(0L) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
+    var showMixer by rememberSaveable { mutableStateOf(false) }
     var retryTick by remember { mutableIntStateOf(0) }
     var lyricsState by remember { mutableStateOf<LyricsState>(LyricsState.Idle) }
     val lyricsListState = rememberLazyListState()
+    val hf = LocalHapticFeedback.current
     val wide = isWideLayout()
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
@@ -407,31 +412,66 @@ fun MusicPage() {
             CircleBtn(Icons.Default.SkipNext, size = if (narrow) 48.dp else if (compact) 56.dp else 64.dp) { c.mediaCmd("next") }
         }
 
-        // Volume
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Surf).padding(horizontal = if (narrow) 4.dp else 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { c.toggleMute() }, modifier = if (narrow) Modifier.size(38.dp) else Modifier) {
-                Icon(if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (a.muted) Danger else Ink)
+        // Volume utama + tombol ikon-saja Volume Mixer aplikasi di sampingnya
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
+            Row(
+                Modifier.fillMaxWidth().height(if (narrow) 48.dp else 56.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(if (narrow) 18.dp else 22.dp))
+                        .background(Surf)
+                        .padding(horizontal = if (narrow) 4.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { c.toggleMute() }, modifier = if (narrow) Modifier.size(36.dp) else Modifier) {
+                        Icon(if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (a.muted) Danger else Ink)
+                    }
+                    Slider(
+                        value = volShown,
+                        onValueChange = {
+                            vdrag = it
+                            vHoldUntil = 0L
+                            val t = SystemClock.elapsedRealtime()
+                            if (t - lastVol > 50) { lastVol = t; c.setVol(it.toInt()) }
+                        },
+                        onValueChangeFinished = {
+                            vdrag?.let { c.setVol(it.toInt()) }
+                            vHoldUntil = SystemClock.elapsedRealtime() + 300L
+                        },
+                        valueRange = 0f..100f,
+                        colors = sliderColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${volShown.toInt()}%", color = Muted, fontSize = if (narrow) 12.sp else 13.sp, textAlign = TextAlign.End, modifier = Modifier.width(if (narrow) 34.dp else 42.dp))
+                }
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .width(if (narrow) 42.dp else 52.dp)
+                        .clip(RoundedCornerShape(if (narrow) 18.dp else 22.dp))
+                        .background(if (showMixer) Ink else Surf)
+                        .clickable {
+                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showMixer = !showMixer
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Default.Tune,
+                        contentDescription = if (showMixer) "Tutup volume mixer" else "Buka volume mixer",
+                        tint = if (showMixer) Bg else Ink,
+                        modifier = Modifier.size(if (narrow) 20.dp else 22.dp),
+                    )
+                }
             }
-            Slider(
-                value = volShown,
-                onValueChange = {
-                    vdrag = it
-                    vHoldUntil = 0L
-                    val t = SystemClock.elapsedRealtime()
-                    if (t - lastVol > 50) { lastVol = t; c.setVol(it.toInt()) }
-                },
-                onValueChangeFinished = {
-                    vdrag?.let { c.setVol(it.toInt()) }
-                    vHoldUntil = SystemClock.elapsedRealtime() + 300L
-                },
-                valueRange = 0f..100f,
-                colors = sliderColors(),
-                modifier = Modifier.weight(1f),
-            )
-            Text("${volShown.toInt()}%", color = Muted, fontSize = if (narrow) 12.sp else 13.sp, textAlign = TextAlign.End, modifier = Modifier.width(if (narrow) 36.dp else 44.dp))
+            if (showMixer) {
+                AppMixerPanel(narrow = narrow)
+            }
         }
     }
 

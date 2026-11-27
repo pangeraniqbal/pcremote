@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SpeakerPhone
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -508,6 +509,8 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
     val st by Core.conn.state.collectAsStateWithLifecycle()
     val name by Core.conn.serverName.collectAsStateWithLifecycle()
     val screenOn by Core.conn.screenStream.collectAsStateWithLifecycle()
+    val phoneSpk by Core.conn.audioStream.collectAsStateWithLifecycle()
+    val spkMode by Core.conn.audioStreamMode.collectAsStateWithLifecycle()
     val hf = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
     var editIp by remember { mutableStateOf(false) }
@@ -531,6 +534,9 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
     } else {
         Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 4.dp)
     }
+    val btnSize = if (compact) 32.dp else 36.dp
+    val btnRadius = if (compact) 10.dp else 12.dp
+    val btnIcon = if (compact) 18.dp else 19.dp
     Row(topMod, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(if (compact) 8.dp else 10.dp).clip(CircleShape).background(color))
         if (compact) {
@@ -575,12 +581,48 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                 Text("Sambungkan", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
+        // Tombol ikon-saja Speaker HP (audio PC -> HP berlatensi rendah)
+        Box(
+            Modifier
+                .padding(end = 6.dp)
+                .size(btnSize)
+                .clip(RoundedCornerShape(btnRadius))
+                .background(if (phoneSpk) Ink else if (online) Surf2 else Surf)
+                .clickable {
+                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (!phoneSpk && !online) {
+                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                    } else {
+                        val turningOn = !phoneSpk
+                        Core.conn.togglePhoneSpeaker()
+                        Core.toasts.tryEmit(if (turningOn) "Speaker HP aktif" else "Speaker HP dimatikan")
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.SpeakerPhone,
+                contentDescription = if (phoneSpk) "Matikan Speaker HP" else "Aktifkan Speaker HP",
+                tint = if (phoneSpk) Bg else if (online) Ink else Muted,
+                modifier = Modifier.size(btnIcon),
+            )
+            if (phoneSpk) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (spkMode.isNotEmpty()) Good else Muted),
+                )
+            }
+        }
         // Tombol ikon-saja untuk menampilkan / menyembunyikan layar Windows secara real-time
         Box(
             Modifier
                 .padding(end = 2.dp)
-                .size(if (compact) 32.dp else 38.dp)
-                .clip(RoundedCornerShape(if (compact) 10.dp else 12.dp))
+                .size(btnSize)
+                .clip(RoundedCornerShape(btnRadius))
                 .background(if (screenOn) Ink else if (online) Surf2 else Surf)
                 .clickable {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -596,12 +638,12 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                 Icons.Default.DesktopWindows,
                 contentDescription = if (screenOn) "Tutup layar PC" else "Tampilkan layar PC",
                 tint = if (screenOn) Bg else if (online) Ink else Muted,
-                modifier = Modifier.size(if (compact) 18.dp else 20.dp),
+                modifier = Modifier.size(btnIcon),
             )
         }
         Box {
-            IconButton(onClick = { menu = true }, modifier = if (compact) Modifier.size(36.dp) else Modifier) {
-                Icon(Icons.Default.MoreVert, "Menu", tint = Ink, modifier = if (compact) Modifier.size(20.dp) else Modifier)
+            IconButton(onClick = { menu = true }, modifier = Modifier.size(if (compact) 34.dp else 40.dp)) {
+                Icon(Icons.Default.MoreVert, "Menu", tint = Ink, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
