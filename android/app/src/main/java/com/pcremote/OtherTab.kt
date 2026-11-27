@@ -267,19 +267,19 @@ private fun stepLabel(s: Step): String = when (s.kind) {
 }
 
 @Composable
-private fun FolderPill(name: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+private fun FolderPill(name: String, count: Int, selected: Boolean, compact: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .height(if (compact) 30.dp else 40.dp)
+            .clip(RoundedCornerShape(if (compact) 15.dp else 20.dp))
             .background(if (selected) Ink else Surf)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = if (compact) 12.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(Icons.Default.Folder, null, tint = if (selected) Bg else Ink, modifier = Modifier.size(16.dp))
-        Text("$name ($count)", color = if (selected) Bg else Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+        Icon(Icons.Default.Folder, null, tint = if (selected) Bg else Ink, modifier = Modifier.size(if (compact) 14.dp else 16.dp))
+        Text("$name ($count)", color = if (selected) Bg else Ink, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
     }
 }
 
@@ -289,6 +289,7 @@ fun MacroSection() {
     val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val wide = isWideLayout()
+    val narrow = isNarrowPane()
     val compact = isCompactChrome()
     var editing by remember { mutableStateOf<Macro?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -356,20 +357,20 @@ fun MacroSection() {
         if (folders.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Pill("Semua (${macros.size})", curFolder.isEmpty()) { curFolder = "" }
+                Pill("Semua (${macros.size})", curFolder.isEmpty(), compact = narrow) { curFolder = "" }
                 folders.forEach { f ->
                     val count = macros.count { it.folder.trim().equals(f, ignoreCase = true) }
-                    FolderPill(f, count, curFolder.equals(f, ignoreCase = true)) { curFolder = f }
+                    FolderPill(f, count, curFolder.equals(f, ignoreCase = true), compact = narrow) { curFolder = f }
                 }
             }
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(if (wide) 3 else 2),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (compact) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (compact) 10.dp else 12.dp),
             contentPadding = PaddingValues(top = 4.dp, bottom = if (compact) 14.dp else 24.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
@@ -384,7 +385,7 @@ fun MacroSection() {
                         if (m.repeat > 1) append(" · ${m.repeat}×")
                     }
                 }
-                Tile(m.name, Icons.Default.Bolt, Modifier.height(if (compact) 80.dp else 96.dp), active = isRunning, sub = sub, onLong = { editing = m }) {
+                Tile(m.name, Icons.Default.Bolt, Modifier.height(if (narrow) 74.dp else if (compact) 80.dp else 96.dp), active = isRunning, sub = sub, onLong = { editing = m }) {
                     if (isRunning) {
                         Core.conn.macroCancel()
                         Core.toasts.tryEmit("Macro dihentikan")
@@ -394,7 +395,7 @@ fun MacroSection() {
                     }
                 }
             }
-            item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(if (compact) 80.dp else 96.dp)) { creating = true } }
+            item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(if (narrow) 74.dp else if (compact) 80.dp else 96.dp)) { creating = true } }
         }
     }
 

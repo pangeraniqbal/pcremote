@@ -44,6 +44,10 @@ fun isScreenActive(): Boolean = Core.conn.screenStream.collectAsStateWithLifecyc
 @Composable
 fun isWideLayout(): Boolean = isLandscape() && !isScreenActive()
 
+/** True saat panel kanan landscape 40% sedang aktif (butuh spacing & font lebih ringkas agar tidak terpotong). */
+@Composable
+fun isNarrowPane(): Boolean = isLandscape() && isScreenActive()
+
 /** True saat ruang vertikal lebih ringkas (landscape atau tampilan layar PC sedang aktif). */
 @Composable
 fun isCompactChrome(): Boolean = isLandscape() || isScreenActive()
@@ -117,17 +121,24 @@ fun CircleBtn(icon: ImageVector, size: Dp = 64.dp, filled: Boolean = false, onCl
 }
 
 @Composable
-fun Pill(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun Pill(text: String, selected: Boolean, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
     Box(
         modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .height(if (compact) 30.dp else 40.dp)
+            .clip(RoundedCornerShape(if (compact) 15.dp else 20.dp))
             .background(if (selected) Ink else Surf)
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = if (compact) 12.dp else 18.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (selected) Bg else Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+        Text(
+            text,
+            color = if (selected) Bg else Ink,
+            fontSize = if (compact) 12.sp else 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

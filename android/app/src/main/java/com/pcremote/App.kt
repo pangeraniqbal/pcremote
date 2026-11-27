@@ -3,6 +3,11 @@ package com.pcremote
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,17 +67,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -123,12 +135,18 @@ private fun PageContent() {
 private fun ScreenMonitorView(
     fillPane: Boolean,
     maxHeight: Dp = 280.dp,
-    applyBottomIme: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val frame by Core.conn.screenFrame.collectAsStateWithLifecycle()
     val connected by Core.conn.screenConnected.collectAsStateWithLifecycle()
     val connState by Core.conn.state.collectAsStateWithLifecycle()
+
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(fillPane) {
+        scale = 1f
+        offset = Offset.Zero
+    }
 
     val aspect = remember(frame?.width, frame?.height) {
         val f = frame
@@ -140,28 +158,75 @@ private fun ScreenMonitorView(
     }
 
     val boxMod = if (fillPane) {
-        val insets = if (applyBottomIme) {
-            WindowInsets.ime.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
-        } else {
-            WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
-        }
         modifier
             .fillMaxWidth()
             .background(ScreenBackdrop)
-            .windowInsetsPadding(insets)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+            .clipToBounds()
     } else {
         modifier
             .fillMaxWidth()
             .heightIn(max = maxHeight)
             .background(ScreenBackdrop)
+            .clipToBounds()
     }
 
     Box(boxMod, contentAlignment = Alignment.Center) {
-        val innerMod = if (fillPane) {
+        val innerMod = (if (fillPane) {
             Modifier.fillMaxSize()
         } else {
             Modifier.fillMaxWidth().aspectRatio(aspect)
-        }
+        })
+            .clipToBounds()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = true)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        val cnt = pressed.size
+                        if (cnt >= 2) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            val oldScale = scale
+                            val newScale = (oldScale * zoomChange).coerceIn(1f, 4f)
+                            val factor = if (oldScale > 0f) newScale / oldScale else 1f
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            val raw = if (centroid != Offset.Unspecified) {
+                                (offset - (centroid - center)) * factor + (centroid - center) + panChange
+                            } else {
+                                offset * factor + panChange
+                            }
+                            val maxX = (size.width * (newScale - 1f)) / 2f
+                            val maxY = (size.height * (newScale - 1f)) / 2f
+                            scale = newScale
+                            offset = if (newScale <= 1.01f) {
+                                Offset.Zero
+                            } else {
+                                Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (cnt == 1 && scale > 1.01f) {
+                            val panChange = event.calculatePan()
+                            if (panChange != Offset.Zero) {
+                                val maxX = (size.width * (scale - 1f)) / 2f
+                                val maxY = (size.height * (scale - 1f)) / 2f
+                                offset = Offset(
+                                    (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                                )
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                    if (scale < 1.03f) {
+                        scale = 1f
+                        offset = Offset.Zero
+                    }
+                }
+            }
+
         Box(innerMod, contentAlignment = Alignment.Center) {
             val f = frame
             if (f != null) {
@@ -170,8 +235,34 @@ private fun ScreenMonitorView(
                     contentDescription = "Layar PC",
                     contentScale = ContentScale.Fit,
                     filterQuality = FilterQuality.Medium,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
                 )
+                if (scale > 1.02f) {
+                    Row(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xCC1B1C1F))
+                            .clickable {
+                                scale = 1f
+                                offset = Offset.Zero
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(13.dp))
+                        Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
                 if (!connected) {
                     Box(
                         Modifier
@@ -295,19 +386,18 @@ private fun MainScreen() {
             snackbarHost = { SnackbarHost(snack) },
         ) { pad ->
             Row(Modifier.padding(pad).fillMaxSize()) {
-                Column(Modifier.weight(1.08f).fillMaxHeight()) {
+                // Panel kiri 60%: layar PC & navbar tetap pada posisi/ukuran penuh walau keyboard muncul
+                Column(Modifier.weight(0.60f).fillMaxHeight()) {
                     ScreenMonitorView(
                         fillPane = true,
-                        applyBottomIme = hideNav,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
-                    if (!hideNav) {
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
-                        CompactBottomNavBar()
-                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
+                    CompactBottomNavBar()
                 }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Line.copy(alpha = 0.35f)))
-                Box(Modifier.weight(0.92f).fillMaxHeight().windowInsetsPadding(rightInsets)) {
+                // Panel kanan 40%: elemen & tombol aplikasi
+                Box(Modifier.weight(0.40f).fillMaxHeight().windowInsetsPadding(rightInsets)) {
                     PageContent()
                 }
             }
@@ -387,11 +477,17 @@ private fun MainScreen() {
             } else {
                 Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()
             }
+            val screenH = LocalConfiguration.current.screenHeightDp
+            val portraitScreenMax = if (hideNav) {
+                if (screenH >= 800) 215.dp else 160.dp
+            } else {
+                280.dp
+            }
             Column(mod) {
                 if (screenOn) {
                     ScreenMonitorView(
                         fillPane = false,
-                        maxHeight = if (hideNav) 124.dp else 280.dp,
+                        maxHeight = portraitScreenMax,
                     )
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
                 }
@@ -528,7 +624,7 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                 }
                 DropdownMenuItem(text = { Text("Lupakan PC ini", color = Danger) }, onClick = { menu = false; Core.conn.forget() })
                 DropdownMenuItem(
-                    text = { Text("PC Remote v13.0", color = Muted, fontSize = 12.sp) },
+                    text = { Text("PC Remote v13.1", color = Muted, fontSize = 12.sp) },
                     onClick = {},
                     enabled = false,
                 )

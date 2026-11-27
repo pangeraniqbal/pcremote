@@ -177,7 +177,7 @@ private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double
     val (track, artist) = cleanTrack(rawTitle, rawArtist)
     if (track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
 
-    val ua = "PCRemote/13.0 (https://github.com/pcremote)"
+    val ua = "PCRemote/13.1 (https://github.com/pcremote)"
     val loaded = withContext(Dispatchers.IO) {
         // 1. LRCLIB exact
         if (artist.isNotBlank()) {
@@ -281,6 +281,7 @@ fun MusicPage() {
     var lyricsState by remember { mutableStateOf<LyricsState>(LyricsState.Idle) }
     val lyricsListState = rememberLazyListState()
     val wide = isWideLayout()
+    val narrow = isNarrowPane()
     val compact = isCompactChrome()
 
     LaunchedEffect(vHoldUntil) {
@@ -401,17 +402,17 @@ fun MusicPage() {
 
         // Transport
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            CircleBtn(Icons.Default.SkipPrevious, size = if (compact) 56.dp else 64.dp) { c.mediaCmd("prev") }
-            CircleBtn(if (m.playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = if (compact) 76.dp else 88.dp, filled = true) { c.mediaCmd("playpause") }
-            CircleBtn(Icons.Default.SkipNext, size = if (compact) 56.dp else 64.dp) { c.mediaCmd("next") }
+            CircleBtn(Icons.Default.SkipPrevious, size = if (narrow) 48.dp else if (compact) 56.dp else 64.dp) { c.mediaCmd("prev") }
+            CircleBtn(if (m.playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = if (narrow) 66.dp else if (compact) 76.dp else 88.dp, filled = true) { c.mediaCmd("playpause") }
+            CircleBtn(Icons.Default.SkipNext, size = if (narrow) 48.dp else if (compact) 56.dp else 64.dp) { c.mediaCmd("next") }
         }
 
         // Volume
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Surf).padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Surf).padding(horizontal = if (narrow) 4.dp else 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { c.toggleMute() }) {
+            IconButton(onClick = { c.toggleMute() }, modifier = if (narrow) Modifier.size(38.dp) else Modifier) {
                 Icon(if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (a.muted) Danger else Ink)
             }
             Slider(
@@ -430,7 +431,7 @@ fun MusicPage() {
                 colors = sliderColors(),
                 modifier = Modifier.weight(1f),
             )
-            Text("${volShown.toInt()}%", color = Muted, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.width(44.dp))
+            Text("${volShown.toInt()}%", color = Muted, fontSize = if (narrow) 12.sp else 13.sp, textAlign = TextAlign.End, modifier = Modifier.width(if (narrow) 36.dp else 44.dp))
         }
     }
 
@@ -492,21 +493,21 @@ fun MusicPage() {
         }
     } else if (compact) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(12.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(if (narrow) 10.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp),
             ) {
-                Box(Modifier.size(46.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(24.dp))
+                Box(Modifier.size(if (narrow) 40.dp else 46.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else 24.dp))
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
                         if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
-                        color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                        color = Ink, fontWeight = FontWeight.SemiBold, fontSize = if (narrow) 13.sp else 14.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     val sub = buildString {
@@ -517,11 +518,11 @@ fun MusicPage() {
                         }
                     }
                     if (sub.isNotBlank()) {
-                        Text(sub, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sub, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (m.active && m.title.isNotBlank()) {
-                    Pill(if (showLyrics) "Tutup" else "Lirik", showLyrics) { showLyrics = !showLyrics }
+                    Pill(if (showLyrics) "Tutup" else "Lirik", showLyrics, compact = narrow) { showLyrics = !showLyrics }
                 }
             }
             if (showLyrics && m.active && m.title.isNotBlank()) {

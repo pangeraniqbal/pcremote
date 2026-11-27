@@ -192,9 +192,33 @@ fun PadPage() {
     }
 
     val wide = isWideLayout()
+    val narrow = isNarrowPane()
     val compact = isCompactChrome()
     val landscape = isLandscape()
-    if (wide && !kb) {
+    if (kb) {
+        // Mode mengetik aktif: hilangkan trackpad & scroll strip agar tidak pernah menumpuk dengan layar/keyboard.
+        val tight = landscape
+        val btnH = if (tight) 36.dp else 46.dp
+        val iconW = if (narrow) 42.dp else if (compact) 46.dp else 52.dp
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = if (narrow) 10.dp else 12.dp, vertical = if (tight) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (tight) 5.dp else 8.dp),
+        ) {
+            KeyboardPanel(c, compact = tight || narrow)
+            Row(
+                Modifier.fillMaxWidth().height(btnH),
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
+            ) {
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact || narrow)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact || narrow)
+                IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight()) { startVoice() }
+                IconBox(Icons.Default.Keyboard, true, Modifier.width(iconW).fillMaxHeight()) { kb = false }
+            }
+        }
+    } else if (wide) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -209,37 +233,30 @@ fun PadPage() {
                 HoldButton("Klik kanan", Modifier.fillMaxWidth().weight(1f), { pad.down("right") }, { pad.up("right") })
                 Row(Modifier.fillMaxWidth().height(50.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconBox(Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
-                    IconBox(Icons.Default.Keyboard, kb, Modifier.weight(1f).fillMaxHeight()) { kb = !kb }
+                    IconBox(Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
                 }
             }
         }
     } else {
-        val tight = kb && landscape
-        val btnH = when {
-            tight -> 38.dp
-            kb -> 48.dp
-            compact -> 52.dp
-            else -> 64.dp
-        }
-        val iconW = if (compact) 48.dp else 54.dp
+        val btnH = if (narrow) 48.dp else if (compact) 52.dp else 64.dp
+        val iconW = if (narrow) 42.dp else if (compact) 48.dp else 54.dp
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (tight) 4.dp else if (kb || compact) 6.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (tight) 4.dp else if (kb || compact) 6.dp else 10.dp),
+            Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 12.dp, vertical = if (compact) 6.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
         ) {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
                 TouchArea(pad, Modifier.weight(1f).fillMaxHeight())
-                ScrollStrip(pad, Modifier.width(if (compact) 38.dp else 42.dp).fillMaxHeight())
+                ScrollStrip(pad, Modifier.width(if (narrow) 34.dp else if (compact) 38.dp else 42.dp).fillMaxHeight())
             }
             Row(
                 Modifier.fillMaxWidth().height(btnH),
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else if (compact) 6.dp else 8.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact)
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact || narrow)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact || narrow)
                 IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight()) { startVoice() }
-                IconBox(Icons.Default.Keyboard, kb, Modifier.width(iconW).fillMaxHeight()) { kb = !kb }
+                IconBox(Icons.Default.Keyboard, false, Modifier.width(iconW).fillMaxHeight()) { kb = true }
             }
-            if (kb) KeyboardPanel(c)
         }
     }
 }
@@ -424,7 +441,7 @@ private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, on
         Text(
             label,
             color = if (pressed) Bg else Ink,
-            fontSize = if (compact) 13.sp else 14.sp,
+            fontSize = if (compact) 12.sp else 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
@@ -441,7 +458,7 @@ private const val SENT = "\u200B"
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun KeyboardPanel(c: ConnectionManager) {
+private fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false) {
     var tf by remember { mutableStateOf(TextFieldValue(SENT, TextRange(1))) }
     var ctrl by remember { mutableStateOf(false) }
     var alt by remember { mutableStateOf(false) }
@@ -467,6 +484,9 @@ private fun KeyboardPanel(c: ConnectionManager) {
     fun key(k: String) {
         c.combo(k, *mods().toTypedArray())
         clearMods()
+        if (k == "Enter") {
+            tf = TextFieldValue(SENT, TextRange(1))
+        }
     }
 
     fun onChange(n: TextFieldValue) {
@@ -492,27 +512,43 @@ private fun KeyboardPanel(c: ConnectionManager) {
         tf = TextFieldValue(next, TextRange(next.length))
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            item { Pill("Ctrl", ctrl) { ctrl = !ctrl } }
-            item { Pill("Alt", alt) { alt = !alt } }
-            item { Pill("Shift", shift) { shift = !shift } }
-            item { Pill("Win", win) { win = !win } }
-            items(listOf("Esc" to "Esc", "Tab" to "Tab", "⏎" to "Enter", "⌫" to "Backspace", "Del" to "Delete",
-                "←" to "Left", "↑" to "Up", "↓" to "Down", "→" to "Right", "Home" to "Home", "End" to "End",
-                "PgUp" to "PageUp", "PgDn" to "PageDown")) { (label, k) ->
-                Pill(label, false) { key(k) }
-            }
-        }
+    val isEmptyPreview = tf.text.replace(SENT, "").isEmpty()
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp)) {
+        // Kotak teks selalu di paling atas agar preview ketikan selalu terlihat jelas di portrait maupun landscape
         BasicTextField(
             value = tf,
             onValueChange = { onChange(it) },
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Surf).padding(horizontal = 14.dp, vertical = 10.dp).focusRequester(focus),
-            textStyle = TextStyle(color = Ink, fontSize = 16.sp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Surf)
+                .border(1.dp, Line, RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 11.dp)
+                .focusRequester(focus),
+            textStyle = TextStyle(color = Ink, fontSize = if (compact) 14.sp else 16.sp),
             cursorBrush = SolidColor(Ink),
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Send, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onSend = { key("Enter") }),
+            decorationBox = { inner ->
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                    if (isEmptyPreview) {
+                        Text("Ketik teks ke PC…", color = Muted, fontSize = if (compact) 14.sp else 15.sp, maxLines = 1)
+                    }
+                    inner()
+                }
+            },
         )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)) {
+            item { Pill("Ctrl", ctrl, compact = compact) { ctrl = !ctrl } }
+            item { Pill("Alt", alt, compact = compact) { alt = !alt } }
+            item { Pill("Shift", shift, compact = compact) { shift = !shift } }
+            item { Pill("Win", win, compact = compact) { win = !win } }
+            items(listOf("Esc" to "Esc", "Tab" to "Tab", "⏎" to "Enter", "⌫" to "Backspace", "Del" to "Delete",
+                "←" to "Left", "↑" to "Up", "↓" to "Down", "→" to "Right", "Home" to "Home", "End" to "End",
+                "PgUp" to "PageUp", "PgDn" to "PageDown")) { (label, k) ->
+                Pill(label, false, compact = compact) { key(k) }
+            }
+        }
     }
 }

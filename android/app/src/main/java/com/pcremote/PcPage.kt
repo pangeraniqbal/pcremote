@@ -95,8 +95,9 @@ fun PcPage() {
     val wifiOn = sys.wifi == "on"
     val btOn = sys.bt == "on"
     val wide = isWideLayout()
+    val narrow = isNarrowPane()
     val compact = isCompactChrome()
-    val tileH = if (compact) 80.dp else 94.dp
+    val tileH = if (narrow) 74.dp else if (compact) 80.dp else 94.dp
     val powerMod = Modifier.height(tileH)
 
     val brightnessCard: @Composable () -> Unit = {
@@ -105,24 +106,25 @@ fun PcPage() {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(Surf)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (narrow) 10.dp else 12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Brightness6, null, tint = Ink, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Brightness6, null, tint = Ink, modifier = Modifier.size(if (narrow) 18.dp else 20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Kecerahan layar", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text("Kecerahan layar", color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                 Text(
                     when {
                         brightOk -> "$displayBright%"
                         !sys.loaded -> "Memuat…"
                         else -> "Tidak didukung"
                     },
-                    color = Muted, fontSize = 13.sp,
+                    color = Muted, fontSize = if (narrow) 12.sp else 13.sp,
                 )
             }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     enabled = brightOk,
+                    modifier = if (narrow) Modifier.size(34.dp) else Modifier,
                     onClick = { c.setBrightness((displayBright - 10).coerceIn(0, 100)) },
                 ) {
                     Icon(Icons.Default.BrightnessLow, "Kurangi kecerahan", tint = if (brightOk) Ink else Line)
@@ -148,6 +150,7 @@ fun PcPage() {
                 )
                 IconButton(
                     enabled = brightOk,
+                    modifier = if (narrow) Modifier.size(34.dp) else Modifier,
                     onClick = { c.setBrightness((displayBright + 10).coerceIn(0, 100)) },
                 ) {
                     Icon(Icons.Default.BrightnessHigh, "Tambah kecerahan", tint = if (brightOk) Ink else Line)
@@ -186,14 +189,14 @@ fun PcPage() {
 
     val timerCard: @Composable () -> Unit = {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(if (narrow) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Timer, null, tint = if (timerActive) Good else Ink, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Timer Mati Otomatis", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("Timer Mati Otomatis", color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.Medium)
                     if (timerActive) {
                         val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
                         Text(
@@ -212,7 +215,7 @@ fun PcPage() {
                     ) {
                         Text("Batalkan", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
-                } else {
+                } else if (!narrow) {
                     Row(
                         Modifier.clip(RoundedCornerShape(12.dp)).background(Surf2).padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -232,13 +235,34 @@ fun PcPage() {
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!timerActive && narrow) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surf2).padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    listOf("sleep" to "Sleep", "shutdown" to "Shutdown").forEach { (id, label) ->
+                        val sel = timerMode == id
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (sel) Ink else Surf2)
+                                .clickable { timerMode = id }
+                                .padding(vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, color = if (sel) Bg else Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp)) {
                 listOf(15, 30, 60, 90, 120).forEach { min ->
                     Box(
                         Modifier
                             .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .height(if (narrow) 32.dp else 36.dp)
+                            .clip(RoundedCornerShape(if (narrow) 10.dp else 12.dp))
                             .background(Surf2)
                             .clickable {
                                 c.setPowerTimer(timerMode, min)
@@ -247,7 +271,7 @@ fun PcPage() {
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("${min}m", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("${min}m", color = Ink, fontSize = if (narrow) 11.5.sp else 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                     }
                 }
             }
@@ -297,8 +321,8 @@ fun PcPage() {
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = if (compact) 6.dp else 0.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 10.dp else 16.dp, top = if (compact) 6.dp else 0.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
         ) {
             if (!compact) {
                 Header("PC")

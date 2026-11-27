@@ -128,7 +128,8 @@ fun AppsPage() {
     }
 
     val compact = isCompactChrome()
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    val narrow = isNarrowPane()
+    Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 16.dp)) {
         if (!compact) {
             Header("Aplikasi")
         }
@@ -139,9 +140,9 @@ fun AppsPage() {
             )
         }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(if (compact) 96.dp else 104.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+            columns = GridCells.Adaptive(if (narrow) 86.dp else if (compact) 96.dp else 104.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (compact) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (compact) 10.dp else 12.dp),
             contentPadding = PaddingValues(top = if (compact) 6.dp else 0.dp, bottom = 16.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
@@ -149,6 +150,7 @@ fun AppsPage() {
                 AppTile(
                     a,
                     compact = compact,
+                    narrow = narrow,
                     onClick = {
                         Core.conn.launch(a.id)
                         Core.toasts.tryEmit("Membuka ${a.name} di PC…")
@@ -158,7 +160,7 @@ fun AppsPage() {
             }
             item {
                 Box(
-                    Modifier.height(if (compact) 98.dp else 112.dp).clip(RoundedCornerShape(20.dp)).background(Surf2).clickable { picker = true },
+                    Modifier.height(if (narrow) 90.dp else if (compact) 98.dp else 112.dp).clip(RoundedCornerShape(20.dp)).background(Surf2).clickable { picker = true },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Default.Add, "Tambah aplikasi", tint = Ink, modifier = Modifier.size(30.dp)) }
             }
@@ -195,11 +197,11 @@ fun AppsPage() {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AppTile(app: AppItem, compact: Boolean = false, onClick: () -> Unit, onLong: () -> Unit) {
+private fun AppTile(app: AppItem, compact: Boolean = false, narrow: Boolean = false, onClick: () -> Unit, onLong: () -> Unit) {
     val hf = LocalHapticFeedback.current
     Column(
         Modifier
-            .height(if (compact) 98.dp else 112.dp)
+            .height(if (narrow) 90.dp else if (compact) 98.dp else 112.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(Surf)
             .combinedClickable(
@@ -212,13 +214,13 @@ private fun AppTile(app: AppItem, compact: Boolean = false, onClick: () -> Unit,
                     onLong()
                 },
             )
-            .padding(if (compact) 8.dp else 10.dp),
+            .padding(if (narrow) 6.dp else if (compact) 8.dp else 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        AppIconBadge(app, size = if (compact) 40.dp else 46.dp, fontSize = if (compact) 18.sp else 20.sp)
-        Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
-        Text(app.name, color = Ink, fontSize = 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        AppIconBadge(app, size = if (narrow) 36.dp else if (compact) 40.dp else 46.dp, fontSize = if (narrow) 16.sp else if (compact) 18.sp else 20.sp)
+        Spacer(Modifier.height(if (compact) 5.dp else 8.dp))
+        Text(app.name, color = Ink, fontSize = if (narrow) 11.sp else 12.sp, lineHeight = 14.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
