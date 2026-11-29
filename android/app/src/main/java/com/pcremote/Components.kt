@@ -5,12 +5,16 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -19,21 +23,31 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.roundToInt
 
 @Composable
 fun isLandscape(): Boolean = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -156,4 +170,79 @@ fun Header(text: String, modifier: Modifier = Modifier) {
         text, style = MaterialTheme.typography.headlineSmall, color = Ink,
         fontWeight = FontWeight.SemiBold, modifier = modifier.padding(vertical = 12.dp),
     )
+}
+
+/** Slider interaktif ramping (tinggi 22dp, tanpa padding sentuh 48dp bawaan Material3) untuk mode tampil layar. */
+@Composable
+fun SlimSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null,
+) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val frac = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    var widthPx by remember { mutableIntStateOf(0) }
+    val thumbSize = 11.dp
+    val thumbPx = with(LocalDensity.current) { thumbSize.toPx() }
+    val latestOnChange = rememberUpdatedState(onValueChange)
+    val latestOnFinished = rememberUpdatedState(onValueChangeFinished)
+
+    Box(
+        modifier
+            .height(22.dp)
+            .onSizeChanged { widthPx = it.width }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun emitAt(x: Float) {
+                        val w = widthPx.toFloat().coerceAtLeast(1f)
+                        val f = (x / w).coerceIn(0f, 1f)
+                        latestOnChange.value(valueRange.start + f * span)
+                    }
+                    down.consume()
+                    emitAt(down.position.x)
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val p = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!p.pressed) break
+                            p.consume()
+                            emitAt(p.position.x)
+                        }
+                    } finally {
+                        latestOnFinished.value?.invoke()
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (enabled) Line else Surf2),
+        )
+        Box(
+            Modifier
+                .fillMaxWidth(frac)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (enabled) Ink else Line),
+        )
+        if (widthPx > 0) {
+            val travel = (widthPx - thumbPx).coerceAtLeast(0f)
+            Box(
+                Modifier
+                    .offset { IntOffset((travel * frac).roundToInt(), 0) }
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(if (enabled) Ink else Line),
+            )
+        }
+    }
 }

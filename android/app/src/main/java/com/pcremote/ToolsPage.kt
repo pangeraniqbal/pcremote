@@ -117,9 +117,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -365,8 +368,10 @@ private val TABS = listOf("Tools", "Deck")
 fun ToolsPage() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val safeTab = tab.coerceIn(0, TABS.lastIndex)
+    val screenOn = isScreenActive()
     val compact = isCompactChrome()
     val narrow = isNarrowPane()
+    val tabIcons = listOf(Icons.Default.Build, Icons.Default.Dashboard)
     Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 16.dp)) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (safeTab) {
@@ -374,7 +379,7 @@ fun ToolsPage() {
                 else -> AppsDeckTab()
             }
         }
-        // Navigasi tab di bawah agar mudah dijangkau satu tangan (Tools di kiri, Deck di kanan)
+        // Navigasi tab di bawah agar mudah dijangkau satu tangan (Tools di kiri, Deck di kanan; ikon-saja saat tampil layar)
         Row(
             Modifier
                 .fillMaxWidth()
@@ -395,15 +400,24 @@ fun ToolsPage() {
                         .clickable { tab = i },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        title,
-                        color = if (sel) Bg else Muted,
-                        fontSize = if (narrow) 12.sp else 13.5.sp,
-                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (screenOn) {
+                        Icon(
+                            tabIcons[i],
+                            contentDescription = title,
+                            tint = if (sel) Bg else Muted,
+                            modifier = Modifier.size(if (narrow) 17.dp else 19.dp),
+                        )
+                    } else {
+                        Text(
+                            title,
+                            color = if (sel) Bg else Muted,
+                            fontSize = if (narrow) 12.sp else 13.5.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -483,6 +497,22 @@ private fun DeckKeycap(
         }
         .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 6.dp else 10.dp)
 
+    val inlineText = buildAnnotatedString {
+        append(label)
+        if (!hint.isNullOrBlank()) {
+            withStyle(
+                SpanStyle(
+                    color = if (active) Bg.copy(alpha = 0.72f) else Muted,
+                    fontSize = if (compact) 11.sp else 12.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
+            ) {
+                append(" · ")
+                append(hint)
+            }
+        }
+    }
+
     Column(
         baseMod,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -491,7 +521,7 @@ private fun DeckKeycap(
         Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 21.dp else 25.dp))
         Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
         Text(
-            label,
+            inlineText,
             color = fg,
             fontSize = if (compact) 12.5.sp else 14.sp,
             lineHeight = if (compact) 15.sp else 17.sp,
@@ -500,16 +530,6 @@ private fun DeckKeycap(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (hint != null) {
-            Text(
-                hint,
-                color = if (active) Bg.copy(alpha = 0.72f) else Muted,
-                fontSize = if (compact) 10.sp else 11.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
 
@@ -563,7 +583,7 @@ private fun AppsDeckTab() {
                     DeckKeycap(
                         label = if (isMic && micOff) "Mic Mati" else a.label,
                         icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
-                        hint = if (isMic) (if (micOff) "Ketuk untuk aktifkan" else "Aktif · Sistem PC") else a.hint,
+                        hint = if (isMic) (if (micOff) "PC" else "Aktif") else a.hint,
                         modifier = Modifier.height(h),
                         active = isMic && micOff,
                         primary = a.primary,
@@ -634,6 +654,7 @@ private fun CompactActionBtn(
     active: Boolean = false,
     danger: Boolean = false,
     compact: Boolean = false,
+    iconOnly: Boolean = false,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
@@ -651,17 +672,19 @@ private fun CompactActionBtn(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 17.dp else 21.dp))
-        Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-        Text(
-            label,
-            color = fg,
-            fontSize = if (compact) 10.sp else 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Icon(icon, label, tint = fg, modifier = Modifier.size(if (iconOnly) (if (compact) 20.dp else 23.dp) else (if (compact) 17.dp else 21.dp)))
+        if (!iconOnly) {
+            Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
+            Text(
+                label,
+                color = fg,
+                fontSize = if (compact) 10.sp else 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -671,6 +694,7 @@ private fun ShortcutsTab() {
     val keys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
     val wide = isWideLayout()
     val narrow = isNarrowPane()
+    val screenOn = isScreenActive()
     val compact = isCompactChrome()
     var showHotkeys by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Hotkey?>(null) }
@@ -690,10 +714,10 @@ private fun ShortcutsTab() {
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             Row(Modifier.weight(0.85f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                NavTextKey(if (narrow) "Window" else "Switch window", Icons.Default.FlipToFront, Modifier.weight(1f).fillMaxHeight(), compact = tight) {
+                NavTextKey(if (narrow) "Window" else "Switch window", Icons.Default.FlipToFront, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) {
                     Core.conn.combo("Tab", "alt")
                 }
-                NavTextKey(if (narrow) "Tab" else "Switch tab", Icons.Default.Tab, Modifier.weight(1f).fillMaxHeight(), compact = tight) {
+                NavTextKey(if (narrow) "Tab" else "Switch tab", Icons.Default.Tab, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) {
                     Core.conn.combo("Tab", "ctrl")
                 }
             }
@@ -713,13 +737,13 @@ private fun ShortcutsTab() {
                 Spacer(Modifier.weight(1f))
             }
             Row(Modifier.weight(0.85f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else gap)) {
-                NavTextKey(if (narrow) "Semua" else "All windows", Icons.Default.Dashboard, Modifier.weight(1.15f).fillMaxHeight(), compact = tight) {
+                NavTextKey(if (narrow) "Semua" else "All windows", Icons.Default.Dashboard, Modifier.weight(if (screenOn) 1f else 1.15f).fillMaxHeight(), compact = tight, iconOnly = screenOn) {
                     Core.conn.combo("Tab", "win")
                 }
-                NavTextKey("Desktop", Icons.Default.DesktopWindows, Modifier.weight(1f).fillMaxHeight(), compact = tight) {
+                NavTextKey("Desktop", Icons.Default.DesktopWindows, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) {
                     Core.conn.combo("D", "win")
                 }
-                NavTextKey("Tutup", Icons.Default.Close, Modifier.weight(0.85f).fillMaxHeight(), danger = true, compact = tight) {
+                NavTextKey("Tutup", Icons.Default.Close, Modifier.weight(if (screenOn) 1f else 0.85f).fillMaxHeight(), danger = true, compact = tight, iconOnly = screenOn) {
                     Core.conn.combo("F4", "alt")
                 }
             }
@@ -779,8 +803,8 @@ private fun ShortcutsTab() {
             }
         }
     } else {
-        // Portrait & Mode Tampil Layar (Portrait / Landscape 40%): semua tombol pas 1 layar tanpa scroll & tanpa judul bagian
-        val rowH = if (narrow) 44.dp else if (compact) 54.dp else 70.dp
+        // Portrait & Mode Tampil Layar (Portrait / Landscape 40%): semua tombol pas 1 layar, ikon-saja saat tampil layar
+        val rowH = if (narrow) 40.dp else if (compact) 48.dp else 70.dp
         val vGap = if (narrow) 6.dp else if (compact) 8.dp else 12.dp
         val hGap = if (narrow) 5.dp else 8.dp
         Column(
@@ -794,18 +818,21 @@ private fun ShortcutsTab() {
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     active = micOff,
                     compact = tight,
+                    iconOnly = screenOn,
                 ) { Core.conn.send("mic.toggle") }
                 CompactActionBtn(
                     label = "Snip",
                     icon = Icons.Default.Crop,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     compact = tight,
+                    iconOnly = screenOn,
                 ) { Core.conn.combo("S", "win", "shift") }
                 CompactActionBtn(
                     label = if (narrow) "Rec" else "Record",
                     icon = Icons.Default.FiberManualRecord,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     compact = tight,
+                    iconOnly = screenOn,
                 ) { Core.conn.combo("R", "win", "alt") }
                 CompactActionBtn(
                     label = hotkeyLabel,
@@ -813,14 +840,15 @@ private fun ShortcutsTab() {
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     active = showHotkeys,
                     compact = tight,
+                    iconOnly = screenOn,
                 ) { showHotkeys = true }
             }
             navCard(Modifier.weight(1f))
             Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(hGap)) {
-                CompactActionBtn("Copy", Icons.Default.ContentCopy, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("C", "ctrl") }
-                CompactActionBtn("Paste", Icons.Default.ContentPaste, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("V", "ctrl") }
-                CompactActionBtn("Undo", Icons.Default.Undo, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("Z", "ctrl") }
-                CompactActionBtn("Redo", Icons.Default.Redo, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("Y", "ctrl") }
+                CompactActionBtn("Copy", Icons.Default.ContentCopy, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) { Core.conn.combo("C", "ctrl") }
+                CompactActionBtn("Paste", Icons.Default.ContentPaste, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) { Core.conn.combo("V", "ctrl") }
+                CompactActionBtn("Undo", Icons.Default.Undo, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) { Core.conn.combo("Z", "ctrl") }
+                CompactActionBtn("Redo", Icons.Default.Redo, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) { Core.conn.combo("Y", "ctrl") }
             }
         }
     }
@@ -934,7 +962,15 @@ private fun CustomHotkeysDialog(
 }
 
 @Composable
-private fun NavTextKey(label: String, icon: ImageVector, modifier: Modifier, danger: Boolean = false, compact: Boolean = false, onClick: () -> Unit) {
+private fun NavTextKey(
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier,
+    danger: Boolean = false,
+    compact: Boolean = false,
+    iconOnly: Boolean = false,
+    onClick: () -> Unit,
+) {
     val hf = LocalHapticFeedback.current
     val fg = if (danger) Danger else Ink
     Row(
@@ -945,13 +981,15 @@ private fun NavTextKey(label: String, icon: ImageVector, modifier: Modifier, dan
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = if (compact) 5.dp else 10.dp),
+            .padding(horizontal = if (iconOnly) 4.dp else if (compact) 5.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 14.dp else 17.dp))
-        Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
-        Text(label, color = fg, fontSize = if (compact) 10.5.sp else 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(icon, label, tint = fg, modifier = Modifier.size(if (iconOnly) (if (compact) 17.dp else 19.dp) else (if (compact) 14.dp else 17.dp)))
+        if (!iconOnly) {
+            Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
+            Text(label, color = fg, fontSize = if (compact) 10.5.sp else 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

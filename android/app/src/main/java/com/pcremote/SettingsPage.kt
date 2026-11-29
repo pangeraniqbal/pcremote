@@ -226,22 +226,13 @@ fun SettingsPage(onBack: () -> Unit) {
                 )
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text("Scroll natural", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text("Jari naik = halaman naik", color = Muted, fontSize = 11.5.sp)
-                }
+                Text("Scroll natural", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 10.dp))
                 Switch(
                     checked = natural,
                     onCheckedChange = { v -> scope.launch { Core.store.setPad(sens, v) } },
                     colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Ink),
                 )
             }
-            Text(
-                "Ketuk = klik kiri · Ketuk 2 jari = klik kanan · Geser 2 jari = scroll · Ketuk lalu tahan & geser = seret.",
-                color = Muted,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-            )
         }
     }
 
@@ -255,12 +246,6 @@ fun SettingsPage(onBack: () -> Unit) {
         }
         SettingsCard(title = "Backup & Restore", icon = Icons.Default.Save) {
             Text(summary, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(
-                "Simpan aplikasi, macro, hotkey, pengaturan trackpad, dan file suara soundboard ke satu file sebelum update atau ganti HP.",
-                color = Muted,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-            )
             if (backupBusy) {
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -305,7 +290,7 @@ fun SettingsPage(onBack: () -> Unit) {
         ) {
             Icon(Icons.Default.Info, null, tint = Muted, modifier = Modifier.size(18.dp))
             Text("Versi aplikasi", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("PC Remote v16.2", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("PC Remote v16.3", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 

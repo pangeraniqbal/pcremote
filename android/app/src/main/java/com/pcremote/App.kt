@@ -305,43 +305,37 @@ private fun ScreenMonitorView(
 }
 
 @Composable
-private fun CompactBottomNavBar() {
+private fun CompactBottomNavBar(portrait: Boolean = false) {
+    val insetSides = if (portrait) {
+        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+    } else {
+        WindowInsetsSides.Start + WindowInsetsSides.Bottom
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .background(Surf)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
-            .padding(horizontal = 4.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(insetSides))
+            .padding(horizontal = if (portrait) 10.dp else 6.dp, vertical = if (portrait) 6.dp else 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (portrait) 6.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         NAV.forEachIndexed { i, n ->
             val selected = Core.tab.intValue == i
-            Row(
+            Box(
                 Modifier
                     .weight(1f)
-                    .height(30.dp)
-                    .clip(RoundedCornerShape(15.dp))
+                    .height(if (portrait) 36.dp else 30.dp)
+                    .clip(RoundedCornerShape(if (portrait) 18.dp else 15.dp))
                     .background(if (selected) Ink else Color.Transparent)
-                    .clickable { Core.tab.intValue = i }
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
+                    .clickable { Core.tab.intValue = i },
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     n.icon,
                     contentDescription = n.label,
                     tint = if (selected) Bg else Muted,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    n.label,
-                    color = if (selected) Bg else Muted,
-                    fontSize = 9.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.size(if (portrait) 21.dp else 18.dp),
                 )
             }
         }
@@ -453,18 +447,22 @@ private fun MainScreen() {
                 snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
                 bottomBar = {
                     if (!hideNav) {
-                        NavigationBar(containerColor = Surf) {
-                            NAV.forEachIndexed { i, n ->
-                                NavigationBarItem(
-                                    selected = Core.tab.intValue == i,
-                                    onClick = { Core.tab.intValue = i },
-                                    icon = { Icon(n.icon, n.label) },
-                                    label = { Text(n.label, fontSize = 11.sp) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = Bg, selectedTextColor = Ink, indicatorColor = Ink,
-                                        unselectedIconColor = Muted, unselectedTextColor = Muted,
-                                    ),
-                                )
+                        if (screenOn) {
+                            CompactBottomNavBar(portrait = true)
+                        } else {
+                            NavigationBar(containerColor = Surf) {
+                                NAV.forEachIndexed { i, n ->
+                                    NavigationBarItem(
+                                        selected = Core.tab.intValue == i,
+                                        onClick = { Core.tab.intValue = i },
+                                        icon = { Icon(n.icon, n.label) },
+                                        label = { Text(n.label, fontSize = 11.sp) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = Bg, selectedTextColor = Ink, indicatorColor = Ink,
+                                            unselectedIconColor = Muted, unselectedTextColor = Muted,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }

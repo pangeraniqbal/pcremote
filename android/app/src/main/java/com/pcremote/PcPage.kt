@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
@@ -353,49 +354,211 @@ fun PcPage() {
             }
         }
     } else if (compact) {
-        // Mode tampil layar (portrait & landscape 40%): 4 tombol power dijadikan 1 baris ringkas agar tampil rapi tanpa terpotong
-        val compactPowerRow: @Composable (Modifier) -> Unit = { rowMod ->
-            Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 8.dp)) {
-                CompactPcBtn("Lock", Icons.Default.Lock, Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
+        // Mode tampil layar (Portrait maupun Landscape 40%): semua kontrol ikon-saja & ramping, pas 1 layar tanpa scroll
+        val iconSize = if (narrow) 20.dp else 24.dp
+        val cardRadius = if (narrow) 14.dp else 18.dp
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (narrow) 10.dp else 16.dp, vertical = if (narrow) 5.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp),
+        ) {
+            // Kecerahan 1 baris ringkas (ikon saja + SlimSlider + persentase)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(if (narrow) 40.dp else 48.dp)
+                    .clip(RoundedCornerShape(cardRadius))
+                    .background(Surf)
+                    .padding(horizontal = if (narrow) 8.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
+            ) {
+                Icon(
+                    Icons.Default.BrightnessLow,
+                    contentDescription = "Kurangi kecerahan",
+                    tint = if (brightOk) Ink else Line,
+                    modifier = Modifier
+                        .size(if (narrow) 18.dp else 20.dp)
+                        .clickable(enabled = brightOk) { c.setBrightness((displayBright - 10).coerceIn(0, 100)) },
+                )
+                SlimSlider(
+                    value = if (brightOk) (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()) else 0f,
+                    onValueChange = {
+                        bdrag = it
+                        val t = SystemClock.elapsedRealtime()
+                        if (t - lastBright > 90) {
+                            lastBright = t
+                            c.setBrightness(it.toInt())
+                        }
+                    },
+                    onValueChangeFinished = {
+                        bdrag?.let { c.setBrightness(it.toInt()) }
+                        bdrag = null
+                    },
+                    valueRange = 0f..100f,
+                    enabled = brightOk,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    Icons.Default.BrightnessHigh,
+                    contentDescription = "Tambah kecerahan",
+                    tint = if (brightOk) Ink else Line,
+                    modifier = Modifier
+                        .size(if (narrow) 18.dp else 20.dp)
+                        .clickable(enabled = brightOk) { c.setBrightness((displayBright + 10).coerceIn(0, 100)) },
+                )
+                Text(
+                    if (brightOk) "$displayBright%" else "–",
+                    color = Muted,
+                    fontSize = if (narrow) 11.sp else 12.sp,
+                    maxLines = 1,
+                )
+            }
+
+            // Wi-Fi & Bluetooth ikon-saja
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp)) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(cardRadius))
+                        .background(if (wifiOn) Ink else Surf)
+                        .clickable {
+                            when {
+                                sys.wifi == "none" -> Core.toasts.tryEmit("Wi-Fi tidak tersedia di PC")
+                                wifiOn -> confirmWifiOff = true
+                                else -> c.toggleWifi()
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
+                        contentDescription = "Wi-Fi",
+                        tint = if (wifiOn) Bg else Ink,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(cardRadius))
+                        .background(if (btOn) Ink else Surf)
+                        .clickable {
+                            if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
+                            else c.toggleBluetooth()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
+                        contentDescription = "Bluetooth",
+                        tint = if (btOn) Bg else Ink,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            }
+
+            // Timer ringkas (ikon timer + mode ikon Sleep/Shutdown + tombol menit)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(cardRadius))
+                    .background(Surf)
+                    .padding(if (narrow) 8.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Timer, "Timer", tint = if (timerActive) Good else Ink, modifier = Modifier.size(if (narrow) 18.dp else 20.dp))
+                    if (timerActive) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            fmtTime(remSec.toDouble()),
+                            color = Good,
+                            fontSize = if (narrow) 12.sp else 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            Modifier
+                                .size(if (narrow) 28.dp else 30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Surf2)
+                                .clickable { c.setPowerTimer("", 0); Core.toasts.tryEmit("Timer dibatalkan") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Close, "Batalkan timer", tint = Danger, modifier = Modifier.size(16.dp))
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            Modifier.clip(RoundedCornerShape(10.dp)).background(Surf2).padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            val isSleep = timerMode == "sleep"
+                            Box(
+                                Modifier
+                                    .height(if (narrow) 26.dp else 28.dp)
+                                    .width(if (narrow) 34.dp else 38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSleep) Ink else Surf2)
+                                    .clickable { timerMode = "sleep" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.Bedtime, "Sleep", tint = if (isSleep) Bg else Muted, modifier = Modifier.size(16.dp))
+                            }
+                            val isShut = timerMode == "shutdown"
+                            Box(
+                                Modifier
+                                    .height(if (narrow) 26.dp else 28.dp)
+                                    .width(if (narrow) 34.dp else 38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isShut) Danger else Surf2)
+                                    .clickable { timerMode = "shutdown" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.PowerSettingsNew, "Shutdown", tint = if (isShut) Bg else Danger, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp)) {
+                    listOf(15, 30, 60, 90, 120).forEach { min ->
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(if (narrow) 28.dp else 34.dp)
+                                .clip(RoundedCornerShape(if (narrow) 9.dp else 11.dp))
+                                .background(Surf2)
+                                .clickable {
+                                    c.setPowerTimer(timerMode, min)
+                                    val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
+                                    Core.toasts.tryEmit("Timer $label: $min menit")
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("${min}m", color = Ink, fontSize = if (narrow) 11.sp else 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            // 4 tombol daya ikon-saja (Lock, Sleep, Restart, Shutdown)
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 8.dp)) {
+                CompactPcBtn(Icons.Default.Lock, "Lock", Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
                     c.power("lock")
                     Core.toasts.tryEmit("PC dikunci")
                 }
-                CompactPcBtn("Sleep", Icons.Default.Bedtime, Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
+                CompactPcBtn(Icons.Default.Bedtime, "Sleep", Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
                     confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
                 }
-                CompactPcBtn("Restart", Icons.Default.RestartAlt, Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
+                CompactPcBtn(Icons.Default.RestartAlt, "Restart", Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
                     confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
                 }
-                CompactPcBtn("Off", Icons.Default.PowerSettingsNew, Modifier.weight(1f).fillMaxHeight(), danger = true, narrow = narrow) {
+                CompactPcBtn(Icons.Default.PowerSettingsNew, "Shutdown", Modifier.weight(1f).fillMaxHeight(), danger = true, narrow = narrow) {
                     confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
-                }
-            }
-        }
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            if (!narrow && maxHeight >= 360.dp) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    brightnessCard(Modifier)
-                    radioRow(Modifier.weight(1f))
-                    timerCard(Modifier)
-                    compactPowerRow(Modifier.weight(0.95f))
-                }
-            } else {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 10.dp else 16.dp, top = 6.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (narrow) 7.dp else 9.dp),
-                ) {
-                    brightnessCard(Modifier)
-                    radioRow(Modifier.height(if (narrow) 64.dp else 72.dp))
-                    timerCard(Modifier)
-                    compactPowerRow(Modifier.height(if (narrow) 58.dp else 66.dp))
                 }
             }
         }
@@ -466,31 +629,21 @@ fun PcPage() {
 
 @Composable
 private fun CompactPcBtn(
-    label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
     modifier: Modifier = Modifier,
     danger: Boolean = false,
     narrow: Boolean = false,
     onClick: () -> Unit,
 ) {
     val fg = if (danger) Danger else Ink
-    Column(
+    Box(
         modifier
             .clip(RoundedCornerShape(if (narrow) 14.dp else 18.dp))
             .background(Surf)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(if (narrow) 18.dp else 21.dp))
-        Spacer(Modifier.height(if (narrow) 3.dp else 5.dp))
-        Text(
-            label,
-            color = fg,
-            fontSize = if (narrow) 10.5.sp else 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
+        Icon(icon, desc, tint = fg, modifier = Modifier.size(if (narrow) 20.dp else 23.dp))
     }
 }

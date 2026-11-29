@@ -238,7 +238,7 @@ fun PadPage() {
             verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
         ) {
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
-                TouchArea(pad, Modifier.weight(1f).fillMaxHeight())
+                TouchArea(pad, Modifier.weight(1f).fillMaxHeight(), showLabel = !isScreenActive())
                 ScrollStrip(pad, Modifier.width(if (narrow) 34.dp else if (compact) 38.dp else 42.dp).fillMaxHeight())
             }
             Row(
@@ -276,7 +276,7 @@ private fun IconBox(
 
 /** Area sentuh: geser = gerak, ketuk = klik kiri, ketuk 2 jari = klik kanan, geser 2 jari = scroll, ketuk-tahan-geser = drag. */
 @Composable
-private fun TouchArea(pad: PadSender, modifier: Modifier) {
+private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = true) {
     Box(
         modifier
             .clip(RoundedCornerShape(24.dp))
@@ -352,7 +352,9 @@ private fun TouchArea(pad: PadSender, modifier: Modifier) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text("Trackpad", color = Line, fontSize = 15.sp)
+        if (showLabel) {
+            Text("Trackpad", color = Line, fontSize = 15.sp)
+        }
     }
 }
 

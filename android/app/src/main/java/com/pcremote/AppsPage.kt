@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -405,6 +406,7 @@ private fun ActiveProgressStrip(
     prog: MacroProgress,
     soundProg: SoundProgress,
     compact: Boolean,
+    iconOnlyStop: Boolean = false,
 ) {
     if (!prog.running && !soundProg.playing) return
 
@@ -444,8 +446,8 @@ private fun ActiveProgressStrip(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(Surf)
-            .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 7.dp else 9.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 6.dp else 9.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(
@@ -476,12 +478,14 @@ private fun ActiveProgressStrip(
                             Core.toasts.tryEmit("Suara dihentikan")
                         }
                     }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = if (iconOnlyStop) 6.dp else 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Icon(Icons.Default.Stop, "Stop", tint = Danger, modifier = Modifier.size(13.dp))
-                Text("Stop", color = Danger, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Default.Stop, "Stop", tint = Danger, modifier = Modifier.size(if (iconOnlyStop) 15.dp else 13.dp))
+                if (!iconOnlyStop) {
+                    Text("Stop", color = Danger, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
         if (fraction != null) {
@@ -598,7 +602,9 @@ fun AppsPage() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("Aplikasi", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (!screenOn) {
+                    Text("Aplikasi", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
                 if (appReordering) {
                     Text(
                         "Geser tombol untuk urutkan",
@@ -657,7 +663,7 @@ fun AppsPage() {
                     }
                 },
             ) { app, isGhost ->
-                AppGridTile(app = app, compact = narrow, ghost = isGhost)
+                AppGridTile(app = app, compact = narrow, ghost = isGhost, iconOnly = screenOn)
             }
             if ((appFolders.isNotEmpty() || appReordering) && appPageCount > 1) {
                 PageDots(appPageCount, appPager.currentPage, Modifier.fillMaxWidth())
@@ -672,7 +678,9 @@ fun AppsPage() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("Macro", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (!screenOn) {
+                    Text("Macro", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
                 if (macroReordering) {
                     Text(
                         "Geser tombol untuk urutkan",
@@ -704,7 +712,7 @@ fun AppsPage() {
             }
 
             if (showInlineProgress) {
-                ActiveProgressStrip(prog = prog, soundProg = soundProg, compact = compact || narrow)
+                ActiveProgressStrip(prog = prog, soundProg = soundProg, compact = compact || narrow, iconOnlyStop = screenOn)
             }
 
             PagedLauncherGrid(
@@ -752,6 +760,7 @@ fun AppsPage() {
                     running = isActive,
                     compact = narrow,
                     ghost = isGhost,
+                    hideSub = screenOn,
                 )
             }
 
@@ -762,7 +771,7 @@ fun AppsPage() {
     }
 
     if (screenOn) {
-        // Mode tampil layar (portrait maupun landscape split): 1 grid 3×2 penuh + switcher [Aplikasi | Macro] di bawah tanpa terpotong/scroll
+        // Mode tampil layar (portrait maupun landscape split): 1 grid 3×2 penuh + switcher ikon-saja di bawah
         val sub = screenSubTab.coerceIn(0, 1)
         Column(
             Modifier
@@ -775,7 +784,7 @@ fun AppsPage() {
             } else {
                 macroBlock(Modifier.weight(1f).fillMaxWidth(), false)
             }
-            ActiveProgressStrip(prog = prog, soundProg = soundProg, compact = true)
+            ActiveProgressStrip(prog = prog, soundProg = soundProg, compact = true, iconOnlyStop = true)
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -784,7 +793,7 @@ fun AppsPage() {
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                listOf("Aplikasi", "Macro").forEachIndexed { i, title ->
+                listOf("Aplikasi" to Icons.Default.Apps, "Macro" to Icons.Default.Bolt).forEachIndexed { i, (desc, icon) ->
                     val sel = sub == i
                     Box(
                         Modifier
@@ -799,12 +808,11 @@ fun AppsPage() {
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            title,
-                            color = if (sel) Bg else Muted,
-                            fontSize = if (narrow) 11.5.sp else 13.sp,
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
+                        Icon(
+                            icon,
+                            contentDescription = desc,
+                            tint = if (sel) Bg else Muted,
+                            modifier = Modifier.size(if (narrow) 17.dp else 19.dp),
                         )
                     }
                 }
@@ -1061,7 +1069,8 @@ private fun MiniFilterChip(label: String, selected: Boolean, onClick: () -> Unit
 }
 
 @Composable
-private fun AppGridTile(app: AppItem, compact: Boolean, ghost: Boolean) {
+private fun AppGridTile(app: AppItem, compact: Boolean, ghost: Boolean, iconOnly: Boolean = false) {
+    val logoOnly = iconOnly && app.icon.isNotBlank()
     Column(
         Modifier
             .fillMaxSize()
@@ -1072,25 +1081,27 @@ private fun AppGridTile(app: AppItem, compact: Boolean, ghost: Boolean) {
     ) {
         AppIconBadge(
             app = app,
-            size = if (compact) 32.dp else 44.dp,
+            size = if (logoOnly) (if (compact) 38.dp else 48.dp) else (if (compact) 32.dp else 44.dp),
             fontSize = if (compact) 14.sp else 18.sp,
         )
-        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
-        Text(
-            app.name,
-            color = Ink,
-            fontSize = if (compact) 10.5.sp else 12.sp,
-            lineHeight = if (compact) 12.5.sp else 14.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (!logoOnly) {
+            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+            Text(
+                app.name,
+                color = Ink,
+                fontSize = if (compact) 10.5.sp else 12.sp,
+                lineHeight = if (compact) 12.5.sp else 14.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
 @Composable
-private fun MacroGridTile(macro: Macro, running: Boolean, compact: Boolean, ghost: Boolean) {
+private fun MacroGridTile(macro: Macro, running: Boolean, compact: Boolean, ghost: Boolean, hideSub: Boolean = false) {
     val hasSound = macro.steps.any { it.kind == "sound" }
     val isPureSound = macro.steps.size == 1 && macro.steps[0].kind == "sound"
     val bg = when {
@@ -1140,14 +1151,16 @@ private fun MacroGridTile(macro: Macro, running: Boolean, compact: Boolean, ghos
             maxLines = if (compact) 1 else 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            sub,
-            color = if (running) Bg.copy(alpha = 0.7f) else Muted,
-            fontSize = 10.sp,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (!hideSub) {
+            Text(
+                sub,
+                color = if (running) Bg.copy(alpha = 0.7f) else Muted,
+                fontSize = 10.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
