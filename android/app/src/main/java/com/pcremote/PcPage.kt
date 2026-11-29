@@ -353,18 +353,51 @@ fun PcPage() {
             }
         }
     } else if (compact) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 10.dp else 16.dp, top = 6.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
-        ) {
-            brightnessCard(Modifier)
-            radioRow(Modifier.height(tileH))
-            timerCard(Modifier)
-            powerRow1(Modifier.height(tileH))
-            powerRow2(Modifier.height(tileH))
+        // Mode tampil layar (portrait & landscape 40%): 4 tombol power dijadikan 1 baris ringkas agar tampil rapi tanpa terpotong
+        val compactPowerRow: @Composable (Modifier) -> Unit = { rowMod ->
+            Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 8.dp)) {
+                CompactPcBtn("Lock", Icons.Default.Lock, Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
+                    c.power("lock")
+                    Core.toasts.tryEmit("PC dikunci")
+                }
+                CompactPcBtn("Sleep", Icons.Default.Bedtime, Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
+                    confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+                }
+                CompactPcBtn("Restart", Icons.Default.RestartAlt, Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
+                    confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
+                }
+                CompactPcBtn("Off", Icons.Default.PowerSettingsNew, Modifier.weight(1f).fillMaxHeight(), danger = true, narrow = narrow) {
+                    confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
+                }
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (!narrow && maxHeight >= 360.dp) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    brightnessCard(Modifier)
+                    radioRow(Modifier.weight(1f))
+                    timerCard(Modifier)
+                    compactPowerRow(Modifier.weight(0.95f))
+                }
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 10.dp else 16.dp, top = 6.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (narrow) 7.dp else 9.dp),
+                ) {
+                    brightnessCard(Modifier)
+                    radioRow(Modifier.height(if (narrow) 64.dp else 72.dp))
+                    timerCard(Modifier)
+                    compactPowerRow(Modifier.height(if (narrow) 58.dp else 66.dp))
+                }
+            }
         }
     } else {
         // Portrait penuh: kartu kontrol mengisi penuh layar tanpa ruang kosong di bagian bawah
@@ -427,6 +460,37 @@ fun PcPage() {
                 }) { Text("Ya", color = if (action == "shutdown") Danger else Ink) }
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Batal") } },
+        )
+    }
+}
+
+@Composable
+private fun CompactPcBtn(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    narrow: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val fg = if (danger) Danger else Ink
+    Column(
+        modifier
+            .clip(RoundedCornerShape(if (narrow) 14.dp else 18.dp))
+            .background(Surf)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, tint = fg, modifier = Modifier.size(if (narrow) 18.dp else 21.dp))
+        Spacer(Modifier.height(if (narrow) 3.dp else 5.dp))
+        Text(
+            label,
+            color = fg,
+            fontSize = if (narrow) 10.5.sp else 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
         )
     }
 }

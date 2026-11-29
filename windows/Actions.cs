@@ -331,7 +331,7 @@ sealed class MacroRunner
                                 break;
                             case "sound":
                             {
-                                var (ok, err) = Soundboard.Play(J.Str(s, "v") ?? "", J.Int(s, "ms", 100));
+                                var (ok, err) = Soundboard.Play(J.Str(s, "v") ?? "", J.Int(s, "ms", 100), J.Str(s, "name"));
                                 if (!ok && err != null) onError(err);
                                 break;
                             }

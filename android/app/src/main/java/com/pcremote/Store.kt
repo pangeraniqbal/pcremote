@@ -66,8 +66,19 @@ class Store(private val ctx: Context) {
         id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(64)
 
     private fun cleanExt(raw: String?): String {
-        val e = raw?.trim()?.lowercase()?.removePrefix(".") ?: "mp3"
-        return if (e in ALLOWED_EXT) e else "mp3"
+        val e = raw?.trim()?.lowercase()?.removePrefix(".") ?: return "mp3"
+        val mapped = when (e) {
+            "mpeg", "mpga" -> "mp3"
+            "mp4", "x-m4a", "m4b" -> "m4a"
+            "x-wav", "wave", "vnd.wave" -> "wav"
+            "aacp", "x-aac" -> "aac"
+            "x-flac" -> "flac"
+            "opus", "oga", "x-ogg" -> "ogg"
+            "x-ms-wma" -> "wma"
+            "x-aiff", "aif" -> "aiff"
+            else -> e
+        }
+        return if (mapped in ALLOWED_EXT) mapped else "mp3"
     }
 
     suspend fun deviceId(): String {
@@ -95,13 +106,40 @@ class Store(private val ctx: Context) {
     suspend fun lastHost(): String? = ctx.ds.data.first()[K.LAST_HOST]
 
     // ---- aplikasi
-    val apps: Flow<List<AppItem>> = ctx.ds.data.map { p ->
-        objs(p[K.APPS]).map { AppItem(it.optString("id"), it.optString("name"), it.optString("icon")) }
-    }
+    private fun parseApps(raw: String?): List<AppItem> =
+        objs(raw).map { AppItem(it.optString("id"), it.optString("name"), it.optString("icon"), it.optString("folder")) }
+
+    private fun encodeApps(l: List<AppItem>): String =
+        JSONArray(l.map {
+            JSONObject().put("id", it.id).put("name", it.name).put("icon", it.icon).put("folder", it.folder)
+        }).toString()
+
+    val apps: Flow<List<AppItem>> = ctx.ds.data.map { p -> parseApps(p[K.APPS]) }
 
     suspend fun setApps(l: List<AppItem>) {
+        ctx.ds.edit { p -> p[K.APPS] = encodeApps(l) }
+    }
+
+    suspend fun toggleApp(a: AppItem) {
         ctx.ds.edit { p ->
-            p[K.APPS] = JSONArray(l.map { JSONObject().put("id", it.id).put("name", it.name).put("icon", it.icon) }).toString()
+            val cur = parseApps(p[K.APPS])
+            val next = if (cur.any { it.id == a.id }) cur.filter { it.id != a.id } else cur + a
+            p[K.APPS] = encodeApps(next)
+        }
+    }
+
+    suspend fun removeApp(id: String) {
+        ctx.ds.edit { p ->
+            val cur = parseApps(p[K.APPS])
+            p[K.APPS] = encodeApps(cur.filter { it.id != id })
+        }
+    }
+
+    suspend fun setAppFolder(id: String, folder: String) {
+        val f = folder.trim().take(20)
+        ctx.ds.edit { p ->
+            val cur = parseApps(p[K.APPS])
+            p[K.APPS] = encodeApps(cur.map { if (it.id == id) it.copy(folder = f) else it })
         }
     }
 
@@ -119,8 +157,8 @@ class Store(private val ctx: Context) {
     }
 
     // ---- macro
-    val macros: Flow<List<Macro>> = ctx.ds.data.map { p ->
-        objs(p[K.MACROS]).map { o ->
+    private fun parseMacros(raw: String?): List<Macro> =
+        objs(raw).map { o ->
             val st = o.optJSONArray("steps")
             Macro(
                 id = o.optString("id"),
@@ -130,20 +168,42 @@ class Store(private val ctx: Context) {
                 repeat = o.optInt("repeat", 1).coerceIn(1, 50),
             )
         }
-    }
+
+    private fun encodeMacros(l: List<Macro>): String =
+        JSONArray(l.map {
+            JSONObject()
+                .put("id", it.id)
+                .put("name", it.name)
+                .put("folder", it.folder)
+                .put("repeat", it.repeat)
+                .put("steps", JSONArray(it.steps.map { s -> s.toJson() }))
+        }).toString()
+
+    val macros: Flow<List<Macro>> = ctx.ds.data.map { p -> parseMacros(p[K.MACROS]) }
 
     suspend fun setMacros(l: List<Macro>) {
-        ctx.ds.edit { p ->
-            p[K.MACROS] = JSONArray(l.map {
-                JSONObject()
-                    .put("id", it.id)
-                    .put("name", it.name)
-                    .put("folder", it.folder)
-                    .put("repeat", it.repeat)
-                    .put("steps", JSONArray(it.steps.map { s -> s.toJson() }))
-            }).toString()
-        }
+        ctx.ds.edit { p -> p[K.MACROS] = encodeMacros(l) }
         cleanupUnusedSounds(l)
+    }
+
+    suspend fun upsertMacro(m: Macro) {
+        var result: List<Macro> = emptyList()
+        ctx.ds.edit { p ->
+            val cur = parseMacros(p[K.MACROS])
+            result = if (cur.any { it.id == m.id }) cur.map { if (it.id == m.id) m else it } else cur + m
+            p[K.MACROS] = encodeMacros(result)
+        }
+        cleanupUnusedSounds(result)
+    }
+
+    suspend fun deleteMacro(id: String) {
+        var result: List<Macro> = emptyList()
+        ctx.ds.edit { p ->
+            val cur = parseMacros(p[K.MACROS])
+            result = cur.filter { it.id != id }
+            p[K.MACROS] = encodeMacros(result)
+        }
+        cleanupUnusedSounds(result)
     }
 
     // ---- trackpad
@@ -260,7 +320,7 @@ class Store(private val ctx: Context) {
                     val x = a.optJSONObject(i) ?: return@mapNotNull null
                     val id = x.optString("id")
                     val name = x.optString("name")
-                    if (id.isBlank() || name.isBlank()) null else AppItem(id, name, x.optString("icon"))
+                    if (id.isBlank() || name.isBlank()) null else AppItem(id, name, x.optString("icon"), x.optString("folder"))
                 }
             }
             val newHotkeys = o.optJSONArray("hotkeys")?.let { a ->

@@ -38,7 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.MusicNote
@@ -116,8 +116,8 @@ private data class NavItem(val label: String, val icon: ImageVector)
 
 private val NAV = listOf(
     NavItem("Musik", Icons.Default.MusicNote),
-    NavItem("Aplikasi", Icons.Default.Apps),
-    NavItem("Tools", Icons.Default.Build),
+    NavItem("Launcher", Icons.Default.Apps),
+    NavItem("Shortcut", Icons.Default.Bolt),
     NavItem("Pad", Icons.Default.TouchApp),
     NavItem("PC", Icons.Default.Computer),
 )
@@ -337,7 +337,7 @@ private fun CompactBottomNavBar() {
                 Text(
                     n.label,
                     color = if (selected) Bg else Muted,
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     softWrap = false,
@@ -477,9 +477,9 @@ private fun MainScreen() {
                 }
                 val screenH = LocalConfiguration.current.screenHeightDp
                 val portraitScreenMax = if (hideNav) {
-                    if (screenH >= 800) 215.dp else 160.dp
+                    if (screenH >= 800) 205.dp else 155.dp
                 } else {
-                    280.dp
+                    if (screenH >= 800) 232.dp else 196.dp
                 }
                 Column(mod) {
                     if (screenOn) {
@@ -546,7 +546,21 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
     val btnIcon = if (narrow) 16.dp else if (compact) 18.dp else 19.dp
     val btnGap = if (narrow) 5.dp else 6.dp
 
+    val statusColor = when (st) {
+        is Conn.Online -> Good
+        is Conn.Connecting -> Muted
+        else -> Danger
+    }
+
     Row(topMod, verticalAlignment = Alignment.CenterVertically) {
+        // Lampu indikator status koneksi PC saja (tanpa nama device / teks status)
+        Box(
+            Modifier
+                .padding(end = if (narrow) 7.dp else 9.dp)
+                .size(if (narrow) 8.dp else if (compact) 8.5.dp else 9.5.dp)
+                .clip(CircleShape)
+                .background(statusColor),
+        )
         Text(
             pageTitle,
             color = Ink,

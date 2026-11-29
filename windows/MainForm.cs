@@ -228,7 +228,7 @@ sealed class MainForm : Form
         };
         verBadge.Controls.Add(new Label
         {
-            Text = "v16.1", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+            Text = "v16.2", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI Semibold", 8.2f), ForeColor = Muted, BackColor = Panel,
         });
         status.AutoSize = false;
@@ -358,7 +358,7 @@ sealed class MainForm : Form
 
         // ---- System Tray
         tray.Icon = Icon;
-        tray.Text = "PC Remote v16.1";
+        tray.Text = "PC Remote v16.2";
         tray.Visible = true;
         var menu = new ContextMenuStrip();
         menu.Items.Add("Buka", null, (_, _) => ShowWindow());
@@ -490,7 +490,7 @@ sealed class MainForm : Form
         var names = server.ConnectedNames();
         status.Text = names.Count > 0 ? "●  " + string.Join(", ", names) : "●  Siap";
         status.ForeColor = names.Count > 0 ? Good : Muted;
-        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v16.1";
+        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v16.2";
         var p = pin.Pin;
         pinLabel.Text = p.Length == 6 ? p.Insert(3, " ") : p;
         UpdateAddr();

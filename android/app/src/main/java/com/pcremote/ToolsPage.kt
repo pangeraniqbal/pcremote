@@ -1,10 +1,8 @@
 package com.pcremote
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,20 +11,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
@@ -97,14 +98,16 @@ import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -356,7 +359,7 @@ private fun detectDeck(act: ActiveAppInfo): DeckProfile {
     return windowsDeck
 }
 
-private val TABS = listOf("Pintasan", "Deck")
+private val TABS = listOf("Tools", "Deck")
 
 @Composable
 fun ToolsPage() {
@@ -371,7 +374,7 @@ fun ToolsPage() {
                 else -> AppsDeckTab()
             }
         }
-        // Navigasi tab di bawah agar mudah dijangkau satu tangan (Pintasan di kiri, Deck di kanan)
+        // Navigasi tab di bawah agar mudah dijangkau satu tangan (Tools di kiri, Deck di kanan)
         Row(
             Modifier
                 .fillMaxWidth()
@@ -624,32 +627,6 @@ private fun AppsDeckTab() {
 }
 
 @Composable
-private fun SectionTitle(title: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(title, color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        if (actionLabel != null && onAction != null) {
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Surf)
-                    .clickable(onClick = onAction)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(Icons.Default.Add, null, tint = Ink, modifier = Modifier.size(14.dp))
-                Text(actionLabel, color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
 private fun CompactActionBtn(
     label: String,
     icon: ImageVector,
@@ -657,8 +634,6 @@ private fun CompactActionBtn(
     active: Boolean = false,
     danger: Boolean = false,
     compact: Boolean = false,
-    sub: String? = null,
-    onLong: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
@@ -666,37 +641,27 @@ private fun CompactActionBtn(
     val fg = if (active) Bg else if (danger) Danger else Ink
     Column(
         modifier
-            .height(if (compact) 66.dp else 74.dp)
-            .clip(RoundedCornerShape(if (compact) 16.dp else 18.dp))
+            .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
             .background(bg)
-            .combinedClickable(
-                onClick = {
-                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                },
-                onLongClick = onLong?.let { f ->
-                    {
-                        hf.performHapticFeedback(HapticFeedbackType.LongPress)
-                        f()
-                    }
-                },
-            )
-            .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = if (compact) 6.dp else 8.dp),
+            .clickable {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = if (compact) 3.dp else 6.dp, vertical = if (compact) 4.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
-        Spacer(Modifier.height(4.dp))
+        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 17.dp else 21.dp))
+        Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
         Text(
-            label, color = fg, fontSize = if (compact) 11.sp else 12.sp, fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            label,
+            color = fg,
+            fontSize = if (compact) 10.sp else 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        if (sub != null) {
-            Text(
-                sub, color = if (active) Bg.copy(alpha = 0.7f) else Muted, fontSize = 10.sp,
-                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
 
@@ -704,170 +669,170 @@ private fun CompactActionBtn(
 private fun ShortcutsTab() {
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
     val keys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
-    val scope = rememberCoroutineScope()
     val wide = isWideLayout()
     val narrow = isNarrowPane()
+    val compact = isCompactChrome()
+    var showHotkeys by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Hotkey?>(null) }
     var creating by remember { mutableStateOf(false) }
     val micOff = audio.mic == "off"
+    val tight = narrow || compact
 
-    val navCard: @Composable () -> Unit = {
-        SectionTitle("Navigasi & Jendela")
+    val navCard: @Composable (Modifier) -> Unit = { cardMod ->
+        val pad = if (narrow) 7.dp else if (compact) 9.dp else 12.dp
+        val gap = if (narrow) 5.dp else if (compact) 7.dp else 10.dp
         Column(
-            Modifier
+            cardMod
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(if (narrow) 18.dp else 22.dp))
                 .background(Surf)
-                .padding(if (narrow) 9.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
+                .padding(pad),
+            verticalArrangement = Arrangement.spacedBy(gap),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)) {
-                NavTextKey("Switch window", Icons.Default.FlipToFront, Modifier.weight(1f), compact = narrow) {
+            Row(Modifier.weight(0.85f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                NavTextKey(if (narrow) "Window" else "Switch window", Icons.Default.FlipToFront, Modifier.weight(1f).fillMaxHeight(), compact = tight) {
                     Core.conn.combo("Tab", "alt")
                 }
-                NavTextKey("Switch tab", Icons.Default.Tab, Modifier.weight(1f), compact = narrow) {
+                NavTextKey(if (narrow) "Tab" else "Switch tab", Icons.Default.Tab, Modifier.weight(1f).fillMaxHeight(), compact = tight) {
                     Core.conn.combo("Tab", "ctrl")
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)) {
-                    Spacer(Modifier.weight(1f))
-                    NavKey(Icons.Default.KeyboardArrowUp, Modifier.weight(1.25f), compact = narrow) { Core.conn.combo("Up") }
-                    Spacer(Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)) {
-                    NavKey(Icons.Default.KeyboardArrowLeft, Modifier.weight(1f), compact = narrow) { Core.conn.combo("Left") }
-                    NavKey(Icons.Default.KeyboardReturn, Modifier.weight(1.25f), primary = true, compact = narrow) { Core.conn.combo("Enter") }
-                    NavKey(Icons.Default.KeyboardArrowRight, Modifier.weight(1f), compact = narrow) { Core.conn.combo("Right") }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)) {
-                    Spacer(Modifier.weight(1f))
-                    NavKey(Icons.Default.KeyboardArrowDown, Modifier.weight(1.25f), compact = narrow) { Core.conn.combo("Down") }
-                    Spacer(Modifier.weight(1f))
-                }
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Spacer(Modifier.weight(1f))
+                NavKey(Icons.Default.KeyboardArrowUp, Modifier.weight(1.25f).fillMaxHeight(), compact = tight) { Core.conn.combo("Up") }
+                Spacer(Modifier.weight(1f))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 8.dp)) {
-                NavTextKey("All windows", Icons.Default.Dashboard, Modifier.weight(1.18f), compact = narrow) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                NavKey(Icons.Default.KeyboardArrowLeft, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("Left") }
+                NavKey(Icons.Default.KeyboardReturn, Modifier.weight(1.25f).fillMaxHeight(), primary = true, compact = tight) { Core.conn.combo("Enter") }
+                NavKey(Icons.Default.KeyboardArrowRight, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("Right") }
+            }
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Spacer(Modifier.weight(1f))
+                NavKey(Icons.Default.KeyboardArrowDown, Modifier.weight(1.25f).fillMaxHeight(), compact = tight) { Core.conn.combo("Down") }
+                Spacer(Modifier.weight(1f))
+            }
+            Row(Modifier.weight(0.85f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else gap)) {
+                NavTextKey(if (narrow) "Semua" else "All windows", Icons.Default.Dashboard, Modifier.weight(1.15f).fillMaxHeight(), compact = tight) {
                     Core.conn.combo("Tab", "win")
                 }
-                NavTextKey("Desktop", Icons.Default.DesktopWindows, Modifier.weight(1f), compact = narrow) {
+                NavTextKey("Desktop", Icons.Default.DesktopWindows, Modifier.weight(1f).fillMaxHeight(), compact = tight) {
                     Core.conn.combo("D", "win")
                 }
-                NavTextKey("Tutup", Icons.Default.Close, Modifier.weight(0.82f), danger = true, compact = narrow) {
+                NavTextKey("Tutup", Icons.Default.Close, Modifier.weight(0.85f).fillMaxHeight(), danger = true, compact = tight) {
                     Core.conn.combo("F4", "alt")
                 }
             }
         }
     }
 
-    val mediaMicSection: @Composable () -> Unit = {
-        SectionTitle("Layar & Mikrofon")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)) {
-            CompactActionBtn(
-                label = if (micOff) "Mic Mati" else "Mikrofon",
-                icon = if (micOff) Icons.Default.MicOff else Icons.Default.Mic,
-                modifier = Modifier.weight(1f),
-                active = micOff,
-                compact = narrow,
-            ) { Core.conn.send("mic.toggle") }
-            CompactActionBtn(
-                label = "Snip Layar",
-                icon = Icons.Default.Crop,
-                modifier = Modifier.weight(1f),
-                compact = narrow,
-            ) { Core.conn.combo("S", "win", "shift") }
-            CompactActionBtn(
-                label = "Record",
-                icon = Icons.Default.FiberManualRecord,
-                modifier = Modifier.weight(1f),
-                compact = narrow,
-            ) { Core.conn.combo("R", "win", "alt") }
-        }
-    }
-
-    val editSection: @Composable () -> Unit = {
-        SectionTitle("Edit Cepat")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 8.dp)) {
-            CompactActionBtn("Copy", Icons.Default.ContentCopy, Modifier.weight(1f), compact = narrow) { Core.conn.combo("C", "ctrl") }
-            CompactActionBtn("Paste", Icons.Default.ContentPaste, Modifier.weight(1f), compact = narrow) { Core.conn.combo("V", "ctrl") }
-            CompactActionBtn("Undo", Icons.Default.Undo, Modifier.weight(1f), compact = narrow) { Core.conn.combo("Z", "ctrl") }
-            CompactActionBtn("Redo", Icons.Default.Redo, Modifier.weight(1f), compact = narrow) { Core.conn.combo("Y", "ctrl") }
-        }
-    }
-
-    val customHotkeysSection: @Composable () -> Unit = {
-        SectionTitle("Hotkey Kustom", actionLabel = "Hotkey baru") { creating = true }
-        if (keys.isEmpty()) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Surf)
-                    .clickable { creating = true }
-                    .padding(vertical = 18.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.Add, null, tint = Muted, modifier = Modifier.size(18.dp))
-                    Text("Tambah tombol pintasan kustom", color = Muted, fontSize = 13.sp)
-                }
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                keys.chunked(2).forEach { rowItems ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rowItems.forEach { h ->
-                            CompactActionBtn(
-                                label = h.label,
-                                icon = Icons.Default.Keyboard,
-                                modifier = Modifier.weight(1f),
-                                compact = narrow,
-                                sub = comboText(h.mods, h.key),
-                                onLong = { editing = h },
-                            ) {
-                                Core.conn.combo(h.key, *h.mods.toTypedArray())
-                            }
-                        }
-                        if (rowItems.size == 1) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-    }
+    val hotkeyLabel = if (keys.isNotEmpty() && !narrow) "Hotkey (${keys.size})" else "Hotkey"
 
     if (wide) {
         Row(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(top = 4.dp, bottom = 4.dp),
+            Modifier.fillMaxSize().padding(top = 4.dp, bottom = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
         ) {
-            Column(Modifier.weight(1.05f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                navCard()
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                mediaMicSection()
-                editSection()
-                customHotkeysSection()
+            navCard(Modifier.weight(1.1f).fillMaxHeight())
+            Column(
+                Modifier.weight(0.95f).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactActionBtn(
+                        label = if (micOff) "Mic Mati" else "Mikrofon",
+                        icon = if (micOff) Icons.Default.MicOff else Icons.Default.Mic,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        active = micOff,
+                        compact = true,
+                    ) { Core.conn.send("mic.toggle") }
+                    CompactActionBtn(
+                        label = "Snip",
+                        icon = Icons.Default.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        compact = true,
+                    ) { Core.conn.combo("S", "win", "shift") }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactActionBtn(
+                        label = "Record",
+                        icon = Icons.Default.FiberManualRecord,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        compact = true,
+                    ) { Core.conn.combo("R", "win", "alt") }
+                    CompactActionBtn(
+                        label = hotkeyLabel,
+                        icon = Icons.Default.Keyboard,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        active = showHotkeys,
+                        compact = true,
+                    ) { showHotkeys = true }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactActionBtn("Copy", Icons.Default.ContentCopy, Modifier.weight(1f).fillMaxHeight(), compact = true) { Core.conn.combo("C", "ctrl") }
+                    CompactActionBtn("Paste", Icons.Default.ContentPaste, Modifier.weight(1f).fillMaxHeight(), compact = true) { Core.conn.combo("V", "ctrl") }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactActionBtn("Undo", Icons.Default.Undo, Modifier.weight(1f).fillMaxHeight(), compact = true) { Core.conn.combo("Z", "ctrl") }
+                    CompactActionBtn("Redo", Icons.Default.Redo, Modifier.weight(1f).fillMaxHeight(), compact = true) { Core.conn.combo("Y", "ctrl") }
+                }
             }
         }
     } else {
+        // Portrait & Mode Tampil Layar (Portrait / Landscape 40%): semua tombol pas 1 layar tanpa scroll & tanpa judul bagian
+        val rowH = if (narrow) 44.dp else if (compact) 54.dp else 70.dp
+        val vGap = if (narrow) 6.dp else if (compact) 8.dp else 12.dp
+        val hGap = if (narrow) 5.dp else 8.dp
         Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(top = 4.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxSize().padding(top = if (narrow) 2.dp else 4.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(vGap),
         ) {
-            mediaMicSection()
-            navCard()
-            editSection()
-            customHotkeysSection()
+            Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(hGap)) {
+                CompactActionBtn(
+                    label = if (micOff) "Mic Mati" else (if (narrow) "Mic" else "Mikrofon"),
+                    icon = if (micOff) Icons.Default.MicOff else Icons.Default.Mic,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    active = micOff,
+                    compact = tight,
+                ) { Core.conn.send("mic.toggle") }
+                CompactActionBtn(
+                    label = "Snip",
+                    icon = Icons.Default.Crop,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    compact = tight,
+                ) { Core.conn.combo("S", "win", "shift") }
+                CompactActionBtn(
+                    label = if (narrow) "Rec" else "Record",
+                    icon = Icons.Default.FiberManualRecord,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    compact = tight,
+                ) { Core.conn.combo("R", "win", "alt") }
+                CompactActionBtn(
+                    label = hotkeyLabel,
+                    icon = Icons.Default.Keyboard,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    active = showHotkeys,
+                    compact = tight,
+                ) { showHotkeys = true }
+            }
+            navCard(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(hGap)) {
+                CompactActionBtn("Copy", Icons.Default.ContentCopy, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("C", "ctrl") }
+                CompactActionBtn("Paste", Icons.Default.ContentPaste, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("V", "ctrl") }
+                CompactActionBtn("Undo", Icons.Default.Undo, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("Z", "ctrl") }
+                CompactActionBtn("Redo", Icons.Default.Redo, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("Y", "ctrl") }
+            }
         }
+    }
+
+    if (showHotkeys) {
+        CustomHotkeysDialog(
+            keys = keys,
+            onTrigger = { h -> Core.conn.combo(h.key, *h.mods.toTypedArray()) },
+            onEdit = { h -> editing = h },
+            onAdd = { creating = true },
+            onDismiss = { showHotkeys = false },
+        )
     }
 
     if (creating || editing != null) {
@@ -875,11 +840,11 @@ private fun ShortcutsTab() {
         HotkeyDialog(
             initial = cur,
             onSave = { h ->
-                scope.launch { Core.store.setHotkeys(if (cur != null) keys.map { if (it == cur) h else it } else keys + h) }
+                Core.scope.launch { Core.store.setHotkeys(if (cur != null) keys.map { if (it == cur) h else it } else keys + h) }
                 creating = false; editing = null
             },
             onDelete = if (cur != null) ({
-                scope.launch { Core.store.setHotkeys(keys.filter { it != cur }) }
+                Core.scope.launch { Core.store.setHotkeys(keys.filter { it != cur }) }
                 creating = false; editing = null
             }) else null,
             onDismiss = { creating = false; editing = null },
@@ -888,13 +853,93 @@ private fun ShortcutsTab() {
 }
 
 @Composable
+private fun CustomHotkeysDialog(
+    keys: List<Hotkey>,
+    onTrigger: (Hotkey) -> Unit,
+    onEdit: (Hotkey) -> Unit,
+    onAdd: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val hf = LocalHapticFeedback.current
+    val landscape = isLandscape()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Hotkey Kustom", modifier = Modifier.weight(1f))
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink)
+                        .clickable(onClick = onAdd)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(Icons.Default.Add, null, tint = Bg, modifier = Modifier.size(15.dp))
+                    Text("Baru", color = Bg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        text = {
+            if (keys.isEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Surf2)
+                        .clickable(onClick = onAdd)
+                        .padding(vertical = 22.dp, horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Add, null, tint = Muted, modifier = Modifier.size(18.dp))
+                        Text("Tambah hotkey kustom", color = Muted, fontSize = 13.sp)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = if (landscape) 200.dp else 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(keys) { h ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTrigger(h)
+                                }
+                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Default.Keyboard, null, tint = Ink, modifier = Modifier.size(19.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(h.label, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(comboText(h.mods, h.key), color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { onEdit(h) }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.Edit, "Ubah hotkey", tint = Muted, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Tutup") } },
+    )
+}
+
+@Composable
 private fun NavTextKey(label: String, icon: ImageVector, modifier: Modifier, danger: Boolean = false, compact: Boolean = false, onClick: () -> Unit) {
     val hf = LocalHapticFeedback.current
     val fg = if (danger) Danger else Ink
     Row(
         modifier
-            .height(if (compact) 40.dp else 44.dp)
-            .clip(RoundedCornerShape(if (compact) 12.dp else 14.dp))
+            .clip(RoundedCornerShape(if (compact) 11.dp else 14.dp))
             .background(Surf2)
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -917,8 +962,7 @@ private fun NavKey(icon: ImageVector, modifier: Modifier, primary: Boolean = fal
     val fg = if (primary) Bg else Ink
     Column(
         modifier
-            .height(if (compact) 44.dp else 52.dp)
-            .clip(RoundedCornerShape(if (compact) 14.dp else 16.dp))
+            .clip(RoundedCornerShape(if (compact) 12.dp else 16.dp))
             .background(bg)
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -927,6 +971,6 @@ private fun NavKey(icon: ImageVector, modifier: Modifier, primary: Boolean = fal
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 22.dp else 26.dp))
+        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 19.dp else 26.dp))
     }
 }

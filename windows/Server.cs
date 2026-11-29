@@ -146,11 +146,15 @@ sealed class RemoteServer : IDisposable
         try { SystemEvents.PowerModeChanged += OnPowerModeChanged; } catch { }
         try { NetworkChange.NetworkAddressChanged += OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged; } catch { }
+        Soundboard.StateChanged += OnSoundState;
         _ = Task.Run(AcceptLoop);
         _ = Task.Run(DiscoveryLoop);
         _ = Task.Run(StateLoop);
         _ = Task.Run(MixerLoop);
     }
+
+    void OnSoundState(bool playing, string id, string name, int durMs) =>
+        Broadcast(new { t = "sound.state", playing, id, name, durMs });
 
     CancellationToken CurrentNetToken()
     {
@@ -873,9 +877,10 @@ sealed class RemoteServer : IDisposable
             {
                 var sid = J.Str(r, "id") ?? "";
                 int vol = J.Int(r, "vol", 100);
+                var sname = J.Str(r, "name");
                 _ = Task.Run(() =>
                 {
-                    var (ok, err) = Soundboard.Play(sid, vol);
+                    var (ok, err) = Soundboard.Play(sid, vol, sname);
                     if (!ok && err != null) _ = SendAsync(c, new { t = "err", msg = err });
                 });
                 break;
@@ -1223,6 +1228,7 @@ sealed class RemoteServer : IDisposable
         try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
         try { NetworkChange.NetworkAddressChanged -= OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
+        Soundboard.StateChanged -= OnSoundState;
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
         audioStream.Dispose();

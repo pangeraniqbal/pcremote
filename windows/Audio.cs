@@ -587,6 +587,12 @@ static class Soundboard
     static readonly object Gate = new();
     static ClipHandle? current;
     static long playGen;
+    public static event Action<bool, string, string, int>? StateChanged;
+
+    static void EmitState(bool playing, string id, string name, int durMs)
+    {
+        try { StateChanged?.Invoke(playing, id, name, durMs); } catch { }
+    }
 
     sealed class ClipHandle
     {
@@ -668,11 +674,13 @@ static class Soundboard
         catch { return null; }
     }
 
-    public static (bool Ok, string? Err) Play(string? idOrPath, int volumePct = 100)
+    public static (bool Ok, string? Err) Play(string? idOrPath, int volumePct = 100, string? label = null)
     {
         string? path = ResolvePath(idOrPath);
         if (path == null) return (false, "File suara belum tersedia di PC");
         float vol = Math.Clamp(volumePct, 0, 100) / 100f;
+        string cid = CleanId(idOrPath);
+        string clipName = !string.IsNullOrWhiteSpace(label) ? label.Trim() : (Path.GetFileNameWithoutExtension(path) ?? "Suara");
 
         // Monofonik ber-generasi: langsung hentikan suara lama dan cegah suara double/bertumpuk saat ditekan cepat
         long myGen = Interlocked.Increment(ref playGen);
@@ -693,6 +701,9 @@ static class Soundboard
             {
                 reader = new MediaFoundationReader(path);
             }
+
+            int durMs = 0;
+            try { durMs = (int)Math.Clamp(reader.TotalTime.TotalMilliseconds, 0, 3_600_000); } catch { }
 
             ISampleProvider provider = reader.ToSampleProvider();
             if (reader is not AudioFileReader)
@@ -727,16 +738,27 @@ static class Soundboard
 
             output.PlaybackStopped += (_, _) =>
             {
-                lock (Gate) { if (ReferenceEquals(current, handle)) current = null; }
+                bool wasCurrent = false;
+                lock (Gate)
+                {
+                    if (ReferenceEquals(current, handle))
+                    {
+                        current = null;
+                        wasCurrent = true;
+                    }
+                }
+                if (wasCurrent) EmitState(false, "", "", 0);
                 _ = Task.Run(handle.DisposeOnce);
             };
             output.Play();
+            EmitState(true, cid, clipName, durMs);
             return (true, null);
         }
         catch (Exception ex)
         {
             try { output?.Dispose(); } catch { }
             try { reader?.Dispose(); } catch { }
+            EmitState(false, "", "", 0);
             return (false, "Gagal memutar suara: " + ex.Message);
         }
     }
@@ -751,5 +773,6 @@ static class Soundboard
             current = null;
         }
         old?.DisposeOnce();
+        EmitState(false, "", "", 0);
     }
 }

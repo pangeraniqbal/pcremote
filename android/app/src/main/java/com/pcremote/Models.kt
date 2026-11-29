@@ -39,7 +39,7 @@ data class MixerItem(
     val dev: String = "",
     val devId: String = "",
 )
-data class AppItem(val id: String, val name: String, val icon: String = "")
+data class AppItem(val id: String, val name: String, val icon: String = "", val folder: String = "")
 data class Hotkey(val label: String, val mods: List<String>, val key: String)
 data class Step(
     val kind: String,                       // launch | url | cmd | key | text | sys | sound | delay
@@ -65,6 +65,13 @@ data class MacroProgress(
     val loop: Int = 1,
     val totalLoops: Int = 1,
     val label: String = "",
+)
+data class SoundProgress(
+    val playing: Boolean = false,
+    val id: String = "",
+    val name: String = "",
+    val durMs: Int = 0,
+    val startedAt: Long = 0L,
 )
 data class Saved(
     val serverId: String,

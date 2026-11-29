@@ -119,6 +119,7 @@ class ConnectionManager(
     val audioStreamMode = MutableStateFlow("")
     val screenStream = MutableStateFlow(false)
     val macroProg = MutableStateFlow(MacroProgress())
+    val soundProg = MutableStateFlow(SoundProgress())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     private val screenClient = ScreenStreamClient(ctx, scope)
@@ -510,6 +511,8 @@ class ConnectionManager(
                             audioPlayer.stop()
                             audioStreamMode.value = ""
                             screenClient.stop(clearFrame = false)
+                            macroProg.value = MacroProgress()
+                            soundProg.value = SoundProgress()
                             stopUdp()
                             if (ws === sock) ws = null
                             releaseLock()
@@ -729,6 +732,20 @@ class ConnectionManager(
                 val sid = o.optString("id")
                 if (sid.isNotBlank()) pcSounds.add(sid)
             }
+            "sound.state" -> {
+                val playing = o.optBoolean("playing")
+                soundProg.value = if (playing) {
+                    SoundProgress(
+                        playing = true,
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        durMs = o.optInt("durMs", 0).coerceAtLeast(0),
+                        startedAt = SystemClock.elapsedRealtime(),
+                    )
+                } else {
+                    SoundProgress()
+                }
+            }
             "err" -> errors.tryEmit(o.optString("msg"))
         }
     }
@@ -941,37 +958,56 @@ class ConnectionManager(
         }
     }
 
-    private fun ensureSoundUploaded(id: String) {
-        val w = ws ?: return
-        if (id.isBlank() || id in pcSounds) return
-        val pair = store.readSoundBase64(id) ?: return
+    private fun ensureSoundUploaded(id: String): Boolean {
+        val w = ws ?: return false
+        if (id.isBlank()) return false
+        if (id in pcSounds) return true
+        val pair = store.readSoundBase64(id)
+        if (pair == null) {
+            errors.tryEmit("File suara tidak ditemukan di HP")
+            return false
+        }
         val payload = JSONObject()
             .put("t", "sound.upload")
             .put("id", id)
             .put("ext", pair.first)
             .put("data", pair.second)
             .toString()
-        if (w.send(payload)) pcSounds.add(id)
+        val ok = w.send(payload)
+        if (ok) pcSounds.add(id)
+        return ok
     }
 
-    fun playSoundTest(id: String, vol: Int = 100) {
+    fun playSoundTest(id: String, vol: Int = 100, name: String = "") {
         if (id.isBlank()) return
+        if (ws == null) {
+            errors.tryEmit("Belum terhubung ke PC")
+            return
+        }
         scope.launch(Dispatchers.IO) {
-            ensureSoundUploaded(id)
+            if (!ensureSoundUploaded(id)) return@launch
             send("sound.play") {
                 put("id", id)
                 put("vol", vol.coerceIn(0, 100))
+                if (name.isNotBlank()) put("name", name)
             }
         }
     }
 
-    fun stopSounds() = send("sound.stop")
+    fun stopSounds() {
+        soundProg.value = SoundProgress()
+        send("sound.stop")
+    }
 
     fun macroRun(m: Macro) {
-        // Jalur instan soundboard: 1 langkah suara langsung diputar polifonik tanpa mengganggu macro lain
+        if (ws == null) {
+            errors.tryEmit("Belum terhubung ke PC")
+            return
+        }
+        // Jalur instan soundboard: 1 langkah suara langsung diputar monofonik & tampil di progres bar suara
         if (m.steps.size == 1 && m.steps[0].kind == "sound" && m.repeat == 1) {
             val s = m.steps[0]
-            playSoundTest(s.v, s.ms)
+            playSoundTest(s.v, s.ms, m.name.ifBlank { s.name })
             return
         }
         val hasSound = m.steps.any { it.kind == "sound" && it.v.isNotBlank() && it.v !in pcSounds }
@@ -985,7 +1021,7 @@ class ConnectionManager(
         } else {
             scope.launch(Dispatchers.IO) {
                 for (s in m.steps) {
-                    if (s.kind == "sound") ensureSoundUploaded(s.v)
+                    if (s.kind == "sound" && s.v.isNotBlank()) ensureSoundUploaded(s.v)
                 }
                 send("macro.run") {
                     put("id", m.id)
@@ -999,6 +1035,7 @@ class ConnectionManager(
 
     fun macroCancel() {
         macroProg.value = MacroProgress()
+        soundProg.value = SoundProgress()
         send("macro.cancel")
     }
 }

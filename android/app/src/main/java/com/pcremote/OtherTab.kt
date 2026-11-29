@@ -17,11 +17,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -78,12 +80,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-// ============================================================ App Volume Mixer (Real-Time Semua Output, tampil di bawah Volume Musik)
+// ============================================================ Pop-up Volume Mixer Aplikasi (Real-Time Semua Output)
 @Composable
-fun AppMixerPanel(narrow: Boolean = false) {
+fun AppMixerDialog(onDismiss: () -> Unit) {
     val c = Core.conn
     val st by c.state.collectAsStateWithLifecycle()
     val items by c.mixer.collectAsStateWithLifecycle()
+    val landscape = isLandscape()
 
     LaunchedEffect(st) {
         if (st is Conn.Online) c.watchMixer(true)
@@ -93,25 +96,34 @@ fun AppMixerPanel(narrow: Boolean = false) {
         onDispose { c.watchMixer(false) }
     }
 
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
-    ) {
-        if (items.isEmpty()) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Surf)
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Volume Aplikasi") },
+        text = {
+            if (items.isEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Surf2)
+                        .padding(horizontal = 14.dp, vertical = 18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.sp)
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = if (landscape) 200.dp else 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(items, key = { "${it.name}_${it.devId}" }) { m ->
+                        MixerRow(m, narrow = landscape)
+                    }
+                }
             }
-        } else {
-            items.forEach { m -> key("${m.name}_${m.devId}") { MixerRow(m, narrow = narrow) } }
-        }
-    }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Tutup") } },
+    )
 }
 
 @Composable
@@ -132,7 +144,7 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolea
         }
     }
 
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (narrow) 6.dp else 8.dp)) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf2).padding(horizontal = 12.dp, vertical = if (narrow) 6.dp else 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(m.name, color = Ink, fontWeight = FontWeight.Medium, fontSize = if (narrow) 13.sp else 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -140,9 +152,9 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolea
                     Text(m.dev, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Text("${shown.toInt()}%", color = Muted, fontSize = if (narrow) 12.sp else 13.sp)
-            IconButton(onClick = { c.mixerSet(m, mute = !m.muted) }, modifier = if (narrow) Modifier.size(36.dp) else Modifier) {
-                Icon(if (m.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (m.muted) Danger else Ink)
+            Text("${shown.toInt()}%", color = Muted, fontSize = 12.sp)
+            IconButton(onClick = { c.mixerSet(m, mute = !m.muted) }, modifier = Modifier.size(36.dp)) {
+                Icon(if (m.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (m.muted) Danger else Ink, modifier = Modifier.size(20.dp))
             }
         }
         Slider(
@@ -180,9 +192,18 @@ private val SYS_ACTIONS = listOf(
 
 private val QUICK_FOLDERS = listOf("Soundboard", "Kerja", "Coding", "Media", "Gaming")
 
+private fun normalizeUrl(raw: String): String {
+    val t = raw.trim()
+    if (t.isEmpty()) return ""
+    return if (t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true)) t else "https://$t"
+}
+
 private fun validStep(s: Step): Boolean = when (s.kind) {
     "launch" -> s.v.isNotBlank()
-    "url" -> s.v.startsWith("http://") || s.v.startsWith("https://")
+    "url" -> {
+        val u = s.v.trim()
+        u.isNotEmpty() && u != "http://" && u != "https://"
+    }
     "text" -> s.v.isNotEmpty()
     "key" -> canonicalKey(s.key) != null
     "cmd" -> s.v.isNotBlank()
@@ -209,11 +230,10 @@ private fun stepLabel(s: Step): String = when (s.kind) {
 /**
  * Host layar penuh Macro Editor yang dirender langsung di dalam MainActivity (bukan Dialog)
  * sehingga bebas dari pergeseran camera cutout / potongan sisi kanan pada mode landscape.
+ * Penyimpanan berjalan di Core.scope secara atomik agar TIDAK PERNAH ter-cancel saat editor ditutup.
  */
 @Composable
 fun MacroEditorHost() {
-    val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
-    val scope = rememberCoroutineScope()
     val cur = Core.editingMacro.value
     fun close() {
         Core.macroEditorOpen.value = false
@@ -223,13 +243,13 @@ fun MacroEditorHost() {
         MacroEditorScreen(
             initial = cur,
             onSave = { m ->
-                scope.launch {
-                    Core.store.setMacros(if (macros.any { it.id == m.id }) macros.map { if (it.id == m.id) m else it } else macros + m)
-                }
+                Core.scope.launch { Core.store.upsertMacro(m) }
+                Core.toasts.tryEmit("Macro \"${m.name}\" tersimpan")
                 close()
             },
             onDelete = if (cur != null) ({
-                scope.launch { Core.store.setMacros(macros.filter { it.id != cur.id }) }
+                Core.scope.launch { Core.store.deleteMacro(cur.id) }
+                Core.toasts.tryEmit("Macro dihapus")
                 close()
             }) else null,
             onDismiss = ::close,
@@ -393,15 +413,29 @@ private fun MacroEditorScreen(initial: Macro?, onSave: (Macro) -> Unit, onDelete
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 onClick = {
                     val clean = steps.map { it.step }.filter { validStep(it) }.map { st ->
-                        if (st.kind == "key") st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods)) else st
+                        when (st.kind) {
+                            "key" -> st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods))
+                            "url" -> st.copy(v = normalizeUrl(st.v))
+                            else -> st
+                        }
                     }
-                    onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.ifBlank { "Macro" }, clean, folder.trim(), repeat.coerceIn(1, 50)))
+                    if (clean.isEmpty()) return@Button
+                    val defaultName = clean.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: "Macro"
+                    onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.trim().ifBlank { defaultName }, clean, folder.trim(), repeat.coerceIn(1, 50)))
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Ink, contentColor = Bg,
                     disabledContainerColor = Surf2, disabledContentColor = Muted,
                 ),
             ) { Text("Simpan", maxLines = 1) }
+        }
+        if (steps.isNotEmpty() && !canSave && !importingSound) {
+            Text(
+                "Lengkapi semua langkah yang masih kosong agar tombol Simpan aktif.",
+                color = Danger,
+                fontSize = 11.5.sp,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         }
 
         if (landscape) {
@@ -590,7 +624,7 @@ private fun StepRow(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Ink)
                                     .clickable {
-                                        Core.conn.playSoundTest(s.v, vol)
+                                        Core.conn.playSoundTest(s.v, vol, s.name)
                                         Core.toasts.tryEmit("Memutar ${s.name.ifBlank { "suara" }} di PC…")
                                     },
                                 contentAlignment = Alignment.Center,
