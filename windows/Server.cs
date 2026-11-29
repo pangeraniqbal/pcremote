@@ -148,8 +148,6 @@ sealed class RemoteServer : IDisposable
         try { NetworkChange.NetworkAddressChanged += OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged; } catch { }
         Soundboard.StateChanged += OnSoundState;
-        Soundboard.MicChanged += OnSoundMic;
-        Soundboard.Init(Cfg);
         _ = Task.Run(AcceptLoop);
         _ = Task.Run(DiscoveryLoop);
         _ = Task.Run(StateLoop);
@@ -158,9 +156,6 @@ sealed class RemoteServer : IDisposable
 
     void OnSoundState(bool playing, string id, string name, int durMs) =>
         Broadcast(new { t = "sound.state", playing, id, name, durMs });
-
-    void OnSoundMic(SoundMicSnap s) =>
-        Broadcast(SoundMicMsg(s));
 
     CancellationToken CurrentNetToken()
     {
@@ -908,17 +903,6 @@ sealed class RemoteServer : IDisposable
             case "sound.stop":
                 Soundboard.StopAll();
                 break;
-            case "sound.mic.set":
-            {
-                bool? en = r.TryGetProperty("enabled", out var ev) && (ev.ValueKind == JsonValueKind.True || ev.ValueKind == JsonValueKind.False) ? ev.GetBoolean() : null;
-                bool? mon = r.TryGetProperty("monitor", out var mv) && (mv.ValueKind == JsonValueKind.True || mv.ValueKind == JsonValueKind.False) ? mv.GetBoolean() : null;
-                bool? pt = r.TryGetProperty("passthrough", out var pv) && (pv.ValueKind == JsonValueKind.True || pv.ValueKind == JsonValueKind.False) ? pv.GetBoolean() : null;
-                _ = Task.Run(() => Soundboard.UpdateMicSettings(en, mon, pt));
-                break;
-            }
-            case "sound.mic.refresh":
-                _ = Task.Run(() => Soundboard.RefreshDevices(autoEnableIfFound: true));
-                break;
 
             case "unpair":
             {
@@ -957,11 +941,6 @@ sealed class RemoteServer : IDisposable
     {
         t = "macro.state", running = s.Running, id = s.Id, name = s.Name,
         step = s.Step, totalSteps = s.TotalSteps, loop = s.Loop, totalLoops = s.TotalLoops, label = s.Label,
-    };
-    static object SoundMicMsg(SoundMicSnap s) => new
-    {
-        t = "sound.mic", installed = s.Installed, enabled = s.Enabled, monitor = s.Monitor,
-        passthrough = s.Passthrough, cable = s.CableName, mic = s.MicName, bridge = s.BridgeActive,
     };
 
     static object MixerMsg(List<MixerItem>? items = null)
@@ -1023,7 +1002,6 @@ sealed class RemoteServer : IDisposable
             var a = await Task.Run(AudioController.Snapshot);
             await SendAsync(c, AudioMsg(a));
             await SendAsync(c, new { t = "sounds", ids = Soundboard.CachedIds() });
-            await SendAsync(c, SoundMicMsg(await Task.Run(Soundboard.GetMicStatus)));
             var m = await media.SnapshotAsync();
             await SendAsync(c, MediaMsg(m));
             _ = Task.Run(async () => { try { await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())); } catch { } });
@@ -1266,12 +1244,11 @@ sealed class RemoteServer : IDisposable
         try { NetworkChange.NetworkAddressChanged -= OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
         Soundboard.StateChanged -= OnSoundState;
-        Soundboard.MicChanged -= OnSoundMic;
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
         audioStream.Dispose();
         screenStream.Dispose();
-        Soundboard.Shutdown();
+        Soundboard.StopAll();
         try { listener?.Stop(); } catch { }
         foreach (var c in clients.Values) Kill(c);
     }

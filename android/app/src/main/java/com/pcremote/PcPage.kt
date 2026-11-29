@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,10 +56,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
 private fun radioLabel(state: String, loaded: Boolean): String = when {
-    !loaded && state.isEmpty() -> "Memuat…"
+    !loaded && state.isEmpty() -> "…"
     state == "on" -> "Aktif"
-    state == "off" -> "Nonaktif"
-    else -> "Tidak tersedia"
+    state == "off" -> "Mati"
+    else -> "–"
 }
 
 @Composable
@@ -106,33 +105,32 @@ fun PcPage() {
         Column(
             cardMod
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(Surf)
+                .surfaceCard(18.dp)
                 .padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (narrow) 10.dp else 12.dp),
             verticalArrangement = Arrangement.Center,
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Brightness6, null, tint = Ink, modifier = Modifier.size(if (narrow) 18.dp else 20.dp))
+                Icon(Icons.Default.Brightness6, null, tint = Ink, modifier = Modifier.size(if (narrow) 18.dp else 19.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Kecerahan layar", color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text("Kecerahan", color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                 Text(
                     when {
                         brightOk -> "$displayBright%"
-                        !sys.loaded -> "Memuat…"
-                        else -> "Tidak didukung"
+                        !sys.loaded -> "…"
+                        else -> "–"
                     },
-                    color = Muted, fontSize = if (narrow) 12.sp else 13.sp,
+                    color = Muted, fontSize = if (narrow) 12.sp else 13.sp, fontWeight = FontWeight.Medium,
                 )
             }
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 IconButton(
                     enabled = brightOk,
-                    modifier = if (narrow) Modifier.size(34.dp) else Modifier,
+                    modifier = Modifier.size(if (narrow) 30.dp else 34.dp),
                     onClick = { c.setBrightness((displayBright - 10).coerceIn(0, 100)) },
                 ) {
-                    Icon(Icons.Default.BrightnessLow, "Kurangi kecerahan", tint = if (brightOk) Ink else Line)
+                    Icon(Icons.Default.BrightnessLow, "Kurangi kecerahan", tint = if (brightOk) Ink else Line, modifier = Modifier.size(20.dp))
                 }
-                Slider(
+                CleanSlider(
                     value = if (brightOk) (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()) else 0f,
                     onValueChange = {
                         bdrag = it
@@ -148,15 +146,14 @@ fun PcPage() {
                     },
                     valueRange = 0f..100f,
                     enabled = brightOk,
-                    colors = sliderColors(),
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
                     enabled = brightOk,
-                    modifier = if (narrow) Modifier.size(34.dp) else Modifier,
+                    modifier = Modifier.size(if (narrow) 30.dp else 34.dp),
                     onClick = { c.setBrightness((displayBright + 10).coerceIn(0, 100)) },
                 ) {
-                    Icon(Icons.Default.BrightnessHigh, "Tambah kecerahan", tint = if (brightOk) Ink else Line)
+                    Icon(Icons.Default.BrightnessHigh, "Tambah kecerahan", tint = if (brightOk) Ink else Line, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -192,7 +189,7 @@ fun PcPage() {
 
     val timerCard: @Composable (Modifier) -> Unit = { cardMod ->
         Column(
-            cardMod.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(if (narrow) 10.dp else 12.dp),
+            cardMod.fillMaxWidth().surfaceCard(18.dp).padding(if (narrow) 10.dp else 13.dp),
             verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp, Alignment.CenterVertically),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -367,9 +364,8 @@ fun PcPage() {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(if (narrow) 40.dp else 48.dp)
-                    .clip(RoundedCornerShape(cardRadius))
-                    .background(Surf)
+                    .height(if (narrow) 38.dp else 46.dp)
+                    .surfaceCard(cardRadius)
                     .padding(horizontal = if (narrow) 8.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
@@ -422,8 +418,7 @@ fun PcPage() {
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(cardRadius))
-                        .background(if (wifiOn) Ink else Surf)
+                        .surfaceCard(cardRadius, bg = if (wifiOn) Ink else Surf, showBorder = !wifiOn)
                         .clickable {
                             when {
                                 sys.wifi == "none" -> Core.toasts.tryEmit("Wi-Fi tidak tersedia di PC")
@@ -444,8 +439,7 @@ fun PcPage() {
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(cardRadius))
-                        .background(if (btOn) Ink else Surf)
+                        .surfaceCard(cardRadius, bg = if (btOn) Ink else Surf, showBorder = !btOn)
                         .clickable {
                             if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
                             else c.toggleBluetooth()
@@ -465,8 +459,7 @@ fun PcPage() {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(cardRadius))
-                    .background(Surf)
+                    .surfaceCard(cardRadius)
                     .padding(if (narrow) 8.dp else 10.dp),
                 verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
             ) {
@@ -639,8 +632,7 @@ private fun CompactPcBtn(
     val fg = if (danger) Danger else Ink
     Box(
         modifier
-            .clip(RoundedCornerShape(if (narrow) 14.dp else 18.dp))
-            .background(Surf)
+            .surfaceCard(if (narrow) 14.dp else 16.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

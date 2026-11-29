@@ -1,20 +1,22 @@
 package com.pcremote
 
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderColors
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-// Palet: abu tua + putih. Satu-satunya warna lain: merah lembut (aksi berbahaya) dan hijau (terhubung).
-val Bg = Color(0xFF1B1C1F)
-val Surf = Color(0xFF26282C)
-val Surf2 = Color(0xFF303338)
-val Line = Color(0xFF42454B)
-val Ink = Color(0xFFF2F2F3)
-val Muted = Color(0xFF9A9EA6)
+// Palet Obsidian Monokrom v17 (dioptimalkan untuk layar OLED 120Hz):
+// Lapisan kedalaman halus Bg -> Surf -> Surf2 + hairline CardBorder; aksen warna hanya Good (aktif) & Danger (bahaya).
+val Bg = Color(0xFF131417)
+val Surf = Color(0xFF1C1E23)
+val Surf2 = Color(0xFF272A31)
+val CardBorder = Color(0xFF2D3038)
+val Line = Color(0xFF3C404A)
+val Ink = Color(0xFFF3F4F6)
+val Muted = Color(0xFF9499A4)
 val Danger = Color(0xFFE5736B)
 val Good = Color(0xFF7BD389)
 
@@ -27,7 +29,7 @@ private val scheme = darkColorScheme(
     surfaceContainer = Surf, surfaceContainerHigh = Surf2, surfaceContainerHighest = Surf2,
     primaryContainer = Surf2, onPrimaryContainer = Ink,
     secondaryContainer = Surf2, onSecondaryContainer = Ink,
-    outline = Line, outlineVariant = Line,
+    outline = Line, outlineVariant = CardBorder,
     error = Danger, onError = Bg,
     inverseSurface = Ink, inverseOnSurface = Bg,
 )

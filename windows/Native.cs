@@ -105,14 +105,35 @@ static class Native
     [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
     [DllImport("gdi32.dll")] public static extern bool SetDeviceGammaRamp(IntPtr hDC, ref RAMP lpRamp);
 
-    // ---- Real-time HD screen capture + live cursor overlay ----
+    // ---- Real-time HD screen capture (1:1 BitBlt -> DIBSection) + live cursor overlay ----
     public const int SRCCOPY = 0x00CC0020;
-    public const int STRETCH_DELETESCANS = 3; // COLORONCOLOR (cepat untuk mode gerak)
-    public const int STRETCH_HALFTONE = 4;    // HALFTONE (tajam untuk frame diam)
-    public const int SM_CXCURSOR = 13;
-    public const int SM_CYCURSOR = 14;
+    public const uint DIB_RGB_COLORS = 0;
+    public const uint BI_RGB = 0;
     public const int CURSOR_SHOWING = 0x00000001;
     public const uint DI_NORMAL = 0x0003;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct CURSORINFO
@@ -136,16 +157,12 @@ static class Native
     [DllImport("gdi32.dll", SetLastError = true)]
     public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
 
+    [DllImport("gdi32.dll", SetLastError = true)] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll", SetLastError = true)] public static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll", SetLastError = true)] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
     [DllImport("gdi32.dll", SetLastError = true)]
-    public static extern bool StretchBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, int rop);
+    public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
 
-    [DllImport("gdi32.dll")]
-    public static extern int SetStretchBltMode(IntPtr hdc, int mode);
-
-    [DllImport("gdi32.dll")]
-    public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr lppt);
-
-    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO pci);
     [DllImport("user32.dll")] public static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
     [DllImport("user32.dll")] public static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyHeight, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);

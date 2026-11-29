@@ -2,6 +2,7 @@ package com.pcremote
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -48,12 +49,6 @@ import androidx.compose.material.icons.filled.SpeakerPhone
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -91,7 +86,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
-private val ScreenBackdrop = Color(0xFF0E0F11)
+private val ScreenBackdrop = Color(0xFF0A0B0D)
 
 @Composable
 fun App() {
@@ -252,7 +247,8 @@ private fun ScreenMonitorView(
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xCC1B1C1F))
+                            .background(Color(0xD8131417))
+                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
                             .clickable {
                                 scale = 1f
                                 offset = Offset.Zero
@@ -271,11 +267,12 @@ private fun ScreenMonitorView(
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xB31B1C1F))
+                            .background(Color(0xCC131417))
+                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            if (connState is Conn.Online) "Menyambung ulang…" else "PC terputus",
+                            if (connState is Conn.Online) "Menyambung…" else "Terputus",
                             color = Muted,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -293,7 +290,7 @@ private fun ScreenMonitorView(
                         modifier = Modifier.size(22.dp),
                     )
                     Text(
-                        if (connState is Conn.Online) "Memuat layar PC…" else "Menunggu koneksi PC…",
+                        if (connState is Conn.Online) "Memuat layar…" else "Menunggu PC…",
                         color = Muted,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -304,39 +301,168 @@ private fun ScreenMonitorView(
     }
 }
 
+/** Bottom navigation bar modern & seimbang (mode portrait normal). */
+@Composable
+private fun BottomNavBar() {
+    val hf = LocalHapticFeedback.current
+    Column(Modifier.fillMaxWidth().background(Surf)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(CardBorder))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NAV.forEachIndexed { i, n ->
+                val selected = Core.tab.intValue == i
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            if (Core.tab.intValue != i) {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                Core.tab.intValue = i
+                            }
+                        }
+                        .padding(vertical = 3.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .width(48.dp)
+                            .height(28.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Ink else Color.Transparent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            n.icon,
+                            contentDescription = n.label,
+                            tint = if (selected) Bg else Muted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Text(
+                        n.label,
+                        color = if (selected) Ink else Muted,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Rail samping ramping & konsisten (mode landscape normal tanpa tampil layar). */
+@Composable
+private fun SideNavRail() {
+    val hf = LocalHapticFeedback.current
+    Row(Modifier.fillMaxHeight().background(Surf)) {
+        Column(
+            Modifier
+                .fillMaxHeight()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
+                .width(68.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.SpaceEvenly,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            NAV.forEachIndexed { i, n ->
+                val selected = Core.tab.intValue == i
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            if (Core.tab.intValue != i) {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                Core.tab.intValue = i
+                            }
+                        }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .width(44.dp)
+                            .height(28.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Ink else Color.Transparent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            n.icon,
+                            contentDescription = n.label,
+                            tint = if (selected) Bg else Muted,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Text(
+                        n.label,
+                        color = if (selected) Ink else Muted,
+                        fontSize = 10.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+        Box(Modifier.width(1.dp).fillMaxHeight().background(CardBorder))
+    }
+}
+
+/** Navbar ikon-saja ultra-ramping khusus mode tampil layar (portrait & panel kiri landscape). */
 @Composable
 private fun CompactBottomNavBar(portrait: Boolean = false) {
+    val hf = LocalHapticFeedback.current
     val insetSides = if (portrait) {
         WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
     } else {
         WindowInsetsSides.Start + WindowInsetsSides.Bottom
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(Surf)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(insetSides))
-            .padding(horizontal = if (portrait) 10.dp else 6.dp, vertical = if (portrait) 6.dp else 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (portrait) 6.dp else 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        NAV.forEachIndexed { i, n ->
-            val selected = Core.tab.intValue == i
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(if (portrait) 36.dp else 30.dp)
-                    .clip(RoundedCornerShape(if (portrait) 18.dp else 15.dp))
-                    .background(if (selected) Ink else Color.Transparent)
-                    .clickable { Core.tab.intValue = i },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    n.icon,
-                    contentDescription = n.label,
-                    tint = if (selected) Bg else Muted,
-                    modifier = Modifier.size(if (portrait) 21.dp else 18.dp),
-                )
+    Column(Modifier.fillMaxWidth().background(Surf)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(CardBorder))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(insetSides))
+                .padding(horizontal = if (portrait) 10.dp else 6.dp, vertical = if (portrait) 6.dp else 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (portrait) 6.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NAV.forEachIndexed { i, n ->
+                val selected = Core.tab.intValue == i
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(if (portrait) 34.dp else 30.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) Ink else Color.Transparent)
+                        .clickable {
+                            if (Core.tab.intValue != i) {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                Core.tab.intValue = i
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        n.icon,
+                        contentDescription = n.label,
+                        tint = if (selected) Bg else Muted,
+                        modifier = Modifier.size(if (portrait) 20.dp else 18.dp),
+                    )
+                }
             }
         }
     }
@@ -371,17 +497,16 @@ private fun MainScreen() {
                 WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
             )
             Row(Modifier.fillMaxSize().background(Bg)) {
-                // Panel kiri 60%: layar PC mengisi dari atas sampai navbar ramping di bawah (tetap walau keyboard muncul)
+                // Panel kiri 60%: layar PC real-time + navbar ramping di bawah (tetap tampil walau keyboard muncul)
                 Column(Modifier.weight(0.60f).fillMaxHeight()) {
                     ScreenMonitorView(
                         fillPane = true,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
-                    CompactBottomNavBar()
+                    CompactBottomNavBar(portrait = false)
                 }
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Line.copy(alpha = 0.35f)))
-                // Panel kanan 40%: topbar ringkas + elemen & tombol halaman
+                Box(Modifier.width(1.dp).fillMaxHeight().background(CardBorder))
+                // Panel kanan 40%: topbar ringkas + elemen halaman
                 Scaffold(
                     modifier = Modifier.weight(0.40f).fillMaxHeight(),
                     containerColor = Bg,
@@ -397,30 +522,7 @@ private fun MainScreen() {
         } else if (landscape) {
             Row(Modifier.fillMaxSize().background(Bg)) {
                 if (!hideNav) {
-                    NavigationRail(
-                        containerColor = Surf,
-                        windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
-                        modifier = Modifier.fillMaxHeight(),
-                    ) {
-                        Column(
-                            Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.SpaceEvenly,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            NAV.forEachIndexed { i, n ->
-                                NavigationRailItem(
-                                    selected = Core.tab.intValue == i,
-                                    onClick = { Core.tab.intValue = i },
-                                    icon = { Icon(n.icon, n.label, modifier = Modifier.size(21.dp)) },
-                                    label = { Text(n.label, fontSize = 10.sp, maxLines = 1) },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = Bg, selectedTextColor = Ink, indicatorColor = Ink,
-                                        unselectedIconColor = Muted, unselectedTextColor = Muted,
-                                    ),
-                                )
-                            }
-                        }
-                    }
+                    SideNavRail()
                 }
                 val rightInsets = if (hideNav) {
                     WindowInsets.ime.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
@@ -447,24 +549,8 @@ private fun MainScreen() {
                 snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
                 bottomBar = {
                     if (!hideNav) {
-                        if (screenOn) {
-                            CompactBottomNavBar(portrait = true)
-                        } else {
-                            NavigationBar(containerColor = Surf) {
-                                NAV.forEachIndexed { i, n ->
-                                    NavigationBarItem(
-                                        selected = Core.tab.intValue == i,
-                                        onClick = { Core.tab.intValue = i },
-                                        icon = { Icon(n.icon, n.label) },
-                                        label = { Text(n.label, fontSize = 11.sp) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = Bg, selectedTextColor = Ink, indicatorColor = Ink,
-                                            unselectedIconColor = Muted, unselectedTextColor = Muted,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
+                        if (screenOn) CompactBottomNavBar(portrait = true)
+                        else BottomNavBar()
                     }
                 },
             ) { pad ->
@@ -475,7 +561,7 @@ private fun MainScreen() {
                 }
                 val screenH = LocalConfiguration.current.screenHeightDp
                 val portraitScreenMax = if (hideNav) {
-                    if (screenH >= 800) 205.dp else 155.dp
+                    if (screenH >= 800) 208.dp else 156.dp
                 } else {
                     if (screenH >= 800) 232.dp else 196.dp
                 }
@@ -485,7 +571,7 @@ private fun MainScreen() {
                             fillPane = false,
                             maxHeight = portraitScreenMax,
                         )
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(CardBorder))
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         PageContent()
@@ -541,8 +627,9 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
     }
     val btnSize = if (narrow) 30.dp else if (compact) 32.dp else 36.dp
     val btnRadius = if (narrow) 9.dp else if (compact) 10.dp else 12.dp
-    val btnIcon = if (narrow) 16.dp else if (compact) 18.dp else 19.dp
-    val btnGap = if (narrow) 5.dp else 6.dp
+    val btnShape = RoundedCornerShape(btnRadius)
+    val btnIcon = if (narrow) 16.dp else if (compact) 17.dp else 19.dp
+    val btnGap = if (narrow) 5.dp else 7.dp
 
     val statusColor = when (st) {
         is Conn.Online -> Good
@@ -551,19 +638,27 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
     }
 
     Row(topMod, verticalAlignment = Alignment.CenterVertically) {
-        // Lampu indikator status koneksi PC saja (tanpa nama device / teks status)
+        // Lampu indikator status koneksi PC (ringkas tanpa nama device / teks status)
         Box(
             Modifier
                 .padding(end = if (narrow) 7.dp else 9.dp)
-                .size(if (narrow) 8.dp else if (compact) 8.5.dp else 9.5.dp)
+                .size(if (narrow) 12.dp else 14.dp)
                 .clip(CircleShape)
-                .background(statusColor),
-        )
+                .background(statusColor.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(if (narrow) 7.dp else 8.dp)
+                    .clip(CircleShape)
+                    .background(statusColor),
+            )
+        }
         Text(
             pageTitle,
             color = Ink,
             fontWeight = FontWeight.SemiBold,
-            fontSize = if (narrow) 15.sp else if (compact) 16.sp else 22.sp,
+            fontSize = if (narrow) 15.sp else if (compact) 16.5.sp else 21.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -573,8 +668,9 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
                 Modifier
                     .padding(end = btnGap)
                     .size(btnSize)
-                    .clip(RoundedCornerShape(btnRadius))
-                    .background(Surf2)
+                    .clip(btnShape)
+                    .background(Surf)
+                    .border(1.dp, CardBorder, btnShape)
                     .clickable {
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         Core.conn.reconnectNow()
@@ -585,13 +681,14 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
                 Icon(Icons.Default.Refresh, "Hubungkan ulang", tint = Danger, modifier = Modifier.size(btnIcon))
             }
         }
-        // Tombol ikon-saja Speaker HP (audio PC -> HP berlatensi rendah)
+        // Speaker HP (ikon saja)
         Box(
             Modifier
                 .padding(end = btnGap)
                 .size(btnSize)
-                .clip(RoundedCornerShape(btnRadius))
-                .background(if (phoneSpk) Ink else if (online) Surf2 else Surf)
+                .clip(btnShape)
+                .background(if (phoneSpk) Ink else Surf)
+                .let { if (!phoneSpk) it.border(1.dp, CardBorder, btnShape) else it }
                 .clickable {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (!phoneSpk && !online) {
@@ -621,13 +718,14 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
                 )
             }
         }
-        // Tombol ikon-saja untuk menampilkan / menyembunyikan layar Windows secara real-time
+        // Layar Windows real-time (ikon saja)
         Box(
             Modifier
                 .padding(end = btnGap)
                 .size(btnSize)
-                .clip(RoundedCornerShape(btnRadius))
-                .background(if (screenOn) Ink else if (online) Surf2 else Surf)
+                .clip(btnShape)
+                .background(if (screenOn) Ink else Surf)
+                .let { if (!screenOn) it.border(1.dp, CardBorder, btnShape) else it }
                 .clickable {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (!screenOn && !online) {
@@ -645,12 +743,13 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
                 modifier = Modifier.size(btnIcon),
             )
         }
-        // Tombol ikon-saja Pengaturan (membuka halaman Pengaturan penuh)
+        // Pengaturan (ikon saja)
         Box(
             Modifier
                 .size(btnSize)
-                .clip(RoundedCornerShape(btnRadius))
-                .background(Surf2)
+                .clip(btnShape)
+                .background(Surf)
+                .border(1.dp, CardBorder, btnShape)
                 .clickable {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     Core.showSettings.value = true

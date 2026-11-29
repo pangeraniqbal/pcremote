@@ -205,8 +205,8 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(btnH),
                 horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact || narrow)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact || narrow)
+                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact || narrow)
+                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact || narrow)
                 IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight()) { startVoice() }
                 IconBox(Icons.Default.Keyboard, true, Modifier.width(iconW).fillMaxHeight()) { kb = false }
             }
@@ -245,8 +245,8 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(btnH),
                 horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else if (compact) 6.dp else 8.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact || narrow)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact || narrow)
+                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact || narrow)
+                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact || narrow)
                 IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight()) { startVoice() }
                 IconBox(Icons.Default.Keyboard, false, Modifier.width(iconW).fillMaxHeight()) { kb = true }
             }
@@ -263,7 +263,7 @@ private fun IconBox(
 ) {
     val hf = LocalHapticFeedback.current
     Box(
-        modifier.clip(RoundedCornerShape(20.dp)).background(if (active) Ink else Surf2)
+        modifier.surfaceCard(18.dp, bg = if (active) Ink else Surf, showBorder = !active)
             .pointerInput(Unit) {
                 detectTapGestures {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -279,9 +279,7 @@ private fun IconBox(
 private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = true) {
     Box(
         modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(Surf)
-            .border(1.dp, Line, RoundedCornerShape(24.dp))
+            .surfaceCard(22.dp)
             .pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
                 val moveSlop = slop * 0.55f
@@ -362,8 +360,7 @@ private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = t
 private fun ScrollStrip(pad: PadSender, modifier: Modifier) {
     Column(
         modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(Surf)
+            .surfaceCard(18.dp)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragEnd = { pad.flush() },
@@ -387,7 +384,7 @@ private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, on
     val hf = LocalHapticFeedback.current
     var pressed by remember { mutableStateOf(false) }
     Box(
-        modifier.clip(RoundedCornerShape(20.dp)).background(if (pressed) Ink else Surf2)
+        modifier.surfaceCard(18.dp, bg = if (pressed) Ink else Surf, showBorder = !pressed)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     pressed = true

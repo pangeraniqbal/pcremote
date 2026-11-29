@@ -4,13 +4,11 @@ using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
-using NAudio.Wave.SampleProviders;
 
 namespace PCRemote;
 
 record AudioSnap(int Vol, bool Muted, string Mic);
 record MixerItem(int Pid, string Name, int Vol, bool Muted, string Dev, string DevId);
-record SoundMicSnap(bool Installed, bool Enabled, bool Monitor, bool Passthrough, string CableName, string MicName, bool BridgeActive);
 
 /// <summary>
 /// Volume master, mute mic semua perangkat, dan mixer per-aplikasi di SEMUA perangkat output aktif (WASAPI).
@@ -378,12 +376,14 @@ sealed class AudioStreamer : IDisposable
                     ac = dev.AudioClient;
                     var fmt = ac.MixFormat;
 
-                    // Buffer WASAPI 40 ms (400.000 x 100 ns): aman dari overflow & ditarik tiap 2.5 ms!
-                    ac.Initialize(AudioClientShareMode.Shared, AudioClientStreamFlags.Loopback, 400_000, 0, fmt, Guid.Empty);
+                    // Buffer WASAPI 60 ms (600.000 x 100 ns): aman dari burst speaker Bluetooth A2DP & tetap ditarik tiap 2.5 ms!
+                    ac.Initialize(AudioClientShareMode.Shared, AudioClientStreamFlags.Loopback, 600_000, 0, fmt, Guid.Empty);
                     cap = ac.AudioCaptureClient;
 
-                    st.OutRate = fmt.SampleRate == 44100 ? 44100 : 48000;
-                    int pktFrames = st.OutRate == 44100 ? 220 : 240; // ~5.0 ms per paket
+                    // Selalu keluarkan 48 kHz stereo (240 frame = 5.0 ms): selaras native FastMixer speaker Xiaomi 14T / Android 16
+                    // sehingga perpindahan Earphone 48 kHz <-> Speaker Bluetooth 44.1 kHz bebas klik & tanpa rebuild AudioTrack!
+                    st.OutRate = 48000;
+                    int pktFrames = 240;
                     st.PktBytes = pktFrames * 4;
                     if (st.PktBuf.Length < st.PktBytes) st.PktBuf = new byte[st.PktBytes];
                     st.PktPos = 0;
@@ -575,188 +575,8 @@ sealed class AudioStreamer : IDisposable
 }
 
 /// <summary>
-/// Konverter jumlah kanal ringan (mono/stereo/multikanal) agar semua klip audio dan mikrofon
-/// selalu cocok dengan MixFormat perangkat WASAPI tujuan (termasuk VB-Cable / VoiceMeeter).
-/// </summary>
-sealed class ChannelMapSampleProvider : ISampleProvider
-{
-    readonly ISampleProvider src;
-    readonly int inCh, outCh;
-    float[] tmp = Array.Empty<float>();
-
-    public WaveFormat WaveFormat { get; }
-
-    public ChannelMapSampleProvider(ISampleProvider source, int outChannels)
-    {
-        src = source;
-        inCh = Math.Max(1, source.WaveFormat.Channels);
-        outCh = Math.Max(1, outChannels);
-        WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(source.WaveFormat.SampleRate, outCh);
-    }
-
-    public int Read(float[] buffer, int offset, int count)
-    {
-        int framesReq = count / outCh;
-        if (framesReq <= 0) return 0;
-        int srcReq = framesReq * inCh;
-        if (tmp.Length < srcReq) tmp = new float[srcReq];
-        int readSamples = src.Read(tmp, 0, srcReq);
-        int frames = readSamples / inCh;
-        for (int f = 0; f < frames; f++)
-        {
-            int si = f * inCh;
-            int di = offset + f * outCh;
-            if (inCh == 1)
-            {
-                float v = tmp[si];
-                for (int c = 0; c < outCh; c++) buffer[di + c] = v;
-            }
-            else if (outCh == 1)
-            {
-                float sum = 0f;
-                for (int c = 0; c < inCh; c++) sum += tmp[si + c];
-                buffer[di] = sum / inCh;
-            }
-            else
-            {
-                int copy = Math.Min(inCh, outCh);
-                for (int c = 0; c < copy; c++) buffer[di + c] = tmp[si + c];
-                for (int c = copy; c < outCh; c++) buffer[di + c] = 0f;
-            }
-        }
-        return frames * outCh;
-    }
-}
-
-/// <summary>
-/// Jembatan suara mikrofon fisik asli -> Virtual Audio Cable Input (WASAPI shared low-latency).
-/// Sehingga saat pengguna memilih "CABLE Output" sebagai mikrofon di Discord / Game / Call,
-/// lawan bicara mendengar suara mikrofon asli pengguna DAN klip Soundboard secara bersamaan.
-/// </summary>
-sealed class MicPassthrough
-{
-    readonly object gate = new();
-    WasapiCapture? cap;
-    WasapiOut? play;
-    MMDevice? micDev;
-    MMDevice? cableDev;
-    string activeMicName = "";
-    string activeCableName = "";
-    public event Action? StoppedUnexpectedly;
-
-    public bool IsActive { get { lock (gate) return cap != null && play != null; } }
-    public string ActiveMicName { get { lock (gate) return activeMicName; } }
-    public string ActiveCableName { get { lock (gate) return activeCableName; } }
-
-    public bool Start(MMDevice realMic, MMDevice virtualCable)
-    {
-        Stop();
-        WasapiCapture? newCap = null;
-        WasapiOut? newPlay = null;
-        try
-        {
-            newCap = new WasapiCapture(realMic, true, 20);
-            var buf = new BufferedWaveProvider(newCap.WaveFormat)
-            {
-                DiscardOnBufferOverflow = true,
-                ReadFully = true,
-                BufferDuration = TimeSpan.FromMilliseconds(160),
-            };
-
-            var mixFmt = virtualCable.AudioClient.MixFormat;
-            ISampleProvider sp = Soundboard.MatchFormat(buf.ToSampleProvider(), mixFmt);
-            newPlay = new WasapiOut(virtualCable, AudioClientShareMode.Shared, true, 30);
-            newPlay.Init(sp.ToWaveProvider());
-
-            newCap.DataAvailable += (_, e) =>
-            {
-                if (e.BytesRecorded <= 0) return;
-                try
-                {
-                    // Cegah akumulasi drift clock antar perangkat USB mic <-> VB-Cable (jaga latensi < 50 ms)
-                    if (buf.BufferedDuration.TotalMilliseconds > 70) buf.ClearBuffer();
-                    buf.AddSamples(e.Buffer, 0, e.BytesRecorded);
-                }
-                catch { }
-            };
-
-            newCap.RecordingStopped += (_, e) =>
-            {
-                if (e.Exception == null) return;
-                bool wasMine = false;
-                lock (gate)
-                {
-                    if (ReferenceEquals(cap, newCap)) wasMine = true;
-                }
-                if (wasMine)
-                {
-                    _ = Task.Run(() =>
-                    {
-                        Stop();
-                        try { StoppedUnexpectedly?.Invoke(); } catch { }
-                    });
-                }
-            };
-
-            string mName = "";
-            string cName = "";
-            try { mName = realMic.FriendlyName ?? ""; } catch { }
-            try { cName = virtualCable.FriendlyName ?? ""; } catch { }
-
-            newPlay.Play();
-            newCap.StartRecording();
-
-            lock (gate)
-            {
-                cap = newCap;
-                play = newPlay;
-                micDev = realMic;
-                cableDev = virtualCable;
-                activeMicName = mName;
-                activeCableName = cName;
-            }
-            return true;
-        }
-        catch
-        {
-            try { newCap?.StopRecording(); } catch { }
-            try { newCap?.Dispose(); } catch { }
-            try { newPlay?.Stop(); } catch { }
-            try { newPlay?.Dispose(); } catch { }
-            try { realMic.Dispose(); } catch { }
-            try { virtualCable.Dispose(); } catch { }
-            return false;
-        }
-    }
-
-    public void Stop()
-    {
-        WasapiCapture? c;
-        WasapiOut? p;
-        MMDevice? m;
-        MMDevice? v;
-        lock (gate)
-        {
-            c = cap; cap = null;
-            p = play; play = null;
-            m = micDev; micDev = null;
-            v = cableDev; cableDev = null;
-            activeMicName = "";
-            activeCableName = "";
-        }
-        try { c?.StopRecording(); } catch { }
-        try { c?.Dispose(); } catch { }
-        try { p?.Stop(); } catch { }
-        try { p?.Dispose(); } catch { }
-        try { m?.Dispose(); } catch { }
-        try { v?.Dispose(); } catch { }
-    }
-}
-
-/// <summary>
 /// Pemutar efek suara (Soundboard) monofonik ber-generasi untuk Windows memakai NAudio (MP3, WAV, M4A, AAC, WMA, AIFF).
-/// Mendukung dual-output: kirim langsung ke Virtual Audio Cable (VB-Cable / VoiceMeeter -> masuk Mic Discord/Game/Call)
-/// sekaligus monitor di speaker/headset PC + passthrough mikrofon fisik asli.
+/// Memutar langsung ke output audio aktif PC (Earphone / Speaker / Bluetooth) tanpa perlu driver tambahan.
 /// Klip dari HP di-cache lokal di %AppData%\PCRemote\sounds sehingga pemutaran berikutnya instan (&lt; 10 ms).
 /// </summary>
 static class Soundboard
@@ -768,335 +588,30 @@ static class Soundboard
         ".mp3", ".wav", ".m4a", ".aac", ".wma", ".aiff", ".flac", ".ogg",
     };
     static readonly object Gate = new();
-    static readonly object MicGate = new();
-    static readonly MicPassthrough Bridge = new();
-    static Config? cfg;
     static ClipHandle? current;
     static long playGen;
     public static event Action<bool, string, string, int>? StateChanged;
-    public static event Action<SoundMicSnap>? MicChanged;
-
-    static Soundboard()
-    {
-        Bridge.StoppedUnexpectedly += () => EmitMicChanged();
-    }
 
     static void EmitState(bool playing, string id, string name, int durMs)
     {
         try { StateChanged?.Invoke(playing, id, name, durMs); } catch { }
     }
 
-    static void EmitMicChanged()
-    {
-        try { MicChanged?.Invoke(GetMicStatus()); } catch { }
-    }
-
-    public static ISampleProvider MatchFormat(ISampleProvider src, WaveFormat target)
-    {
-        int inCh = src.WaveFormat.Channels;
-        int outCh = target.Channels;
-        if (inCh == 1 && outCh == 2) src = new MonoToStereoSampleProvider(src);
-        else if (inCh == 2 && outCh == 1) src = new StereoToMonoSampleProvider(src);
-        else if (inCh != outCh) src = new ChannelMapSampleProvider(src, outCh);
-        if (src.WaveFormat.SampleRate != target.SampleRate)
-            src = new WdlResamplingSampleProvider(src, target.SampleRate);
-        return src;
-    }
-
-    public static bool IsVirtualCable(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        string n = name.ToLowerInvariant();
-        return n.Contains("cable input") || n.Contains("cable output") ||
-               n.Contains("vb-audio") || n.Contains("cable-a") || n.Contains("cable-b") ||
-               n.Contains("hi-fi cable") || n.Contains("voicemeeter") ||
-               n.Contains("virtual audio cable") || n.Contains("virtual cable");
-    }
-
-    static int CablePriority(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name)) return 99;
-        string n = name.ToLowerInvariant();
-        if (n.Contains("cable input") && n.Contains("vb-audio")) return 0;
-        if (n.Contains("cable input")) return 1;
-        if (n.Contains("hi-fi cable input")) return 2;
-        if (n.Contains("voicemeeter input") && !n.Contains("aux")) return 3;
-        if (n.Contains("voicemeeter aux input")) return 4;
-        if (n.Contains("voicemeeter")) return 5;
-        if (n.Contains("virtual audio cable") || n.Contains("virtual cable")) return 6;
-        if (n.Contains("vb-audio")) return 7;
-        return 99;
-    }
-
-    static bool IsLoopbackLikeMic(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        string n = name.ToLowerInvariant();
-        return n.Contains("stereo mix") || n.Contains("what u hear") || n.Contains("wave out mix");
-    }
-
-    static MMDevice? FindVirtualCableRender(MMDeviceEnumerator en)
-    {
-        MMDevice? best = null;
-        int bestPri = 99;
-        try
-        {
-            var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
-            foreach (var d in devs)
-            {
-                string fn = "";
-                try { fn = d.FriendlyName ?? ""; } catch { }
-                int pri = CablePriority(fn);
-                if (pri < bestPri)
-                {
-                    best?.Dispose();
-                    best = d;
-                    bestPri = pri;
-                }
-                else
-                {
-                    d.Dispose();
-                }
-            }
-        }
-        catch { }
-        return best;
-    }
-
-    static MMDevice? FindRealPhysicalMic(MMDeviceEnumerator en)
-    {
-        // Utamakan mic default Communications / Multimedia selama BUKAN virtual cable (cegah feedback loop!)
-        foreach (var role in new[] { Role.Communications, Role.Multimedia })
-        {
-            try
-            {
-                var d = en.GetDefaultAudioEndpoint(DataFlow.Capture, role);
-                string fn = d.FriendlyName ?? "";
-                if (!IsVirtualCable(fn) && !IsLoopbackLikeMic(fn)) return d;
-                d.Dispose();
-            }
-            catch { }
-        }
-        try
-        {
-            var devs = en.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
-            MMDevice? chosen = null;
-            foreach (var d in devs)
-            {
-                string fn = "";
-                try { fn = d.FriendlyName ?? ""; } catch { }
-                if (chosen == null && !IsVirtualCable(fn) && !IsLoopbackLikeMic(fn))
-                    chosen = d;
-                else
-                    d.Dispose();
-            }
-            return chosen;
-        }
-        catch { return null; }
-    }
-
-    public static void Init(Config config)
-    {
-        lock (MicGate)
-        {
-            cfg = config;
-            if (!config.SoundMicInit)
-            {
-                config.SoundMicInit = true;
-                try
-                {
-                    using var en = new MMDeviceEnumerator();
-                    using var cable = FindVirtualCableRender(en);
-                    if (cable != null) config.SoundMicEnabled = true;
-                }
-                catch { }
-                config.Save();
-            }
-        }
-        SyncMicBridge();
-        EmitMicChanged();
-    }
-
-    public static SoundMicSnap GetMicStatus()
-    {
-        bool enabled, monitor, passthrough;
-        lock (MicGate)
-        {
-            enabled = cfg?.SoundMicEnabled ?? false;
-            monitor = cfg?.SoundMicMonitor ?? true;
-            passthrough = cfg?.SoundMicPassthrough ?? true;
-        }
-        string cableName = "";
-        string micName = "";
-        try
-        {
-            using var en = new MMDeviceEnumerator();
-            using var cable = FindVirtualCableRender(en);
-            if (cable != null) cableName = cable.FriendlyName ?? "";
-            using var mic = FindRealPhysicalMic(en);
-            if (mic != null) micName = mic.FriendlyName ?? "";
-        }
-        catch { }
-        bool installed = !string.IsNullOrEmpty(cableName);
-        return new SoundMicSnap(installed, installed && enabled, monitor, passthrough, cableName, micName, Bridge.IsActive);
-    }
-
-    public static void UpdateMicSettings(bool? enabled = null, bool? monitor = null, bool? passthrough = null)
-    {
-        lock (MicGate)
-        {
-            if (cfg != null)
-            {
-                if (enabled.HasValue) cfg.SoundMicEnabled = enabled.Value;
-                if (monitor.HasValue) cfg.SoundMicMonitor = monitor.Value;
-                if (passthrough.HasValue) cfg.SoundMicPassthrough = passthrough.Value;
-                cfg.SoundMicInit = true;
-                cfg.Save();
-            }
-        }
-        SyncMicBridge();
-        EmitMicChanged();
-    }
-
-    public static SoundMicSnap RefreshDevices(bool autoEnableIfFound = false)
-    {
-        if (autoEnableIfFound)
-        {
-            try
-            {
-                using var en = new MMDeviceEnumerator();
-                using var cable = FindVirtualCableRender(en);
-                if (cable != null)
-                {
-                    lock (MicGate)
-                    {
-                        if (cfg != null && !cfg.SoundMicEnabled)
-                        {
-                            cfg.SoundMicEnabled = true;
-                            cfg.SoundMicInit = true;
-                            cfg.Save();
-                        }
-                    }
-                }
-            }
-            catch { }
-        }
-        SyncMicBridge();
-        var snap = GetMicStatus();
-        try { MicChanged?.Invoke(snap); } catch { }
-        return snap;
-    }
-
-    static void SyncMicBridge()
-    {
-        bool want;
-        lock (MicGate)
-        {
-            want = cfg != null && cfg.SoundMicEnabled && cfg.SoundMicPassthrough;
-        }
-        if (!want)
-        {
-            Bridge.Stop();
-            return;
-        }
-        try
-        {
-            using var en = new MMDeviceEnumerator();
-            var cable = FindVirtualCableRender(en);
-            if (cable == null)
-            {
-                Bridge.Stop();
-                return;
-            }
-            var mic = FindRealPhysicalMic(en);
-            if (mic == null)
-            {
-                cable.Dispose();
-                Bridge.Stop();
-                return;
-            }
-            // Jika sudah aktif pada pasangan perangkat yang persis sama, jangan restart
-            if (Bridge.IsActive &&
-                string.Equals(Bridge.ActiveCableName, cable.FriendlyName, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(Bridge.ActiveMicName, mic.FriendlyName, StringComparison.OrdinalIgnoreCase))
-            {
-                mic.Dispose();
-                cable.Dispose();
-                return;
-            }
-            Bridge.Start(mic, cable); // kepemilikan mic & cable berpindah ke Bridge
-        }
-        catch
-        {
-            Bridge.Stop();
-        }
-    }
-
-    public static void Shutdown()
-    {
-        StopAll();
-        Bridge.Stop();
-    }
-
     sealed class ClipHandle
     {
-        readonly List<IWavePlayer> players = new();
-        readonly List<IDisposable> resources = new();
-        public int Remaining;
+        public readonly WaveOutEvent Out;
+        public readonly IDisposable Reader;
         int disposed;
 
-        public int Count => players.Count;
-
-        public void Add(IWavePlayer player, IDisposable reader, MMDevice? dev = null)
-        {
-            players.Add(player);
-            resources.Add(reader);
-            if (dev != null) resources.Add(dev);
-        }
-
-        public void AttachStopped(EventHandler<StoppedEventArgs> handler)
-        {
-            Remaining = players.Count;
-            foreach (var p in players) p.PlaybackStopped += handler;
-        }
-
-        public void PlayAll()
-        {
-            foreach (var p in players) p.Play();
-        }
+        public ClipHandle(WaveOutEvent o, IDisposable r) { Out = o; Reader = r; }
 
         public void DisposeOnce()
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-            foreach (var p in players)
-            {
-                try { p.Stop(); } catch { }
-                try { p.Dispose(); } catch { }
-            }
-            foreach (var r in resources)
-            {
-                try { r.Dispose(); } catch { }
-            }
+            try { Out.Stop(); } catch { }
+            try { Out.Dispose(); } catch { }
+            try { Reader.Dispose(); } catch { }
         }
-    }
-
-    static (WaveStream Reader, ISampleProvider Provider, int DurMs) OpenClip(string path, float vol)
-    {
-        WaveStream reader;
-        try
-        {
-            reader = new AudioFileReader(path) { Volume = vol };
-        }
-        catch
-        {
-            reader = new MediaFoundationReader(path);
-        }
-        int durMs = 0;
-        try { durMs = (int)Math.Clamp(reader.TotalTime.TotalMilliseconds, 0, 3_600_000); } catch { }
-        ISampleProvider provider = reader.ToSampleProvider();
-        if (reader is not AudioFileReader)
-            provider = new VolumeSampleProvider(provider) { Volume = vol };
-        return (reader, provider, durMs);
     }
 
     static string CleanId(string? id)
@@ -1176,91 +691,31 @@ static class Soundboard
         lock (Gate) { oldNow = current; current = null; }
         if (oldNow != null) _ = Task.Run(oldNow.DisposeOnce);
 
-        bool wantMic, wantMonitor;
-        lock (MicGate)
-        {
-            wantMic = cfg?.SoundMicEnabled ?? false;
-            wantMonitor = cfg?.SoundMicMonitor ?? true;
-        }
-
-        var handle = new ClipHandle();
-        int durMs = 0;
-        bool cableAdded = false;
-        string cableId = "";
+        WaveStream? reader = null;
+        WaveOutEvent? output = null;
         try
         {
-            // 1. Jalur Virtual Audio Cable (masuk ke Mic Discord / Game / Call)
-            if (wantMic)
+            try
             {
-                MMDevice? cableDev = null;
-                try
-                {
-                    using var en = new MMDeviceEnumerator();
-                    cableDev = FindVirtualCableRender(en);
-                    if (cableDev != null)
-                    {
-                        cableId = cableDev.ID ?? "";
-                        var (r, sp, d) = OpenClip(path, vol);
-                        durMs = d;
-                        WasapiOut? wasapi = null;
-                        try
-                        {
-                            var mixFmt = cableDev.AudioClient.MixFormat;
-                            wasapi = new WasapiOut(cableDev, AudioClientShareMode.Shared, true, 40);
-                            wasapi.Init(MatchFormat(sp, mixFmt).ToWaveProvider());
-                            handle.Add(wasapi, r, cableDev);
-                            wasapi = null;
-                            cableDev = null; // kepemilikan pindah ke handle
-                            cableAdded = true;
-                        }
-                        catch
-                        {
-                            try { wasapi?.Dispose(); } catch { }
-                            try { r.Dispose(); } catch { }
-                            throw;
-                        }
-                    }
-                }
-                catch
-                {
-                    try { cableDev?.Dispose(); } catch { }
-                    cableId = "";
-                }
+                reader = new AudioFileReader(path) { Volume = vol };
+            }
+            catch
+            {
+                reader = new MediaFoundationReader(path);
             }
 
-            // 2. Jalur Monitor lokal (Speaker / Headset PC default — hindari duplikasi bila speaker default = VB-Cable!)
-            bool needMonitor = !cableAdded || wantMonitor;
-            if (needMonitor && cableAdded && !string.IsNullOrEmpty(cableId))
+            int durMs = 0;
+            try { durMs = (int)Math.Clamp(reader.TotalTime.TotalMilliseconds, 0, 3_600_000); } catch { }
+
+            ISampleProvider provider = reader.ToSampleProvider();
+            if (reader is not AudioFileReader)
             {
-                try
-                {
-                    using var en = new MMDeviceEnumerator();
-                    using var defOut = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                    if (string.Equals(defOut.ID, cableId, StringComparison.OrdinalIgnoreCase))
-                        needMonitor = false;
-                }
-                catch { }
+                provider = new NAudio.Wave.SampleProviders.VolumeSampleProvider(provider) { Volume = vol };
             }
 
-            if (needMonitor)
-            {
-                var (r, sp, d) = OpenClip(path, vol);
-                if (durMs == 0) durMs = d;
-                try
-                {
-                    var waveOut = new WaveOutEvent { DesiredLatency = 80 };
-                    waveOut.Init(sp);
-                    handle.Add(waveOut, r);
-                }
-                catch
-                {
-                    try { r.Dispose(); } catch { }
-                    if (!cableAdded) throw;
-                }
-            }
-
-            if (handle.Count == 0)
-                throw new InvalidOperationException("Tidak ada perangkat audio aktif");
+            output = new WaveOutEvent { DesiredLatency = 60 };
+            output.Init(provider);
+            var handle = new ClipHandle(output, reader);
 
             bool stale = false;
             ClipHandle? replaced = null;
@@ -1283,9 +738,8 @@ static class Soundboard
                 return (true, null);
             }
 
-            void OnPlayerStopped(object? _, StoppedEventArgs __)
+            output.PlaybackStopped += (_, _) =>
             {
-                if (Interlocked.Decrement(ref handle.Remaining) > 0) return;
                 bool wasCurrent = false;
                 lock (Gate)
                 {
@@ -1297,17 +751,15 @@ static class Soundboard
                 }
                 if (wasCurrent) EmitState(false, "", "", 0);
                 _ = Task.Run(handle.DisposeOnce);
-            }
-
-            // Daftarkan event sebelum PlayAll agar tidak terlewat pada klip sangat singkat
-            handle.AttachStopped(OnPlayerStopped);
-            handle.PlayAll();
+            };
+            output.Play();
             EmitState(true, cid, clipName, durMs);
             return (true, null);
         }
         catch (Exception ex)
         {
-            handle.DisposeOnce();
+            try { output?.Dispose(); } catch { }
+            try { reader?.Dispose(); } catch { }
             EmitState(false, "", "", 0);
             return (false, "Gagal memutar suara: " + ex.Message);
         }

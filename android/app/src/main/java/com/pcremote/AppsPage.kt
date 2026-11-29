@@ -339,18 +339,19 @@ private fun <T> PagedLauncherGrid(
                                         .clip(RoundedCornerShape(18.dp))
                                         .let { m ->
                                             if (reordering) {
-                                                m.border(1.dp, Line.copy(alpha = 0.75f), RoundedCornerShape(18.dp))
+                                                m.border(1.dp, Ink.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                                             } else {
-                                                m.combinedClickable(
-                                                    onClick = {
-                                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        onTap(item)
-                                                    },
-                                                    onLongClick = {
-                                                        hf.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        onLongTap(item)
-                                                    },
-                                                )
+                                                m.border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                                                    .combinedClickable(
+                                                        onClick = {
+                                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            onTap(item)
+                                                        },
+                                                        onLongClick = {
+                                                            hf.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            onLongTap(item)
+                                                        },
+                                                    )
                                             }
                                         }
                                     Box(cellMod) {
@@ -444,8 +445,7 @@ private fun ActiveProgressStrip(
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Surf)
+            .surfaceCard(14.dp)
             .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 6.dp else 9.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -823,8 +823,7 @@ fun AppsPage() {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Surf)
+                    .surfaceCard(16.dp)
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -952,8 +951,7 @@ private fun AddIconBtn(desc: String, compact: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .size(if (compact) 26.dp else 30.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(Surf2)
+            .surfaceCard(9.dp, bg = Surf2)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1086,8 +1084,7 @@ private fun MiniFilterChip(label: String, selected: Boolean, onClick: () -> Unit
     Box(
         Modifier
             .height(26.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Ink else Surf)
+            .surfaceCard(10.dp, bg = if (selected) Ink else Surf, showBorder = !selected)
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,

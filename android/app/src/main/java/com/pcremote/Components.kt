@@ -3,6 +3,7 @@ package com.pcremote
 import android.content.res.Configuration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -67,7 +68,16 @@ fun isNarrowPane(): Boolean = isLandscape() && isScreenActive()
 @Composable
 fun isCompactChrome(): Boolean = isLandscape() || isScreenActive()
 
-/** Tombol besar (ikon + label). Dipakai di semua halaman Tools supaya konsisten dan mudah ditekan. */
+/** Modifier kartu seragam (permukaan Surf + garis tipis CardBorder untuk kedalaman rapi di layar OLED). */
+fun Modifier.surfaceCard(radius: Dp = 20.dp, bg: Color = Surf, showBorder: Boolean = true): Modifier {
+    val shape = RoundedCornerShape(radius)
+    return this
+        .clip(shape)
+        .background(bg)
+        .let { if (showBorder) it.border(1.dp, CardBorder, shape) else it }
+}
+
+/** Tombol besar (ikon + label). Dipakai konsisten di halaman PC & Tools. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Tile(
@@ -81,13 +91,15 @@ fun Tile(
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(18.dp)
     val bg = if (active) Ink else Surf
     val fg = if (active) Bg else if (danger) Danger else Ink
     Column(
         modifier = modifier
-            .heightIn(min = 68.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .heightIn(min = 66.dp)
+            .clip(shape)
             .background(bg)
+            .let { if (!active) it.border(1.dp, CardBorder, shape) else it }
             .combinedClickable(
                 onClick = {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -100,20 +112,23 @@ fun Tile(
                     }
                 },
             )
-            .padding(12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(26.dp))
+        Icon(icon, null, tint = fg, modifier = Modifier.size(24.dp))
         Spacer(Modifier.height(6.dp))
         Text(
-            label, color = fg, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
-        if (sub != null) Text(
-            sub, color = if (active) Bg.copy(alpha = 0.7f) else Muted, fontSize = 11.sp,
+            label, color = fg, fontSize = 13.5.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
+        if (sub != null) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                sub, color = if (active) Bg.copy(alpha = 0.72f) else Muted, fontSize = 11.sp,
+                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -124,14 +139,15 @@ fun CircleBtn(icon: ImageVector, size: Dp = 64.dp, filled: Boolean = false, onCl
         Modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (filled) Ink else Surf2)
+            .background(if (filled) Ink else Surf)
+            .let { if (!filled) it.border(1.dp, CardBorder, CircleShape) else it }
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = if (filled) Bg else Ink, modifier = Modifier.size(size * 0.5f))
+        Icon(icon, null, tint = if (filled) Bg else Ink, modifier = Modifier.size(size * 0.46f))
     }
 }
 
@@ -144,20 +160,22 @@ fun Pill(
     unselectedBg: Color = Surf,
     onClick: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(if (compact) 14.dp else 18.dp)
     Box(
         modifier
-            .height(if (compact) 30.dp else 40.dp)
-            .clip(RoundedCornerShape(if (compact) 15.dp else 20.dp))
+            .height(if (compact) 30.dp else 38.dp)
+            .clip(shape)
             .background(if (selected) Ink else unselectedBg)
+            .let { if (!selected) it.border(1.dp, CardBorder, shape) else it }
             .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 12.dp else 18.dp),
+            .padding(horizontal = if (compact) 12.dp else 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
             color = if (selected) Bg else Ink,
-            fontSize = if (compact) 12.sp else 14.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = if (compact) 12.sp else 13.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
         )
@@ -172,35 +190,43 @@ fun Header(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Slider interaktif ramping (tinggi 22dp, tanpa padding sentuh 48dp bawaan Material3) untuk mode tampil layar. */
+/**
+ * Slider bersih & konsisten di seluruh aplikasi (menggantikan gaya Material3 stick-thumb agar tampil presisi dan modern).
+ * - slim = false: tinggi sentuh 32dp, track 5.5dp, thumb lingkaran 16dp ber-ring rapi.
+ * - slim = true : tinggi sentuh 22dp, track 4dp, thumb lingkaran 12dp untuk mode tampil layar.
+ */
 @Composable
-fun SlimSlider(
+fun CleanSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     enabled: Boolean = true,
+    slim: Boolean = false,
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val frac = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     var widthPx by remember { mutableIntStateOf(0) }
-    val thumbSize = 11.dp
+    val thumbSize = if (slim) 12.dp else 16.dp
+    val trackH = if (slim) 4.dp else 5.5.dp
+    val touchH = if (slim) 22.dp else 32.dp
     val thumbPx = with(LocalDensity.current) { thumbSize.toPx() }
     val latestOnChange = rememberUpdatedState(onValueChange)
     val latestOnFinished = rememberUpdatedState(onValueChangeFinished)
 
     Box(
         modifier
-            .height(22.dp)
+            .height(touchH)
             .onSizeChanged { widthPx = it.width }
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     fun emitAt(x: Float) {
-                        val w = widthPx.toFloat().coerceAtLeast(1f)
-                        val f = (x / w).coerceIn(0f, 1f)
+                        val half = thumbPx / 2f
+                        val usable = (widthPx.toFloat() - thumbPx).coerceAtLeast(1f)
+                        val f = ((x - half) / usable).coerceIn(0f, 1f)
                         latestOnChange.value(valueRange.start + f * span)
                     }
                     down.consume()
@@ -223,15 +249,15 @@ fun SlimSlider(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .height(trackH)
+                .clip(CircleShape)
                 .background(if (enabled) Line else Surf2),
         )
         Box(
             Modifier
                 .fillMaxWidth(frac)
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .height(trackH)
+                .clip(CircleShape)
                 .background(if (enabled) Ink else Line),
         )
         if (widthPx > 0) {
@@ -241,8 +267,28 @@ fun SlimSlider(
                     .offset { IntOffset((travel * frac).roundToInt(), 0) }
                     .size(thumbSize)
                     .clip(CircleShape)
-                    .background(if (enabled) Ink else Line),
+                    .background(if (enabled) Ink else Line)
+                    .border(if (slim) 1.dp else 1.5.dp, Bg, CircleShape),
             )
         }
     }
 }
+
+/** Alias ramping untuk mode tampil layar. */
+@Composable
+fun SlimSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null,
+) = CleanSlider(
+    value = value,
+    onValueChange = onValueChange,
+    modifier = modifier,
+    valueRange = valueRange,
+    enabled = enabled,
+    slim = true,
+    onValueChangeFinished = onValueChangeFinished,
+)

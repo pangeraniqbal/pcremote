@@ -41,7 +41,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -112,23 +111,23 @@ fun PairScreen(reason: String?) {
     val discoveryBlock: @Composable () -> Unit = {
         Text("Hubungkan ke PC", style = MaterialTheme.typography.headlineMedium, color = Ink, fontWeight = FontWeight.SemiBold)
         Text(
-            "Buka PC Remote di Windows. Pilih PC di bawah, lalu masukkan PIN 6 digit yang tampil di PC. Cukup sekali — HP akan tersambung otomatis setelahnya.",
-            color = Muted, fontSize = 14.sp,
+            "Pilih PC di Wi-Fi yang sama, lalu masukkan PIN 6 digit dari jendela PC Remote.",
+            color = Muted, fontSize = 13.5.sp,
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("PC di jaringan ini", color = Ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text("PC ditemukan", color = Ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             if (scanning) CircularProgressIndicator(Modifier.size(20.dp), color = Ink, strokeWidth = 2.dp)
             else IconButton(onClick = { scan() }) { Icon(Icons.Default.Refresh, "Cari ulang", tint = Ink) }
         }
         if (found.isEmpty() && !scanning) {
-            Text("Tidak ada PC ditemukan otomatis. Isi alamat IP PC secara manual (tertera di jendela PC Remote).", color = Muted, fontSize = 13.sp)
+            Text("Belum ditemukan otomatis — masukkan IP PC di bawah.", color = Muted, fontSize = 12.5.sp)
         }
         found.forEach { f ->
             val sel = f.host == host
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (sel) Ink else Surf)
-                    .clickable { host = f.host; port = f.port }.padding(16.dp),
+                Modifier.fillMaxWidth().surfaceCard(16.dp, bg = if (sel) Ink else Surf, showBorder = !sel)
+                    .clickable { host = f.host; port = f.port }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -178,8 +177,7 @@ fun PairScreen(reason: String?) {
             Modifier
                 .fillMaxWidth()
                 .height(44.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Surf)
+                .surfaceCard(14.dp)
                 .clickable { restoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
                 .padding(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

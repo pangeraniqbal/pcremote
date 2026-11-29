@@ -384,8 +384,7 @@ fun ToolsPage() {
             Modifier
                 .fillMaxWidth()
                 .padding(top = if (compact) 4.dp else 8.dp, bottom = if (compact) 6.dp else 10.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Surf)
+                .surfaceCard(16.dp)
                 .padding(if (narrow) 3.dp else 4.dp),
             horizontalArrangement = Arrangement.spacedBy(if (narrow) 3.dp else 4.dp),
         ) {
@@ -437,8 +436,7 @@ private fun DeckChip(
     Row(
         Modifier
             .height(if (compact) 32.dp else 36.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Ink else Surf)
+            .surfaceCard(12.dp, bg = if (selected) Ink else Surf, showBorder = !selected)
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -489,7 +487,11 @@ private fun DeckKeycap(
         .clip(shape)
         .background(bg)
         .let { m ->
-            if (primary && !active) m.border(1.dp, Line.copy(alpha = 0.55f), shape) else m
+            when {
+                active -> m
+                primary -> m.border(1.dp, Line.copy(alpha = 0.7f), shape)
+                else -> m.border(1.dp, CardBorder, shape)
+            }
         }
         .clickable {
             hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -632,8 +634,7 @@ private fun AppsDeckTab() {
                 Modifier
                     .height(chipH)
                     .width(if (narrow) 38.dp else 44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Surf2)
+                    .surfaceCard(12.dp, bg = Surf2)
                     .clickable {
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         Core.conn.combo("Tab", "alt")
@@ -662,8 +663,7 @@ private fun CompactActionBtn(
     val fg = if (active) Bg else if (danger) Danger else Ink
     Column(
         modifier
-            .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
-            .background(bg)
+            .surfaceCard(if (compact) 14.dp else 17.dp, bg = bg, showBorder = !active)
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -708,8 +708,7 @@ private fun ShortcutsTab() {
         Column(
             cardMod
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(if (narrow) 18.dp else 22.dp))
-                .background(Surf)
+                .surfaceCard(if (narrow) 16.dp else 20.dp)
                 .padding(pad),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {

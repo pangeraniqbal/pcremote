@@ -120,7 +120,6 @@ class ConnectionManager(
     val screenStream = MutableStateFlow(false)
     val macroProg = MutableStateFlow(MacroProgress())
     val soundProg = MutableStateFlow(SoundProgress())
-    val soundMic = MutableStateFlow(SoundMicInfo())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     private val screenClient = ScreenStreamClient(ctx, scope)
@@ -747,18 +746,6 @@ class ConnectionManager(
                     SoundProgress()
                 }
             }
-            "sound.mic" -> {
-                soundMic.value = SoundMicInfo(
-                    installed = o.optBoolean("installed"),
-                    enabled = o.optBoolean("enabled"),
-                    monitor = o.optBoolean("monitor", true),
-                    passthrough = o.optBoolean("passthrough", true),
-                    cableName = o.optString("cable"),
-                    micName = o.optString("mic"),
-                    bridgeActive = o.optBoolean("bridge"),
-                    loaded = true,
-                )
-            }
             "err" -> errors.tryEmit(o.optString("msg"))
         }
     }
@@ -1011,22 +998,6 @@ class ConnectionManager(
         soundProg.value = SoundProgress()
         send("sound.stop")
     }
-
-    fun setSoundMic(enabled: Boolean? = null, monitor: Boolean? = null, passthrough: Boolean? = null) {
-        val cur = soundMic.value
-        soundMic.value = cur.copy(
-            enabled = enabled ?: cur.enabled,
-            monitor = monitor ?: cur.monitor,
-            passthrough = passthrough ?: cur.passthrough,
-        )
-        send("sound.mic.set") {
-            if (enabled != null) put("enabled", enabled)
-            if (monitor != null) put("monitor", monitor)
-            if (passthrough != null) put("passthrough", passthrough)
-        }
-    }
-
-    fun refreshSoundMic() = send("sound.mic.refresh")
 
     fun macroRun(m: Macro) {
         if (ws == null) {

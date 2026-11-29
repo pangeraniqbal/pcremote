@@ -45,9 +45,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Tombol volume fisik HP = volume PC (di halaman Musik)
+    // Tombol volume fisik HP = volume PC (di halaman Musik, hanya saat Speaker HP tidak aktif agar tidak berebut volume speaker HP)
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (Core.tab.intValue == 0 && Core.conn.state.value is Conn.Online) {
+        if (Core.tab.intValue == 0 && Core.conn.state.value is Conn.Online && !Core.conn.audioStream.value) {
             when (keyCode) {
                 KeyEvent.KEYCODE_VOLUME_UP -> { Core.conn.stepVol(5); return true }
                 KeyEvent.KEYCODE_VOLUME_DOWN -> { Core.conn.stepVol(-5); return true }

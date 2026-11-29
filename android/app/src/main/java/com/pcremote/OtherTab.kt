@@ -52,7 +52,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -157,7 +156,7 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolea
                 Icon(if (m.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (m.muted) Danger else Ink, modifier = Modifier.size(20.dp))
             }
         }
-        Slider(
+        CleanSlider(
             value = shown,
             onValueChange = {
                 local = it
@@ -170,7 +169,7 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolea
                 holdUntil = android.os.SystemClock.elapsedRealtime() + 350L
             },
             valueRange = 0f..100f,
-            colors = sliderColors(),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -349,8 +348,7 @@ private fun MacroEditorScreen(initial: Macro?, onSave: (Macro) -> Unit, onDelete
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Surf)
+                    .surfaceCard(16.dp)
                     .padding(if (landscape) 10.dp else 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -543,7 +541,7 @@ private fun StepRow(
     onChange: (Step) -> Unit, onDelete: () -> Unit, onMove: (Int) -> Unit,
     onPickApp: () -> Unit, onPickSound: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().surfaceCard(16.dp).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${index + 1}. " + stepLabel(s), color = Ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             IconButton(onClick = { onMove(-1) }, enabled = index > 0) { Icon(Icons.Default.ArrowUpward, "Naik", tint = if (index > 0) Ink else Line) }
@@ -590,12 +588,11 @@ private fun StepRow(
                     }
                     if (s.v == "vol_set" || s.v == "bright_set") {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Nilai: ${s.ms.coerceIn(0, 100)}%", color = Ink, fontSize = 13.sp)
-                            Slider(
+                            Text("${s.ms.coerceIn(0, 100)}%", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            CleanSlider(
                                 value = s.ms.coerceIn(0, 100).toFloat(),
                                 onValueChange = { onChange(s.copy(ms = it.toInt())) },
                                 valueRange = 0f..100f,
-                                colors = sliderColors(),
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -645,18 +642,17 @@ private fun StepRow(
                     }
                     if (s.v.isNotBlank()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Volume: $vol%", color = Ink, fontSize = 13.sp)
-                            Slider(
+                            Text("$vol%", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            CleanSlider(
                                 value = vol.toFloat(),
                                 onValueChange = { onChange(s.copy(ms = it.toInt())) },
                                 valueRange = 0f..100f,
-                                colors = sliderColors(),
                                 modifier = Modifier.weight(1f),
                             )
                         }
                     } else {
                         Text(
-                            "Mendukung MP3, WAV, M4A, AAC, FLAC, OGG — otomatis dikirim dan diputar di speaker Windows.",
+                            "MP3, WAV, M4A, AAC, FLAC, OGG (maks 4 MB).",
                             color = Muted,
                             fontSize = 11.5.sp,
                         )

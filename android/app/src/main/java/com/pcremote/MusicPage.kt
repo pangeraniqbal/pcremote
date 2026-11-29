@@ -2,6 +2,7 @@ package com.pcremote
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,7 +39,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -182,7 +182,7 @@ private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double
     val (track, artist) = cleanTrack(rawTitle, rawArtist)
     if (track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
 
-    val ua = "PCRemote/16.4 (https://github.com/pcremote)"
+    val ua = "PCRemote/17 (https://github.com/pcremote)"
     val loaded = withContext(Dispatchers.IO) {
         // 1. LRCLIB exact
         if (artist.isNotBlank()) {
@@ -266,17 +266,8 @@ fun MusicPage() {
     val m by c.media.collectAsStateWithLifecycle()
     val a by c.audio.collectAsStateWithLifecycle()
 
-    // Posisi lagu dihitung lokal setiap 0,5 dtk (server hanya mengirim saat ada perubahan) -> hemat jaringan.
+    // Posisi lagu dihitung lokal setiap 0,25 dtk saat lirik tampil (atau 0,5 dtk biasa) -> hemat jaringan & lirik presisi.
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(m.playing) {
-        if (m.playing) while (true) {
-            delay(500)
-            now = SystemClock.elapsedRealtime()
-        }
-    }
-    val raw = if (m.playing) m.pos + (now - m.at).coerceAtLeast(0L) / 1000.0 else m.pos
-    val pos = if (m.dur > 0) raw.coerceIn(0.0, m.dur) else raw.coerceAtLeast(0.0)
-
     var drag by remember { mutableStateOf<Float?>(null) }
     var vdrag by remember { mutableStateOf<Float?>(null) }
     var vHoldUntil by remember { mutableLongStateOf(0L) }
@@ -290,6 +281,15 @@ fun MusicPage() {
     val wide = isWideLayout()
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
+
+    LaunchedEffect(m.playing, showLyrics) {
+        if (m.playing) while (true) {
+            delay(if (showLyrics) 250L else 500L)
+            now = SystemClock.elapsedRealtime()
+        }
+    }
+    val raw = if (m.playing) m.pos + (now - m.at).coerceAtLeast(0L) / 1000.0 else m.pos
+    val pos = if (m.dur > 0) raw.coerceIn(0.0, m.dur) else raw.coerceAtLeast(0.0)
 
     LaunchedEffect(vHoldUntil) {
         if (vHoldUntil > 0L) {
@@ -432,8 +432,7 @@ fun MusicPage() {
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Surf)
+                        .surfaceCard(12.dp)
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -467,8 +466,7 @@ fun MusicPage() {
                     Modifier
                         .fillMaxHeight()
                         .width(if (narrow) 34.dp else 40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (showMixer) Ink else Surf)
+                        .surfaceCard(12.dp, bg = if (showMixer) Ink else Surf, showBorder = !showMixer)
                         .clickable {
                             hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showMixer = true
@@ -487,9 +485,9 @@ fun MusicPage() {
     }
 
     val controlsBlock: @Composable (Boolean) -> Unit = { isCompactCtrl ->
-        // Durasi / seek
-        Column {
-            Slider(
+        // Durasi / seek (CleanSlider presisi & rapi)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            CleanSlider(
                 value = seekShown,
                 onValueChange = { drag = it },
                 onValueChangeFinished = {
@@ -498,24 +496,24 @@ fun MusicPage() {
                 },
                 valueRange = 0f..durMax,
                 enabled = m.active && m.canSeek,
-                colors = sliderColors(),
+                modifier = Modifier.fillMaxWidth(),
             )
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(fmtTime(drag?.toDouble() ?: pos), color = Muted, fontSize = 13.sp)
-                Text(fmtTime(m.dur), color = Muted, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(fmtTime(drag?.toDouble() ?: pos), color = Muted, fontSize = 12.sp)
+                Text(fmtTime(m.dur), color = Muted, fontSize = 12.sp)
             }
         }
 
         // Transport
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            CircleBtn(Icons.Default.SkipPrevious, size = if (isCompactCtrl) 54.dp else 64.dp) { c.mediaCmd("prev") }
-            CircleBtn(if (m.playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = if (isCompactCtrl) 74.dp else 88.dp, filled = true) { c.mediaCmd("playpause") }
-            CircleBtn(Icons.Default.SkipNext, size = if (isCompactCtrl) 54.dp else 64.dp) { c.mediaCmd("next") }
+            CircleBtn(Icons.Default.SkipPrevious, size = if (isCompactCtrl) 52.dp else 62.dp) { c.mediaCmd("prev") }
+            CircleBtn(if (m.playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = if (isCompactCtrl) 70.dp else 82.dp, filled = true) { c.mediaCmd("playpause") }
+            CircleBtn(Icons.Default.SkipNext, size = if (isCompactCtrl) 52.dp else 62.dp) { c.mediaCmd("next") }
         }
 
         // Volume utama + tombol ikon-saja pop-up Volume Mixer aplikasi di sampingnya
         Row(
-            Modifier.fillMaxWidth().height(if (isCompactCtrl) 52.dp else 56.dp),
+            Modifier.fillMaxWidth().height(if (isCompactCtrl) 48.dp else 54.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -523,15 +521,15 @@ fun MusicPage() {
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Surf)
-                    .padding(horizontal = 8.dp),
+                    .surfaceCard(18.dp)
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(onClick = { c.toggleMute() }) {
-                    Icon(if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (a.muted) Danger else Ink)
+                IconButton(onClick = { c.toggleMute() }, modifier = Modifier.size(34.dp)) {
+                    Icon(if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (a.muted) Danger else Ink, modifier = Modifier.size(21.dp))
                 }
-                Slider(
+                CleanSlider(
                     value = volShown,
                     onValueChange = {
                         vdrag = it
@@ -544,17 +542,15 @@ fun MusicPage() {
                         vHoldUntil = SystemClock.elapsedRealtime() + 300L
                     },
                     valueRange = 0f..100f,
-                    colors = sliderColors(),
                     modifier = Modifier.weight(1f),
                 )
-                Text("${volShown.toInt()}%", color = Muted, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.width(42.dp))
+                Text("${volShown.toInt()}%", color = Muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.width(36.dp))
             }
             Box(
                 Modifier
                     .fillMaxHeight()
-                    .width(52.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(if (showMixer) Ink else Surf)
+                    .width(50.dp)
+                    .surfaceCard(18.dp, bg = if (showMixer) Ink else Surf, showBorder = !showMixer)
                     .clickable {
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         showMixer = true
@@ -565,7 +561,7 @@ fun MusicPage() {
                     Icons.Default.Tune,
                     contentDescription = "Volume aplikasi",
                     tint = if (showMixer) Bg else Ink,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
         }
@@ -573,16 +569,23 @@ fun MusicPage() {
 
     val compactTrackHeader: @Composable (Boolean) -> Unit = { iconOnlyBtn ->
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(if (narrow) 12.dp else 16.dp)).background(Surf).padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = if (narrow) 6.dp else 10.dp),
+            Modifier.fillMaxWidth().surfaceCard(if (narrow) 12.dp else 16.dp).padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = if (narrow) 6.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (narrow) 7.dp else 10.dp),
         ) {
-            Box(Modifier.size(if (narrow) 28.dp else 40.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 15.dp else 20.dp))
+            Box(
+                Modifier
+                    .size(if (narrow) 28.dp else 38.dp)
+                    .clip(CircleShape)
+                    .background(Surf2)
+                    .let { if (m.playing) it.border(1.dp, Ink.copy(alpha = 0.4f), CircleShape) else it },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 15.dp else 19.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
+                    if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
                     color = Ink, fontWeight = FontWeight.SemiBold, fontSize = if (narrow) 12.sp else 13.5.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -629,7 +632,7 @@ fun MusicPage() {
         ) {
             if (showLyrics && m.active && m.title.isNotBlank()) {
                 Column(
-                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(24.dp)).background(Surf).padding(14.dp),
+                    Modifier.weight(1f).fillMaxHeight().surfaceCard(22.dp).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -646,24 +649,30 @@ fun MusicPage() {
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(Surf)
+                        .surfaceCard(22.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Box(Modifier.size(72.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(36.dp))
+                    Box(
+                        Modifier
+                            .size(70.dp)
+                            .clip(CircleShape)
+                            .background(Surf2)
+                            .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(34.dp))
                     }
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
+                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
                         style = MaterialTheme.typography.titleMedium, color = Ink, fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
-                    if (m.artist.isNotBlank()) Text(m.artist, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (m.app.isNotBlank()) Text(m.app, color = Muted, fontSize = 12.sp)
+                    if (m.artist.isNotBlank()) Text(m.artist, color = Muted, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (m.app.isNotBlank()) Text(m.app, color = Muted, fontSize = 11.5.sp)
                     if (m.active && m.title.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
                         Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
@@ -689,8 +698,7 @@ fun MusicPage() {
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(if (narrow) 14.dp else 20.dp))
-                        .background(Surf)
+                        .surfaceCard(if (narrow) 14.dp else 18.dp)
                         .padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (narrow) 6.dp else 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -701,18 +709,24 @@ fun MusicPage() {
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(if (narrow) 16.dp else 22.dp))
-                        .background(Surf)
+                        .surfaceCard(if (narrow) 16.dp else 20.dp)
                         .padding(horizontal = if (narrow) 12.dp else 18.dp, vertical = if (narrow) 10.dp else 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Box(Modifier.size(if (narrow) 42.dp else 54.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 22.dp else 27.dp))
+                    Box(
+                        Modifier
+                            .size(if (narrow) 40.dp else 52.dp)
+                            .clip(CircleShape)
+                            .background(Surf2)
+                            .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else 26.dp))
                     }
                     Spacer(Modifier.height(if (narrow) 6.dp else 10.dp))
                     Text(
-                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
+                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
                         color = Ink, fontSize = if (narrow) 13.5.sp else 16.sp, fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
@@ -734,6 +748,7 @@ fun MusicPage() {
                                 .size(if (narrow) 32.dp else 36.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Surf2)
+                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
                                 .clickable { showLyrics = true },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -753,7 +768,7 @@ fun MusicPage() {
             if (showLyrics && m.active && m.title.isNotBlank()) {
                 compactTrackHeader(false)
                 Column(
-                    Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Surf).padding(16.dp),
+                    Modifier.weight(1f).fillMaxWidth().surfaceCard(22.dp).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     lyricsBody(Modifier.weight(1f))
@@ -763,34 +778,38 @@ fun MusicPage() {
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Surf)
+                        .surfaceCard(24.dp)
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Box(Modifier.size(104.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(48.dp))
+                    Box(
+                        Modifier
+                            .size(96.dp)
+                            .clip(CircleShape)
+                            .background(Surf2)
+                            .border(1.5.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(44.dp))
                     }
                     Spacer(Modifier.height(18.dp))
                     Text(
-                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
+                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
                         style = MaterialTheme.typography.titleLarge, color = Ink, fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                     if (m.active && m.artist.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
-                        Text(m.artist, color = Muted, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    } else if (!m.active) {
-                        Spacer(Modifier.height(6.dp))
-                        Text("Putar musik atau video di PC", color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+                        Text(m.artist, color = Muted, fontSize = 14.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (m.active && m.app.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Surf2)
+                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(m.app, color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
