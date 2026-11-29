@@ -8,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -355,7 +356,7 @@ private fun detectDeck(act: ActiveAppInfo): DeckProfile {
     return windowsDeck
 }
 
-private val TABS = listOf("Deck", "Pintasan", "Macro")
+private val TABS = listOf("Pintasan", "Deck")
 
 @Composable
 fun ToolsPage() {
@@ -364,15 +365,21 @@ fun ToolsPage() {
     val compact = isCompactChrome()
     val narrow = isNarrowPane()
     Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 16.dp)) {
-        // Segmented Tab Bar (3 kategori utama: Deck, Pintasan, Macro)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (safeTab) {
+                0 -> ShortcutsTab()
+                else -> AppsDeckTab()
+            }
+        }
+        // Navigasi tab di bawah agar mudah dijangkau satu tangan (Pintasan di kiri, Deck di kanan)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp, bottom = if (compact) 6.dp else 10.dp)
+                .padding(top = if (compact) 4.dp else 8.dp, bottom = if (compact) 6.dp else 10.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Surf)
                 .padding(if (narrow) 3.dp else 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (narrow) 2.dp else 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (narrow) 3.dp else 4.dp),
         ) {
             TABS.forEachIndexed { i, title ->
                 val sel = safeTab == i
@@ -388,7 +395,7 @@ fun ToolsPage() {
                     Text(
                         title,
                         color = if (sel) Bg else Muted,
-                        fontSize = if (narrow) 12.sp else 13.sp,
+                        fontSize = if (narrow) 12.sp else 13.5.sp,
                         fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
@@ -396,11 +403,6 @@ fun ToolsPage() {
                     )
                 }
             }
-        }
-        when (safeTab) {
-            0 -> AppsDeckTab()
-            1 -> ShortcutsTab()
-            else -> MacroSection()
         }
     }
 }
@@ -522,13 +524,61 @@ private fun AppsDeckTab() {
     val curDeck = if (mode == "auto") autoDeck else (ALL_DECKS.firstOrNull { it.id == mode } ?: autoDeck)
     val micOff = audio.mic == "off"
     val chipH = if (narrow) 32.dp else 36.dp
+    val cols = if (wide) 4 else 2
+    val gap = if (narrow) 6.dp else if (compact) 8.dp else 10.dp
 
     Column(Modifier.fillMaxSize()) {
-        // Satu baris pemilih profil bergaya Stream Deck + tombol Switch Window di ujung kanan
+        // Grid tombol aksi mengisi penuh area atas secara proporsional tanpa ruang kosong di bawah
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val totalCells = curDeck.acts.sumOf { it.span.coerceAtMost(cols) }
+            val rowCount = maxOf(1, (totalCells + cols - 1) / cols)
+            val availH = (maxHeight - gap * (rowCount - 1) - 6.dp).coerceAtLeast(64.dp)
+            val hasTallRow = !wide && curDeck.acts.any { it.tall } && rowCount > 1
+            val minRowH = if (narrow) 64.dp else if (compact) 68.dp else 74.dp
+            val maxRowH = if (wide) 140.dp else 148.dp
+            val tallRowH = if (hasTallRow) (availH * 0.31f).coerceIn(minRowH + 16.dp, 168.dp) else 0.dp
+            val normalRowH = if (hasTallRow) {
+                ((availH - tallRowH) / (rowCount - 1)).coerceIn(minRowH, maxRowH)
+            } else {
+                (availH / rowCount).coerceIn(minRowH, maxRowH)
+            }
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(cols),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalArrangement = Arrangement.spacedBy(gap),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 2.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(
+                    items = curDeck.acts,
+                    key = { "${curDeck.id}_${it.label}_${it.hint.orEmpty()}_${it.key}" },
+                    span = { GridItemSpan(it.span.coerceAtMost(cols)) },
+                ) { a ->
+                    val isMic = a.cmd == "mic.toggle"
+                    val h = if (hasTallRow && a.tall) tallRowH else normalRowH
+                    DeckKeycap(
+                        label = if (isMic && micOff) "Mic Mati" else a.label,
+                        icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
+                        hint = if (isMic) (if (micOff) "Ketuk untuk aktifkan" else "Aktif · Sistem PC") else a.hint,
+                        modifier = Modifier.height(h),
+                        active = isMic && micOff,
+                        primary = a.primary,
+                        danger = a.danger,
+                        compact = narrow || h < 76.dp,
+                    ) {
+                        if (a.cmd != null) Core.conn.send(a.cmd)
+                        else Core.conn.combo(a.key, *a.mods.toTypedArray())
+                    }
+                }
+            }
+        }
+
+        // Pemilih profil + Switch Window di zona jempol bawah (tepat di atas tab Pintasan / Deck)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(bottom = if (compact) 6.dp else 10.dp),
+                .padding(top = if (compact) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
         ) {
@@ -568,36 +618,6 @@ private fun AppsDeckTab() {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Default.FlipToFront, "Switch window", tint = Ink, modifier = Modifier.size(if (narrow) 17.dp else 19.dp))
-            }
-        }
-
-        // Grid tombol aksi (2 kolom di portrait/split, 4 kolom di landscape penuh)
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(if (wide) 4 else 2),
-            horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else if (compact) 8.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else if (compact) 8.dp else 10.dp),
-            contentPadding = PaddingValues(top = 2.dp, bottom = if (compact) 12.dp else 20.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            items(
-                items = curDeck.acts,
-                key = { "${curDeck.id}_${it.label}_${it.hint.orEmpty()}_${it.key}" },
-                span = { GridItemSpan(it.span) },
-            ) { a ->
-                val isMic = a.cmd == "mic.toggle"
-                DeckKeycap(
-                    label = if (isMic && micOff) "Mic Mati" else a.label,
-                    icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
-                    hint = if (isMic) (if (micOff) "Ketuk untuk aktifkan" else "Aktif · Sistem PC") else a.hint,
-                    modifier = Modifier.height(if (narrow) 68.dp else if (compact) 74.dp else if (a.tall) 108.dp else 88.dp),
-                    active = isMic && micOff,
-                    primary = a.primary,
-                    danger = a.danger,
-                    compact = narrow || compact,
-                ) {
-                    if (a.cmd != null) Core.conn.send(a.cmd)
-                    else Core.conn.combo(a.key, *a.mods.toTypedArray())
-                }
             }
         }
     }
@@ -822,7 +842,7 @@ private fun ShortcutsTab() {
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(top = 2.dp, bottom = 14.dp),
+                .padding(top = 4.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
@@ -840,7 +860,7 @@ private fun ShortcutsTab() {
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(top = 2.dp, bottom = 20.dp),
+                .padding(top = 4.dp, bottom = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             mediaMicSection()

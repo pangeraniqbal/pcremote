@@ -180,7 +180,7 @@ private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double
     val (track, artist) = cleanTrack(rawTitle, rawArtist)
     if (track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
 
-    val ua = "PCRemote/16.0 (https://github.com/pcremote)"
+    val ua = "PCRemote/16.1 (https://github.com/pcremote)"
     val loaded = withContext(Dispatchers.IO) {
         // 1. LRCLIB exact
         if (artist.isNotBlank()) {
@@ -475,9 +475,41 @@ fun MusicPage() {
         }
     }
 
+    val compactTrackHeader: @Composable () -> Unit = {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(if (narrow) 10.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp),
+        ) {
+            Box(Modifier.size(if (narrow) 40.dp else 46.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else 24.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
+                    color = Ink, fontWeight = FontWeight.SemiBold, fontSize = if (narrow) 13.sp else 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                val sub = buildString {
+                    if (m.artist.isNotBlank()) append(m.artist)
+                    if (m.app.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(m.app)
+                    }
+                }
+                if (sub.isNotBlank()) {
+                    Text(sub, color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (m.active && m.title.isNotBlank()) {
+                Pill(if (showLyrics) "Tutup" else "Lirik", showLyrics, compact = true, unselectedBg = Surf2) { showLyrics = !showLyrics }
+            }
+        }
+    }
+
     if (wide) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp),
+            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -491,7 +523,7 @@ fun MusicPage() {
                             Text(m.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (m.artist.isNotBlank()) Text(m.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Pill("Tutup", true) { showLyrics = false }
+                        Pill("Tutup", true, compact = true) { showLyrics = false }
                     }
                     lyricsBody(Modifier.weight(1f))
                 }
@@ -507,10 +539,10 @@ fun MusicPage() {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Box(Modifier.size(64.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(32.dp))
+                    Box(Modifier.size(72.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(36.dp))
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
                         style = MaterialTheme.typography.titleMedium, color = Ink, fontWeight = FontWeight.SemiBold,
@@ -520,51 +552,23 @@ fun MusicPage() {
                     if (m.app.isNotBlank()) Text(m.app, color = Muted, fontSize = 12.sp)
                     if (m.active && m.title.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
-                        Pill("Lirik", false) { showLyrics = true }
+                        Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
                     }
                 }
             }
             Column(
                 Modifier.weight(1.08f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+                verticalArrangement = if (showMixer) Arrangement.spacedBy(12.dp) else Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
             ) {
                 controlsBlock(true)
             }
         }
     } else if (compact) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = 8.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (narrow) 10.dp else 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(if (narrow) 10.dp else 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp),
-            ) {
-                Box(Modifier.size(if (narrow) 40.dp else 46.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else 24.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
-                        color = Ink, fontWeight = FontWeight.SemiBold, fontSize = if (narrow) 13.sp else 14.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    val sub = buildString {
-                        if (m.artist.isNotBlank()) append(m.artist)
-                        if (m.app.isNotBlank()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(m.app)
-                        }
-                    }
-                    if (sub.isNotBlank()) {
-                        Text(sub, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (m.active && m.title.isNotBlank()) {
-                    Pill(if (showLyrics) "Tutup" else "Lirik", showLyrics, compact = narrow) { showLyrics = !showLyrics }
-                }
-            }
+            compactTrackHeader()
             if (showLyrics && m.active && m.title.isNotBlank()) {
                 Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surf).padding(12.dp),
@@ -575,43 +579,82 @@ fun MusicPage() {
             }
             controlsBlock(true)
         }
-    } else {
+    } else if (showMixer) {
+        // Saat Volume Mixer dibuka di portrait: header musik ringkas agar daftar slider aplikasi langsung terlihat & bisa di-scroll
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Info lagu + tombol lirik
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Surf).padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(Modifier.size(84.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(40.dp))
-                }
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
-                    style = MaterialTheme.typography.titleLarge, color = Ink, fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                if (m.artist.isNotBlank()) Text(m.artist, color = Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (m.app.isNotBlank()) Text(m.app, color = Muted, fontSize = 12.sp)
-                if (m.active && m.title.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    Pill(if (showLyrics) "Tutup Lirik" else "Lirik", showLyrics) { showLyrics = !showLyrics }
-                }
-            }
-
-            // Panel Lirik
+            compactTrackHeader()
             if (showLyrics && m.active && m.title.isNotBlank()) {
                 Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Surf).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    lyricsBody(Modifier.height(240.dp))
+                    lyricsBody(Modifier.height(200.dp))
                 }
             }
-
+            controlsBlock(true)
+            Spacer(Modifier.height(8.dp))
+        }
+    } else {
+        // Portrait penuh: kartu media (atau lirik) mengisi ruang atas secara proporsional, kontrol berada di zona jempol bawah (tanpa ruang kosong)
+        Column(
+            Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            if (showLyrics && m.active && m.title.isNotBlank()) {
+                compactTrackHeader()
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Surf).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    lyricsBody(Modifier.weight(1f))
+                }
+            } else {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Surf)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(Modifier.size(104.dp).clip(CircleShape).background(Surf2), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(48.dp))
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media yang diputar",
+                        style = MaterialTheme.typography.titleLarge, color = Ink, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (m.active && m.artist.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(m.artist, color = Muted, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else if (!m.active) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Putar musik atau video di PC", color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    }
+                    if (m.active && m.app.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Surf2)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(m.app, color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (m.active && m.title.isNotBlank()) {
+                        Spacer(Modifier.height(16.dp))
+                        Pill("Lirik", false, unselectedBg = Surf2) { showLyrics = true }
+                    }
+                }
+            }
             controlsBlock(false)
         }
     }

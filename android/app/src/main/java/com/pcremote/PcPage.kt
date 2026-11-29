@@ -5,9 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -97,16 +99,16 @@ fun PcPage() {
     val wide = isWideLayout()
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
-    val tileH = if (narrow) 74.dp else if (compact) 80.dp else 94.dp
-    val powerMod = Modifier.height(tileH)
+    val tileH = if (narrow) 72.dp else if (compact) 78.dp else 92.dp
 
-    val brightnessCard: @Composable () -> Unit = {
+    val brightnessCard: @Composable (Modifier) -> Unit = { cardMod ->
         Column(
-            Modifier
+            cardMod
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(Surf)
                 .padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (narrow) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Brightness6, null, tint = Ink, modifier = Modifier.size(if (narrow) 18.dp else 20.dp))
@@ -159,12 +161,12 @@ fun PcPage() {
         }
     }
 
-    val radioRow: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val radioRow: @Composable (Modifier) -> Unit = { rowMod ->
+        Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Tile(
                 label = "Wi-Fi",
                 icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
-                modifier = Modifier.height(tileH).weight(1f),
+                modifier = Modifier.fillMaxHeight().weight(1f),
                 active = wifiOn,
                 sub = radioLabel(sys.wifi, sys.loaded),
             ) {
@@ -177,7 +179,7 @@ fun PcPage() {
             Tile(
                 label = "Bluetooth",
                 icon = if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
-                modifier = Modifier.height(tileH).weight(1f),
+                modifier = Modifier.fillMaxHeight().weight(1f),
                 active = btOn,
                 sub = radioLabel(sys.bt, sys.loaded),
             ) {
@@ -187,16 +189,16 @@ fun PcPage() {
         }
     }
 
-    val timerCard: @Composable () -> Unit = {
+    val timerCard: @Composable (Modifier) -> Unit = { cardMod ->
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(if (narrow) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
+            cardMod.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Surf).padding(if (narrow) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp, Alignment.CenterVertically),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Timer, null, tint = if (timerActive) Good else Ink, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Timer Mati Otomatis", color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.Medium)
+                    Text("Timer", color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.Medium)
                     if (timerActive) {
                         val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
                         Text(
@@ -215,43 +217,45 @@ fun PcPage() {
                     ) {
                         Text("Batalkan", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
-                } else if (!narrow) {
+                } else {
+                    // Tombol mode ikon-saja: Sleep (bulan) & Shutdown (power)
                     Row(
                         Modifier.clip(RoundedCornerShape(12.dp)).background(Surf2).padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        listOf("sleep" to "Sleep", "shutdown" to "Shutdown").forEach { (id, label) ->
-                            val sel = timerMode == id
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (sel) Ink else Surf2)
-                                    .clickable { timerMode = id }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            ) {
-                                Text(label, color = if (sel) Bg else Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-                }
-            }
-            if (!timerActive && narrow) {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surf2).padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    listOf("sleep" to "Sleep", "shutdown" to "Shutdown").forEach { (id, label) ->
-                        val sel = timerMode == id
+                        val isSleep = timerMode == "sleep"
                         Box(
                             Modifier
-                                .weight(1f)
+                                .height(30.dp)
+                                .width(if (narrow) 36.dp else 42.dp)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(if (sel) Ink else Surf2)
-                                .clickable { timerMode = id }
-                                .padding(vertical = 5.dp),
+                                .background(if (isSleep) Ink else Surf2)
+                                .clickable { timerMode = "sleep" },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(label, color = if (sel) Bg else Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Icon(
+                                Icons.Default.Bedtime,
+                                contentDescription = "Sleep",
+                                tint = if (isSleep) Bg else Muted,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        val isShut = timerMode == "shutdown"
+                        Box(
+                            Modifier
+                                .height(30.dp)
+                                .width(if (narrow) 36.dp else 42.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (isShut) Danger else Surf2)
+                                .clickable { timerMode = "shutdown" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.PowerSettingsNew,
+                                contentDescription = "Shutdown",
+                                tint = if (isShut) Bg else Danger,
+                                modifier = Modifier.size(17.dp),
+                            )
                         }
                     }
                 }
@@ -278,56 +282,121 @@ fun PcPage() {
         }
     }
 
-    val powerBlock: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Tile("Lock", Icons.Default.Lock, powerMod.weight(1f)) {
+    val powerRow1: @Composable (Modifier) -> Unit = { rowMod ->
+        Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Tile("Lock", Icons.Default.Lock, Modifier.fillMaxHeight().weight(1f)) {
                 c.power("lock")
                 Core.toasts.tryEmit("PC dikunci")
             }
-            Tile("Sleep", Icons.Default.Bedtime, powerMod.weight(1f)) {
+            Tile("Sleep", Icons.Default.Bedtime, Modifier.fillMaxHeight().weight(1f)) {
                 confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Tile("Restart", Icons.Default.RestartAlt, powerMod.weight(1f)) {
+    }
+
+    val powerRow2: @Composable (Modifier) -> Unit = { rowMod ->
+        Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Tile("Restart", Icons.Default.RestartAlt, Modifier.fillMaxHeight().weight(1f)) {
                 confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
             }
-            Tile("Shutdown", Icons.Default.PowerSettingsNew, powerMod.weight(1f), danger = true) {
+            Tile("Shutdown", Icons.Default.PowerSettingsNew, Modifier.fillMaxHeight().weight(1f), danger = true) {
                 confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
             }
         }
     }
 
     if (wide) {
-        Row(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                brightnessCard()
-                timerCard()
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                radioRow()
-                powerBlock()
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val fillWide = maxHeight >= 250.dp
+            if (fillWide) {
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        brightnessCard(Modifier.weight(1f))
+                        timerCard(Modifier.weight(1f))
+                    }
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        radioRow(Modifier.weight(1f))
+                        powerRow1(Modifier.weight(1f))
+                        powerRow2(Modifier.weight(1f))
+                    }
+                }
+            } else {
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        brightnessCard(Modifier)
+                        timerCard(Modifier)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        radioRow(Modifier.height(tileH))
+                        powerRow1(Modifier.height(tileH))
+                        powerRow2(Modifier.height(tileH))
+                    }
+                }
             }
         }
-    } else {
+    } else if (compact) {
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 10.dp else 16.dp, top = 6.dp, bottom = 16.dp),
+                .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 10.dp else 16.dp, top = 6.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
         ) {
-            brightnessCard()
-            radioRow()
-            timerCard()
-            powerBlock()
+            brightnessCard(Modifier)
+            radioRow(Modifier.height(tileH))
+            timerCard(Modifier)
+            powerRow1(Modifier.height(tileH))
+            powerRow2(Modifier.height(tileH))
+        }
+    } else {
+        // Portrait penuh: kartu kontrol mengisi penuh layar tanpa ruang kosong di bagian bawah
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (maxHeight >= 500.dp) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    brightnessCard(Modifier)
+                    radioRow(Modifier.weight(1f))
+                    timerCard(Modifier)
+                    powerRow1(Modifier.weight(1f))
+                    powerRow2(Modifier.weight(1f))
+                }
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    brightnessCard(Modifier)
+                    radioRow(Modifier.height(tileH))
+                    timerCard(Modifier)
+                    powerRow1(Modifier.height(tileH))
+                    powerRow2(Modifier.height(tileH))
+                }
+            }
         }
     }
 

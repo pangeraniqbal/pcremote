@@ -17,15 +17,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -33,13 +29,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
@@ -54,7 +47,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -72,7 +64,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -213,190 +204,6 @@ private fun stepLabel(s: Step): String = when (s.kind) {
     }
     "sound" -> "Suara: " + s.name.ifBlank { "pilih file" }
     else -> "Jeda ${s.ms} ms"
-}
-
-@Composable
-private fun FolderPill(name: String, count: Int, selected: Boolean, compact: Boolean = false, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .height(if (compact) 30.dp else 40.dp)
-            .clip(RoundedCornerShape(if (compact) 15.dp else 20.dp))
-            .background(if (selected) Ink else Surf)
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 12.dp else 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(Icons.Default.Folder, null, tint = if (selected) Bg else Ink, modifier = Modifier.size(if (compact) 14.dp else 16.dp))
-        Text("$name ($count)", color = if (selected) Bg else Ink, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-    }
-}
-
-@Composable
-fun MacroSection() {
-    val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
-    val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
-    val wide = isWideLayout()
-    val narrow = isNarrowPane()
-    val compact = isCompactChrome()
-    var curFolder by rememberSaveable { mutableStateOf("") }
-
-    val folders = remember(macros) {
-        macros.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
-    }
-    val hasSoundMacros = remember(macros) {
-        macros.any { m -> m.steps.any { it.kind == "sound" } }
-    }
-    LaunchedEffect(folders) {
-        if (curFolder.isNotEmpty() && curFolder !in folders) curFolder = ""
-    }
-    val visibleMacros = remember(macros, curFolder) {
-        if (curFolder.isEmpty()) macros else macros.filter { it.folder.trim().equals(curFolder, ignoreCase = true) }
-    }
-
-    Column(Modifier.fillMaxSize().padding(top = if (compact) 4.dp else 6.dp)) {
-        if (prog.running) {
-            val totalOps = (prog.totalSteps * prog.totalLoops).coerceAtLeast(1)
-            val doneOps = ((prog.loop - 1).coerceAtLeast(0) * prog.totalSteps + prog.step).coerceIn(0, totalOps)
-            val fraction = doneOps.toFloat() / totalOps.toFloat()
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Surf)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Bolt, null, tint = Good, modifier = Modifier.size(18.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                        Text(prog.name.ifBlank { "Macro" }, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val stepInfo = buildString {
-                            append("Langkah ${prog.step}/${prog.totalSteps}")
-                            if (prog.totalLoops > 1) append(" · Putaran ${prog.loop}/${prog.totalLoops}")
-                            if (prog.label.isNotBlank()) append(" · ${prog.label}")
-                        }
-                        Text(stepInfo, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Row(
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Surf2)
-                            .clickable {
-                                Core.conn.macroCancel()
-                                Core.toasts.tryEmit("Macro dihentikan")
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.Stop, null, tint = Danger, modifier = Modifier.size(16.dp))
-                        Text("Stop", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                LinearProgressIndicator(
-                    progress = { fraction },
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                    color = Ink,
-                    trackColor = Surf2,
-                )
-            }
-        }
-        if (folders.isNotEmpty() || hasSoundMacros) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (folders.isNotEmpty()) {
-                        Pill("Semua (${macros.size})", curFolder.isEmpty(), compact = narrow) { curFolder = "" }
-                        folders.forEach { f ->
-                            val count = macros.count { it.folder.trim().equals(f, ignoreCase = true) }
-                            FolderPill(f, count, curFolder.equals(f, ignoreCase = true), compact = narrow) { curFolder = f }
-                        }
-                    } else {
-                        Text("Soundboard", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
-                    }
-                }
-                if (hasSoundMacros) {
-                    Row(
-                        Modifier
-                            .height(if (narrow) 30.dp else 36.dp)
-                            .clip(RoundedCornerShape(if (narrow) 12.dp else 14.dp))
-                            .background(Surf2)
-                            .clickable {
-                                Core.conn.stopSounds()
-                                Core.toasts.tryEmit("Semua suara dihentikan")
-                            }
-                            .padding(horizontal = if (narrow) 8.dp else 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.Stop, "Stop suara", tint = Danger, modifier = Modifier.size(if (narrow) 14.dp else 16.dp))
-                        Text("Stop", color = Danger, fontSize = if (narrow) 11.5.sp else 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                }
-            }
-        }
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(if (wide) 3 else 2),
-            horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (compact) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (compact) 10.dp else 12.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = if (compact) 14.dp else 24.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            items(visibleMacros, key = { it.id }) { m ->
-                val isRunning = prog.running && prog.id == m.id
-                val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound"
-                val hasSound = m.steps.any { it.kind == "sound" }
-                val sub = if (isRunning) {
-                    "Berjalan · ${prog.step}/${prog.totalSteps}"
-                } else if (isPureSound) {
-                    buildString {
-                        if (m.folder.isNotBlank() && curFolder.isEmpty()) append("${m.folder} · ")
-                        append("Suara ${m.steps[0].ms.coerceIn(0, 100)}%")
-                    }
-                } else {
-                    buildString {
-                        if (m.folder.isNotBlank() && curFolder.isEmpty()) append("${m.folder} · ")
-                        append("${m.steps.size} langkah")
-                        if (m.repeat > 1) append(" · ${m.repeat}×")
-                    }
-                }
-                Tile(
-                    label = m.name,
-                    icon = if (hasSound) Icons.Default.VolumeUp else Icons.Default.Bolt,
-                    modifier = Modifier.height(if (narrow) 74.dp else if (compact) 80.dp else 96.dp),
-                    active = isRunning,
-                    sub = sub,
-                    onLong = {
-                        Core.editingMacro.value = m
-                        Core.macroEditorOpen.value = true
-                    },
-                ) {
-                    if (isRunning && !isPureSound) {
-                        Core.conn.macroCancel()
-                        Core.toasts.tryEmit("Macro dihentikan")
-                    } else {
-                        Core.conn.macroRun(m)
-                        Core.toasts.tryEmit(if (isPureSound) "Memutar ${m.name}…" else "Menjalankan ${m.name}…")
-                    }
-                }
-            }
-            item(key = "add_macro") {
-                Tile("Macro baru", Icons.Default.Add, Modifier.height(if (narrow) 74.dp else if (compact) 80.dp else 96.dp)) {
-                    Core.editingMacro.value = null
-                    Core.macroEditorOpen.value = true
-                }
-            }
-        }
-    }
 }
 
 /**

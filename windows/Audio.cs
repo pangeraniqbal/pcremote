@@ -585,7 +585,8 @@ static class Soundboard
         ".mp3", ".wav", ".m4a", ".aac", ".wma", ".aiff", ".flac", ".ogg",
     };
     static readonly object Gate = new();
-    static readonly List<ClipHandle> Active = new();
+    static ClipHandle? current;
+    static long playGen;
 
     sealed class ClipHandle
     {
@@ -672,6 +673,13 @@ static class Soundboard
         string? path = ResolvePath(idOrPath);
         if (path == null) return (false, "File suara belum tersedia di PC");
         float vol = Math.Clamp(volumePct, 0, 100) / 100f;
+
+        // Monofonik ber-generasi: langsung hentikan suara lama dan cegah suara double/bertumpuk saat ditekan cepat
+        long myGen = Interlocked.Increment(ref playGen);
+        ClipHandle? oldNow;
+        lock (Gate) { oldNow = current; current = null; }
+        if (oldNow != null) _ = Task.Run(oldNow.DisposeOnce);
+
         WaveStream? reader = null;
         WaveOutEvent? output = null;
         try
@@ -696,21 +704,30 @@ static class Soundboard
             output.Init(provider);
             var handle = new ClipHandle(output, reader);
 
-            ClipHandle? evicted = null;
+            bool stale = false;
+            ClipHandle? replaced = null;
             lock (Gate)
             {
-                if (Active.Count >= 6)
+                if (Volatile.Read(ref playGen) != myGen)
                 {
-                    evicted = Active[0];
-                    Active.RemoveAt(0);
+                    stale = true;
                 }
-                Active.Add(handle);
+                else
+                {
+                    replaced = current;
+                    current = handle;
+                }
             }
-            if (evicted != null) _ = Task.Run(evicted.DisposeOnce);
+            if (replaced != null) _ = Task.Run(replaced.DisposeOnce);
+            if (stale)
+            {
+                handle.DisposeOnce();
+                return (true, null);
+            }
 
             output.PlaybackStopped += (_, _) =>
             {
-                lock (Gate) Active.Remove(handle);
+                lock (Gate) { if (ReferenceEquals(current, handle)) current = null; }
                 _ = Task.Run(handle.DisposeOnce);
             };
             output.Play();
@@ -726,12 +743,13 @@ static class Soundboard
 
     public static void StopAll()
     {
-        List<ClipHandle> snap;
+        Interlocked.Increment(ref playGen);
+        ClipHandle? old;
         lock (Gate)
         {
-            snap = new List<ClipHandle>(Active);
-            Active.Clear();
+            old = current;
+            current = null;
         }
-        foreach (var h in snap) h.DisposeOnce();
+        old?.DisposeOnce();
     }
 }
