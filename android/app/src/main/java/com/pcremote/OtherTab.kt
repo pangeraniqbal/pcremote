@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -394,7 +393,7 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
     val landscape = isLandscape()
 
     val formPanel: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it }, label = { Text("Nama macro") },
@@ -412,13 +411,13 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
             ) {
                 Text("Folder:", color = Muted, fontSize = 12.sp)
                 QUICK_FOLDERS.forEach { f ->
-                    Pill(f, folder.equals(f, ignoreCase = true)) {
+                    Pill(f, folder.equals(f, ignoreCase = true), compact = landscape) {
                         folder = if (folder.equals(f, ignoreCase = true)) "" else f
                     }
                 }
                 Text(" · Ulangi:", color = Muted, fontSize = 12.sp)
                 listOf(1, 2, 3, 5, 10).forEach { r ->
-                    Pill("${r}×", repeat == r) { repeat = r }
+                    Pill("${r}×", repeat == r, compact = landscape) { repeat = r }
                 }
             }
             Column(
@@ -426,8 +425,8 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(Surf)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(if (landscape) 10.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 8.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tambah langkah", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
@@ -440,16 +439,16 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                 }
                 FlowRow(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 8.dp),
                 ) {
-                    Pill("+ Aplikasi", false) { addStep(Step("launch")) }
-                    Pill("+ URL", false) { addStep(Step("url", v = "https://")) }
-                    Pill("+ Hotkey", false) { addStep(Step("key", mods = listOf("ctrl"))) }
-                    Pill("+ Teks", false) { addStep(Step("text")) }
-                    Pill("+ Perintah", false) { addStep(Step("cmd")) }
-                    Pill("+ Sistem/Media", false) { addStep(Step("sys", v = "playpause", ms = 50)) }
-                    Pill("+ Jeda", false) { addStep(Step("delay", ms = 1000)) }
+                    Pill("+ Aplikasi", false, compact = landscape) { addStep(Step("launch")) }
+                    Pill("+ URL", false, compact = landscape) { addStep(Step("url", v = "https://")) }
+                    Pill("+ Hotkey", false, compact = landscape) { addStep(Step("key", mods = listOf("ctrl"))) }
+                    Pill("+ Teks", false, compact = landscape) { addStep(Step("text")) }
+                    Pill("+ Perintah", false, compact = landscape) { addStep(Step("cmd")) }
+                    Pill("+ Sistem/Media", false, compact = landscape) { addStep(Step("sys", v = "playpause", ms = 50)) }
+                    Pill("+ Jeda", false, compact = landscape) { addStep(Step("delay", ms = 1000)) }
                 }
             }
         }
@@ -489,20 +488,36 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = Bg) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 16.dp, vertical = if (landscape) 6.dp else 12.dp)) {
-                Row(Modifier.fillMaxWidth().padding(bottom = if (landscape) 6.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = if (landscape) 20.dp else 16.dp, vertical = if (landscape) 6.dp else 12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = if (landscape) 6.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(
                         if (initial == null) "Macro baru" else "Ubah macro",
-                        style = MaterialTheme.typography.titleLarge, color = Ink,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = if (landscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                        color = Ink,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onDismiss) { Text("Batal") }
+                    TextButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) { Text("Batal") }
                     Button(
                         enabled = canSave,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         onClick = {
                             val clean = steps.map { it.step }.filter { validStep(it) }.map { st ->
                                 if (st.kind == "key") st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods)) else st
@@ -513,11 +528,17 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                             containerColor = Ink, contentColor = Bg,
                             disabledContainerColor = Surf2, disabledContentColor = Muted,
                         ),
-                    ) { Text("Simpan") }
+                    ) { Text("Simpan", maxLines = 1) }
                 }
                 if (landscape) {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.weight(0.95f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                        Column(
+                            Modifier
+                                .weight(0.95f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 24.dp),
+                        ) {
                             formPanel()
                         }
                         stepsList(Modifier.weight(1.15f).fillMaxHeight())

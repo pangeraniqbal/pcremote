@@ -29,6 +29,7 @@ import org.json.JSONObject
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -75,6 +76,7 @@ class ScreenStreamClient(
     @Volatile private var decoding = false
     private var decodeThread: Thread? = null
 
+    private val gen = AtomicInteger(0)
     private var job: Job? = null
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var lastRxAt = 0L
@@ -96,10 +98,13 @@ class ScreenStreamClient(
             .build()
     }
 
-    fun start(host: String, port: Int, fp: String, deviceId: String, token: String) {
+    fun isRunning(): Boolean = job?.isActive == true
+
+    fun start(host: String, port: Int, fp: String, deviceId: String, token: String, preferWifiBind: Boolean = true) {
         stop(clearFrame = false)
         if (host.isBlank() || deviceId.isBlank() || token.isBlank()) return
 
+        val myGen = gen.incrementAndGet()
         decoding = true
         val dt = Thread({ decodeLoop() }, "pcremote-screen-decode").apply {
             isDaemon = true
@@ -108,11 +113,12 @@ class ScreenStreamClient(
         decodeThread = dt
 
         job = scope.launch {
-            runLoop(host, port, fp, deviceId, token)
+            runLoop(myGen, host, port, fp, deviceId, token, preferWifiBind)
         }
     }
 
     fun stop(clearFrame: Boolean = true) {
+        gen.incrementAndGet()
         job?.cancel()
         job = null
         val w = activeWs; activeWs = null
@@ -202,13 +208,13 @@ class ScreenStreamClient(
         }
     }
 
-    private suspend fun runLoop(host: String, port: Int, fp: String, deviceId: String, token: String) {
+    private suspend fun runLoop(myGen: Int, host: String, port: Int, fp: String, deviceId: String, token: String, preferWifiBind: Boolean) {
         var fails = 0
-        while (true) {
+        while (gen.get() == myGen) {
             currentCoroutineContext().ensureActive()
             val closed = CompletableDeferred<Unit>()
             val ready = CompletableDeferred<Boolean>()
-            val useWifiBind = (fails % 2 == 0)
+            val useWifiBind = if (fails % 2 == 0) preferWifiBind else !preferWifiBind
             val http = runCatching { buildClient(fp, useWifiBind) }.getOrNull()
             if (http == null) {
                 fails++
@@ -259,18 +265,25 @@ class ScreenStreamClient(
                 }
             })
 
+            if (gen.get() != myGen) {
+                sock.cancel()
+                runCatching { http.dispatcher.cancelAll() }
+                runCatching { http.connectionPool.evictAll() }
+                runCatching { http.dispatcher.executorService.shutdown() }
+                return
+            }
             activeWs = sock
             try {
                 val ok = withTimeoutOrNull(4500) { ready.await() } == true
                 if (!ok) {
                     sock.cancel()
                     fails++
-                    connected.value = false
+                    if (gen.get() == myGen) connected.value = false
                     delay(minOf(600L * fails, 2500L))
                     continue
                 }
                 fails = 0
-                connected.value = true
+                if (gen.get() == myGen) connected.value = true
                 lastRxAt = SystemClock.elapsedRealtime()
 
                 coroutineScope {
@@ -296,13 +309,14 @@ class ScreenStreamClient(
                 sock.cancel()
                 throw ce
             } finally {
-                connected.value = false
+                if (gen.get() == myGen) connected.value = false
                 if (activeWs === sock) activeWs = null
                 sock.cancel()
                 runCatching { http.dispatcher.cancelAll() }
                 runCatching { http.connectionPool.evictAll() }
+                runCatching { http.dispatcher.executorService.shutdown() }
             }
-            delay(350)
+            if (gen.get() == myGen) delay(350)
         }
     }
 }

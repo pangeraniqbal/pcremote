@@ -162,7 +162,7 @@ private fun ScreenMonitorView(
         modifier
             .fillMaxWidth()
             .background(ScreenBackdrop)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
             .clipToBounds()
     } else {
         modifier
@@ -310,39 +310,32 @@ private fun CompactBottomNavBar() {
             .fillMaxWidth()
             .background(Surf)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         NAV.forEachIndexed { i, n ->
             val selected = Core.tab.intValue == i
-            Column(
+            Row(
                 Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(if (selected) Ink else Color.Transparent)
                     .clickable { Core.tab.intValue = i }
-                    .padding(vertical = 3.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier
-                        .height(24.dp)
-                        .fillMaxWidth(0.76f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) Ink else Color.Transparent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        n.icon,
-                        contentDescription = n.label,
-                        tint = if (selected) Bg else Muted,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
+                Icon(
+                    n.icon,
+                    contentDescription = n.label,
+                    tint = if (selected) Bg else Muted,
+                    modifier = Modifier.size(15.dp),
+                )
                 Text(
                     n.label,
-                    color = if (selected) Ink else Muted,
+                    color = if (selected) Bg else Muted,
                     fontSize = 10.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
@@ -380,25 +373,26 @@ private fun MainScreen() {
         val rightInsets = WindowInsets.ime.union(
             WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
         )
-        Scaffold(
-            containerColor = Bg,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = { TopBar(compact = true, startSafeInset = true) },
-            snackbarHost = { SnackbarHost(snack) },
-        ) { pad ->
-            Row(Modifier.padding(pad).fillMaxSize()) {
-                // Panel kiri 60%: layar PC & navbar tetap pada posisi/ukuran penuh walau keyboard muncul
-                Column(Modifier.weight(0.60f).fillMaxHeight()) {
-                    ScreenMonitorView(
-                        fillPane = true,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    )
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
-                    CompactBottomNavBar()
-                }
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Line.copy(alpha = 0.35f)))
-                // Panel kanan 40%: elemen & tombol aplikasi
-                Box(Modifier.weight(0.40f).fillMaxHeight().windowInsetsPadding(rightInsets)) {
+        Row(Modifier.fillMaxSize().background(Bg)) {
+            // Panel kiri 60%: layar PC mengisi dari atas sampai navbar ramping di bawah (tetap walau keyboard muncul)
+            Column(Modifier.weight(0.60f).fillMaxHeight()) {
+                ScreenMonitorView(
+                    fillPane = true,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
+                CompactBottomNavBar()
+            }
+            Box(Modifier.width(1.dp).fillMaxHeight().background(Line.copy(alpha = 0.35f)))
+            // Panel kanan 40%: nama PC + status + tombol atas di bagian atas, lalu elemen & tombol halaman
+            Scaffold(
+                modifier = Modifier.weight(0.40f).fillMaxHeight(),
+                containerColor = Bg,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = { TopBar(compact = true, startSafeInset = false, narrow = true) },
+                snackbarHost = { SnackbarHost(snack) },
+            ) { pad ->
+                Box(Modifier.padding(pad).windowInsetsPadding(rightInsets).fillMaxSize()) {
                     PageContent()
                 }
             }
@@ -505,7 +499,7 @@ private fun MainScreen() {
 }
 
 @Composable
-private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
+private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = false) {
     val st by Core.conn.state.collectAsStateWithLifecycle()
     val name by Core.conn.serverName.collectAsStateWithLifecycle()
     val screenOn by Core.conn.screenStream.collectAsStateWithLifecycle()
@@ -522,7 +516,7 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
     val (label, color) = when (st) {
         is Conn.Online -> "Terhubung" to Good
         is Conn.Connecting -> "Menghubungkan…" to Muted
-        else -> "Terputus — mencoba lagi…" to Danger
+        else -> (if (narrow) "Terputus" else "Terputus — mencoba lagi…") to Danger
     }
     val topMod = if (compact) {
         val sides = if (startSafeInset) {
@@ -530,16 +524,40 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
         } else {
             WindowInsetsSides.Top + WindowInsetsSides.End
         }
-        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(sides)).height(42.dp).padding(start = 16.dp, end = 4.dp)
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(sides))
+            .height(if (narrow) 40.dp else 42.dp)
+            .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 2.dp else 4.dp)
     } else {
         Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 4.dp)
     }
-    val btnSize = if (compact) 32.dp else 36.dp
-    val btnRadius = if (compact) 10.dp else 12.dp
-    val btnIcon = if (compact) 18.dp else 19.dp
+    val btnSize = if (narrow) 30.dp else if (compact) 32.dp else 36.dp
+    val btnRadius = if (narrow) 9.dp else if (compact) 10.dp else 12.dp
+    val btnIcon = if (narrow) 16.dp else if (compact) 18.dp else 19.dp
     Row(topMod, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(if (compact) 8.dp else 10.dp).clip(CircleShape).background(color))
-        if (compact) {
+        if (narrow) {
+            Column(Modifier.weight(1f).padding(start = 8.dp, end = 4.dp)) {
+                Text(
+                    name.ifBlank { "PC" },
+                    color = Ink,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    label,
+                    color = if (st is Conn.Lost) Danger else Muted,
+                    fontSize = 10.5.sp,
+                    lineHeight = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (compact) {
             Row(
                 Modifier.weight(1f).padding(start = 10.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -564,27 +582,44 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
             }
         }
         if (st is Conn.Lost) {
-            Row(
-                Modifier
-                    .padding(end = 6.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Surf2)
-                    .clickable {
-                        Core.conn.reconnectNow()
-                        Core.toasts.tryEmit("Menghubungkan ulang…")
-                    }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(Icons.Default.Refresh, null, tint = Ink, modifier = Modifier.size(14.dp))
-                Text("Sambungkan", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            if (narrow) {
+                Box(
+                    Modifier
+                        .padding(end = 4.dp)
+                        .size(btnSize)
+                        .clip(RoundedCornerShape(btnRadius))
+                        .background(Surf2)
+                        .clickable {
+                            Core.conn.reconnectNow()
+                            Core.toasts.tryEmit("Menghubungkan ulang…")
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Refresh, "Hubungkan ulang", tint = Ink, modifier = Modifier.size(btnIcon))
+                }
+            } else {
+                Row(
+                    Modifier
+                        .padding(end = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Surf2)
+                        .clickable {
+                            Core.conn.reconnectNow()
+                            Core.toasts.tryEmit("Menghubungkan ulang…")
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Default.Refresh, null, tint = Ink, modifier = Modifier.size(14.dp))
+                    Text("Sambungkan", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
             }
         }
         // Tombol ikon-saja Speaker HP (audio PC -> HP berlatensi rendah)
         Box(
             Modifier
-                .padding(end = 6.dp)
+                .padding(end = if (narrow) 4.dp else 6.dp)
                 .size(btnSize)
                 .clip(RoundedCornerShape(btnRadius))
                 .background(if (phoneSpk) Ink else if (online) Surf2 else Surf)
@@ -610,8 +645,8 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(4.dp)
-                        .size(6.dp)
+                        .padding(3.dp)
+                        .size(if (narrow) 5.dp else 6.dp)
                         .clip(CircleShape)
                         .background(if (spkMode.isNotEmpty()) Good else Muted),
                 )
@@ -620,7 +655,7 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
         // Tombol ikon-saja untuk menampilkan / menyembunyikan layar Windows secara real-time
         Box(
             Modifier
-                .padding(end = 2.dp)
+                .padding(end = if (narrow) 1.dp else 2.dp)
                 .size(btnSize)
                 .clip(RoundedCornerShape(btnRadius))
                 .background(if (screenOn) Ink else if (online) Surf2 else Surf)
@@ -642,8 +677,8 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean) {
             )
         }
         Box {
-            IconButton(onClick = { menu = true }, modifier = Modifier.size(if (compact) 34.dp else 40.dp)) {
-                Icon(Icons.Default.MoreVert, "Menu", tint = Ink, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
+            IconButton(onClick = { menu = true }, modifier = Modifier.size(if (narrow) 30.dp else if (compact) 34.dp else 40.dp)) {
+                Icon(Icons.Default.MoreVert, "Menu", tint = Ink, modifier = Modifier.size(if (narrow) 18.dp else if (compact) 20.dp else 22.dp))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(

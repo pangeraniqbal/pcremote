@@ -13,6 +13,7 @@ import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -43,6 +44,7 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.SocketFactory
@@ -136,7 +138,11 @@ class ConnectionManager(
     @Volatile private var pendingWs: WebSocket? = null
     @Volatile private var lastWsRxAt = 0L
     @Volatile private var lastResumeReconnectAt = 0L
+    @Volatile private var lastGoodWifiBind = true
+    private val sessionGen = AtomicLong(0)
+    private val audioToggleGen = AtomicInteger(0)
     private var job: Job? = null
+    private var pingCheckJob: Job? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -145,6 +151,7 @@ class ConnectionManager(
         base = buildBaseClient()
         runCatching { old.dispatcher.cancelAll() }
         runCatching { old.connectionPool.evictAll() }
+        runCatching { old.dispatcher.executorService.shutdown() }
     }
     private val audioPlayer = PhoneAudioPlayer(ctx)
     @Volatile private var curHost = ""
@@ -169,14 +176,14 @@ class ConnectionManager(
     private val udpBuf = ByteArray(28)
     private val udpBb = ByteBuffer.wrap(udpBuf).order(ByteOrder.LITTLE_ENDIAN)
 
-    private fun startUdp(host: String, port: Int, sid: Int, keyB64: String) {
+    private fun startUdp(host: String, port: Int, sid: Int, keyB64: String, preferWifiBind: Boolean = true) {
         stopUdp()
         if (sid == 0 || keyB64.isBlank()) return
         val keyBytes = runCatching { Base64.decode(keyB64, Base64.DEFAULT) }.getOrNull() ?: return
         udpExec.execute {
             runCatching {
                 val s = DatagramSocket()
-                Net.wifi(ctx)?.let { runCatching { it.bindSocket(s) } }
+                if (preferWifiBind) Net.wifi(ctx)?.let { runCatching { it.bindSocket(s) } }
                 runCatching { s.trafficClass = 0x10 }
                 val addr = InetAddress.getByName(host)
                 val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(keyBytes, "HmacSHA256")) }
@@ -266,16 +273,21 @@ class ConnectionManager(
     fun start(rediscoverFirst: Boolean = false) {
         registerNetWatch()
         if (job?.isActive == true) return
-        job = scope.launch { runLoop(rediscoverFirst) }
+        val myGen = sessionGen.incrementAndGet()
+        job = scope.launch { runLoop(myGen, rediscoverFirst) }
     }
 
     fun stop() {
+        sessionGen.incrementAndGet()
+        pingCheckJob?.cancel()
+        pingCheckJob = null
         job?.cancel()
         job = null
         val p = pendingWs; pendingWs = null
         p?.cancel()
         val w = ws; ws = null
         w?.cancel()
+        audioToggleGen.incrementAndGet()
         audioPlayer.stop()
         audioStreamMode.value = ""
         screenClient.stop(clearFrame = !screenStream.value)
@@ -326,7 +338,7 @@ class ConnectionManager(
         }
     }
 
-    /** Dipanggil saat aplikasi kembali ke foreground: pastikan WebSocket tidak setengah-mati (zombie). */
+    /** Dipanggil saat aplikasi kembali ke foreground: pastikan WebSocket tidak setengah-mati (zombie) dengan verifikasi pong 2.2 dtk. */
     fun pingNow() {
         val w = ws ?: return
         if (state.value !is Conn.Online) return
@@ -335,9 +347,20 @@ class ConnectionManager(
             reconnectNow()
             return
         }
+        val sentAt = SystemClock.elapsedRealtime()
         if (!w.send("{\"t\":\"ping\"}")) {
             reconnectNow()
-        } else if (audioStream.value && audioStreamMode.value.isEmpty()) {
+            return
+        }
+        val myGen = sessionGen.get()
+        pingCheckJob?.cancel()
+        pingCheckJob = scope.launch {
+            delay(2200)
+            if (sessionGen.get() == myGen && state.value is Conn.Online && ws === w && lastWsRxAt < sentAt) {
+                reconnectNow(rediscoverFirst = true)
+            }
+        }
+        if (audioStream.value && audioStreamMode.value.isEmpty()) {
             audioPlayer.nudgeRegister()
             send("audio.stream") { put("on", true) }
         }
@@ -372,35 +395,43 @@ class ConnectionManager(
     // ------------------------------------------------------------------ connect loop
     private fun backoff(n: Int) = minOf(600L * n, 3000L)
 
-    private suspend fun runLoop(rediscoverFirst: Boolean = false) {
+    private suspend fun runLoop(myGen: Long, rediscoverFirst: Boolean = false) {
         val first = store.saved()
         if (first == null) {
-            state.value = Conn.Unpaired(null)
+            if (sessionGen.get() == myGen) state.value = Conn.Unpaired(null)
             return
         }
         var cur: Saved = first
-        serverName.value = cur.name
-        state.value = Conn.Connecting
+        if (sessionGen.get() == myGen) {
+            serverName.value = cur.name
+            state.value = Conn.Connecting
+        }
         val id = store.deviceId()
         var fails = 0
         var lostSinceAt = 0L
 
-        if (rediscoverFirst) {
+        if (rediscoverFirst && sessionGen.get() == myGen) {
             rediscover(cur, 1200)?.let { cur = it }
         }
 
-        while (true) {
+        while (sessionGen.get() == myGen) {
             currentCoroutineContext().ensureActive()
             val closed = CompletableDeferred<Unit>()
             val hello = JSONObject().put("t", "hello").put("id", id).put("token", cur.token).put("name", Build.MODEL)
-            val useWifiBind = (fails % 2 == 0)
+            val useWifiBind = if (fails % 2 == 0) lastGoodWifiBind else !lastGoodWifiBind
             val o = open(cur.host, cur.port, cur.fp, hello, closed, useWifiBind)
+
+            if (sessionGen.get() != myGen) {
+                o.ws.cancel()
+                return
+            }
 
             when (val r = o.res) {
                 is Open.Ok -> {
                     val sock = o.ws
                     ws = sock
                     lastWsRxAt = SystemClock.elapsedRealtime()
+                    lastGoodWifiBind = useWifiBind
                     fails = 0
                     lostSinceAt = 0L
                     state.value = Conn.Online
@@ -412,14 +443,16 @@ class ConnectionManager(
                     curToken = cur.token
                     curUdpSid = r.udpSid
                     curUdpKey = r.udpKey
-                    startUdp(cur.host, cur.port, r.udpSid, r.udpKey)
+                    startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
                     if (audioStream.value) {
                         AudioStreamService.start(ctx)
-                        audioPlayer.start(cur.host, cur.port, r.udpSid, r.udpKey) { audioStreamMode.value = "udp" }
+                        audioPlayer.start(cur.host, cur.port, cur.fp, id, cur.token, r.udpSid, r.udpKey, useWifiBind) { m ->
+                            if (sessionGen.get() == myGen && audioStream.value) audioStreamMode.value = m
+                        }
                         send("audio.stream") { put("on", true) }
                     }
                     if (screenStream.value) {
-                        screenClient.start(cur.host, cur.port, cur.fp, id, cur.token)
+                        screenClient.start(cur.host, cur.port, cur.fp, id, cur.token, preferWifiBind = useWifiBind)
                     }
                     try {
                         coroutineScope {
@@ -431,7 +464,7 @@ class ConnectionManager(
                             }
                             val pinger = launch {
                                 var stuckTicks = 0
-                                while (true) {
+                                while (sessionGen.get() == myGen) {
                                     delay(3000)
                                     val idle = SystemClock.elapsedRealtime() - lastWsRxAt
                                     if (idle > 9500L) {
@@ -445,17 +478,23 @@ class ConnectionManager(
                                         closed.complete(Unit)
                                         break
                                     }
-                                    // Watchdog Speaker HP: bila masih "Menghubungkan…", kirim ulang registrasi UDP + WS
+                                    // Watchdog Speaker HP: bila masih "Menghubungkan…", kirim ulang registrasi & restart player bila perlu
                                     if (audioStream.value && audioStreamMode.value.isEmpty()) {
                                         stuckTicks++
                                         audioPlayer.nudgeRegister()
                                         sock.send("{\"t\":\"audio.stream\",\"on\":true}")
                                         if (stuckTicks >= 3) {
                                             stuckTicks = 0
-                                            audioPlayer.start(cur.host, cur.port, r.udpSid, r.udpKey) { audioStreamMode.value = "udp" }
+                                            audioPlayer.start(cur.host, cur.port, cur.fp, id, cur.token, r.udpSid, r.udpKey, lastGoodWifiBind) { m ->
+                                                if (sessionGen.get() == myGen && audioStream.value) audioStreamMode.value = m
+                                            }
                                         }
                                     } else {
                                         stuckTicks = 0
+                                    }
+                                    // Watchdog Layar PC: pastikan stream berjalan jika diaktifkan
+                                    if (screenStream.value && !screenClient.isRunning()) {
+                                        screenClient.start(cur.host, cur.port, cur.fp, id, cur.token, preferWifiBind = lastGoodWifiBind)
                                     }
                                 }
                             }
@@ -464,14 +503,17 @@ class ConnectionManager(
                             pinger.cancel()
                         }
                     } finally {
-                        audioPlayer.stop()
-                        audioStreamMode.value = ""
-                        screenClient.stop(clearFrame = false)
-                        stopUdp()
-                        if (ws === sock) ws = null
                         sock.cancel()
+                        if (sessionGen.get() == myGen) {
+                            audioPlayer.stop()
+                            audioStreamMode.value = ""
+                            screenClient.stop(clearFrame = false)
+                            stopUdp()
+                            if (ws === sock) ws = null
+                            releaseLock()
+                        }
                     }
-                    releaseLock()
+                    if (sessionGen.get() != myGen) return
                     state.value = Conn.Lost
                     delay(300)
                 }
@@ -508,6 +550,7 @@ class ConnectionManager(
 
                 is Open.Fail -> {
                     o.ws.cancel()
+                    if (sessionGen.get() != myGen) return
                     fails++
                     if (lostSinceAt == 0L) lostSinceAt = SystemClock.elapsedRealtime()
                     state.value = if (fails < 3) Conn.Connecting else Conn.Lost
@@ -573,10 +616,6 @@ class ConnectionManager(
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 lastWsRxAt = SystemClock.elapsedRealtime()
-                if (audioStream.value) {
-                    if (audioStreamMode.value.isEmpty()) audioStreamMode.value = "ws"
-                    audioPlayer.feedBinary(bytes.toByteArray())
-                }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -804,19 +843,38 @@ class ConnectionManager(
     fun toggleBluetooth() = send("pc.bt")
 
     fun setPhoneSpeaker(on: Boolean) {
+        val myToggle = audioToggleGen.incrementAndGet()
         audioStream.value = on
         if (on) {
             audioStreamMode.value = ""
             AudioStreamService.start(ctx)
-            if (state.value is Conn.Online && curHost.isNotBlank() && curUdpSid != 0 && curUdpKey.isNotBlank()) {
-                audioPlayer.start(curHost, curPort, curUdpSid, curUdpKey) { audioStreamMode.value = "udp" }
+            val host = curHost
+            val port = curPort
+            val fp = curFp
+            val devId = curDeviceId
+            val token = curToken
+            val sid = curUdpSid
+            val key = curUdpKey
+            val wifiBind = lastGoodWifiBind
+            val online = state.value is Conn.Online
+            if (online && host.isNotBlank() && sid != 0 && key.isNotBlank()) {
                 send("audio.stream") { put("on", true) }
+                scope.launch(Dispatchers.IO) {
+                    if (audioToggleGen.get() != myToggle || !audioStream.value) return@launch
+                    audioPlayer.start(host, port, fp, devId, token, sid, key, wifiBind) { m ->
+                        if (audioToggleGen.get() == myToggle && audioStream.value) audioStreamMode.value = m
+                    }
+                }
             }
         } else {
-            audioPlayer.stop()
-            AudioStreamService.stop(ctx)
             audioStreamMode.value = ""
             send("audio.stream") { put("on", false) }
+            AudioStreamService.stop(ctx)
+            scope.launch(Dispatchers.IO) {
+                if (audioToggleGen.get() == myToggle && !audioStream.value) {
+                    audioPlayer.stop()
+                }
+            }
         }
     }
 
@@ -826,7 +884,7 @@ class ConnectionManager(
         screenStream.value = on
         if (on) {
             if (state.value is Conn.Online && curHost.isNotBlank() && curDeviceId.isNotBlank() && curToken.isNotBlank()) {
-                screenClient.start(curHost, curPort, curFp, curDeviceId, curToken)
+                screenClient.start(curHost, curPort, curFp, curDeviceId, curToken, preferWifiBind = lastGoodWifiBind)
             }
         } else {
             screenClient.stop(clearFrame = true)
@@ -842,8 +900,8 @@ class ConnectionManager(
 
     fun resumeScreenIfWanted() {
         if (screenStream.value && state.value is Conn.Online && curHost.isNotBlank() && curDeviceId.isNotBlank() && curToken.isNotBlank()) {
-            if (!screenClient.connected.value) {
-                screenClient.start(curHost, curPort, curFp, curDeviceId, curToken)
+            if (!screenClient.isRunning()) {
+                screenClient.start(curHost, curPort, curFp, curDeviceId, curToken, preferWifiBind = lastGoodWifiBind)
             }
         }
     }
