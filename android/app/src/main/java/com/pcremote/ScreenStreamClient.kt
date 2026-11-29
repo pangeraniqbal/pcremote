@@ -57,10 +57,10 @@ private class FastScreenSocketFactory(private val base: SocketFactory) : SocketF
 }
 
 /**
- * Klien streaming layar Windows -> Android berlatensi rendah (HD 720p, hingga 30 FPS):
+ * Klien streaming layar Windows -> Android berlatensi rendah (hingga 50 FPS adaptif + ACK pacing):
  * - Berjalan di koneksi TLS WebSocket TERPISAH agar tidak pernah mengganggu trackpad, tombol, atau Speaker HP.
- * - Mailbox 1-slot (latest-frame-only) agar delay tidak pernah menumpuk.
- * - Triple-buffered Bitmap reuse (inBitmap ARGB_8888) untuk eliminasi jeda GC (bebas patah-patah).
+ * - Mailbox 1-slot (latest-frame-only) + frame ACK agar buffer TCP tidak pernah menumpuk delay.
+ * - Triple-buffered Bitmap reuse (inBitmap RGB_565: 2x lebih ringan memori & upload GPU, bebas jeda GC).
  */
 class ScreenStreamClient(
     private val ctx: Context,
@@ -175,11 +175,11 @@ class ScreenStreamClient(
 
                 val reuse = pool[slot]
                 val opts = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inPreferredConfig = Bitmap.Config.RGB_565
                     inMutable = true
                     if (reuse != null && !reuse.isRecycled &&
                         reuse.width == pkt.w && reuse.height == pkt.h &&
-                        reuse.config == Bitmap.Config.ARGB_8888
+                        reuse.config == Bitmap.Config.RGB_565
                     ) {
                         inBitmap = reuse
                     }
@@ -200,6 +200,10 @@ class ScreenStreamClient(
                     pool[slot] = bmp
                     slot = (slot + 1) % pool.size
                     frame.value = ScreenFrame(bmp.asImageBitmap(), bmp.width, bmp.height, ++localSeq)
+                }
+                // Kirim ACK ringan segera setelah frame selesai didekode agar pacing PC tepat real-time tanpa bufferbloat
+                if (decoding) {
+                    activeWs?.send("{\"t\":\"s.ack\",\"s\":${pkt.seq}}")
                 }
             }
         } catch (_: InterruptedException) {

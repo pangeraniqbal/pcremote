@@ -19,6 +19,10 @@ sealed class Config
     public string ServerId { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = Environment.MachineName;
     public List<Device> Devices { get; set; } = new();
+    public bool SoundMicInit { get; set; }
+    public bool SoundMicEnabled { get; set; }
+    public bool SoundMicMonitor { get; set; } = true;
+    public bool SoundMicPassthrough { get; set; } = true;
 
     readonly object gate = new();
 

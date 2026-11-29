@@ -507,8 +507,10 @@ private fun ActiveProgressStrip(
 
 @Composable
 fun AppsPage() {
-    val apps by Core.store.apps.collectAsStateWithLifecycle(initialValue = emptyList())
-    val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
+    val appsState by Core.store.apps.collectAsStateWithLifecycle<List<AppItem>?>(initialValue = null)
+    val macrosState by Core.store.macros.collectAsStateWithLifecycle<List<Macro>?>(initialValue = null)
+    val apps = appsState.orEmpty()
+    val macros = macrosState.orEmpty()
     val pcApps by Core.conn.pcApps.collectAsStateWithLifecycle()
     val connState by Core.conn.state.collectAsStateWithLifecycle()
     val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
@@ -556,11 +558,11 @@ fun AppsPage() {
     val macroFolders = remember(macros) {
         macros.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
     }
-    LaunchedEffect(appFolders) {
-        if (curAppFolder.isNotEmpty() && curAppFolder !in appFolders) curAppFolder = ""
+    LaunchedEffect(appsState != null, appFolders) {
+        if (appsState != null && curAppFolder.isNotEmpty() && curAppFolder !in appFolders) curAppFolder = ""
     }
-    LaunchedEffect(macroFolders) {
-        if (curMacroFolder.isNotEmpty() && curMacroFolder !in macroFolders) curMacroFolder = ""
+    LaunchedEffect(macrosState != null, macroFolders) {
+        if (macrosState != null && curMacroFolder.isNotEmpty() && curMacroFolder !in macroFolders) curMacroFolder = ""
     }
     val visibleApps = remember(apps, curAppFolder) {
         if (curAppFolder.isEmpty()) apps else apps.filter { it.folder.trim().equals(curAppFolder, ignoreCase = true) }
@@ -571,22 +573,55 @@ fun AppsPage() {
 
     val appPageCount = maxOf(1, (visibleApps.size + PAGE_SIZE - 1) / PAGE_SIZE)
     val macroPageCount = maxOf(1, (visibleMacros.size + PAGE_SIZE - 1) / PAGE_SIZE)
-    val appPager = rememberPagerState(pageCount = { appPageCount })
-    val macroPager = rememberPagerState(pageCount = { macroPageCount })
+    val appPager = rememberPagerState(initialPage = 0, pageCount = { appPageCount })
+    val macroPager = rememberPagerState(initialPage = 0, pageCount = { macroPageCount })
 
-    var prevAppsCount by remember { mutableIntStateOf(visibleApps.size) }
-    var prevMacrosCount by remember { mutableIntStateOf(visibleMacros.size) }
-    LaunchedEffect(visibleApps.size) {
-        if (visibleApps.size > prevAppsCount && visibleApps.size > PAGE_SIZE) {
-            appPager.animateScrollToPage((visibleApps.size - 1) / PAGE_SIZE)
+    // Pastikan saat halaman Launcher baru dibuka (atau pindah folder) selalu mulai di slide pertama (halaman 0),
+    // hanya geser ke slide baru ketika pengguna benar-benar menambah item setelah data awal termuat.
+    var prevAppsFolder by remember { mutableStateOf(curAppFolder) }
+    var prevAppsCount by remember { mutableIntStateOf(-1) }
+    var prevMacrosFolder by remember { mutableStateOf(curMacroFolder) }
+    var prevMacrosCount by remember { mutableIntStateOf(-1) }
+
+    LaunchedEffect(appsState != null, curAppFolder, visibleApps.size) {
+        if (appsState == null) return@LaunchedEffect
+        when {
+            curAppFolder != prevAppsFolder -> {
+                prevAppsFolder = curAppFolder
+                prevAppsCount = visibleApps.size
+                if (appPager.currentPage != 0) appPager.scrollToPage(0)
+            }
+            prevAppsCount < 0 -> {
+                prevAppsCount = visibleApps.size
+                if (appPager.currentPage != 0) appPager.scrollToPage(0)
+            }
+            else -> {
+                if (visibleApps.size > prevAppsCount && visibleApps.size > PAGE_SIZE) {
+                    appPager.animateScrollToPage((visibleApps.size - 1) / PAGE_SIZE)
+                }
+                prevAppsCount = visibleApps.size
+            }
         }
-        prevAppsCount = visibleApps.size
     }
-    LaunchedEffect(visibleMacros.size) {
-        if (visibleMacros.size > prevMacrosCount && visibleMacros.size > PAGE_SIZE) {
-            macroPager.animateScrollToPage((visibleMacros.size - 1) / PAGE_SIZE)
+    LaunchedEffect(macrosState != null, curMacroFolder, visibleMacros.size) {
+        if (macrosState == null) return@LaunchedEffect
+        when {
+            curMacroFolder != prevMacrosFolder -> {
+                prevMacrosFolder = curMacroFolder
+                prevMacrosCount = visibleMacros.size
+                if (macroPager.currentPage != 0) macroPager.scrollToPage(0)
+            }
+            prevMacrosCount < 0 -> {
+                prevMacrosCount = visibleMacros.size
+                if (macroPager.currentPage != 0) macroPager.scrollToPage(0)
+            }
+            else -> {
+                if (visibleMacros.size > prevMacrosCount && visibleMacros.size > PAGE_SIZE) {
+                    macroPager.animateScrollToPage((visibleMacros.size - 1) / PAGE_SIZE)
+                }
+                prevMacrosCount = visibleMacros.size
+            }
         }
-        prevMacrosCount = visibleMacros.size
     }
 
     val wide = isWideLayout()

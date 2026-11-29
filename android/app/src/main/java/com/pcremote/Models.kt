@@ -73,6 +73,16 @@ data class SoundProgress(
     val durMs: Int = 0,
     val startedAt: Long = 0L,
 )
+data class SoundMicInfo(
+    val installed: Boolean = false,
+    val enabled: Boolean = false,
+    val monitor: Boolean = true,
+    val passthrough: Boolean = true,
+    val cableName: String = "",
+    val micName: String = "",
+    val bridgeActive: Boolean = false,
+    val loaded: Boolean = false,
+)
 data class Saved(
     val serverId: String,
     val name: String,

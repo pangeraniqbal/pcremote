@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
@@ -82,6 +83,7 @@ fun SettingsPage(onBack: () -> Unit) {
     val hotkeys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
     val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
+    val soundMic by Core.conn.soundMic.collectAsStateWithLifecycle()
 
     var savedHost by remember { mutableStateOf("") }
     var editIp by remember { mutableStateOf(false) }
@@ -236,6 +238,85 @@ fun SettingsPage(onBack: () -> Unit) {
         }
     }
 
+    val soundMicCard: @Composable () -> Unit = {
+        val online = st is Conn.Online
+        SettingsCard(title = "Soundboard → Mic", icon = Icons.Default.Mic) {
+            if (!online) {
+                Text("Hubungkan ke PC untuk mengatur mikrofon Soundboard.", color = Muted, fontSize = 12.sp)
+            } else if (!soundMic.installed) {
+                Text(
+                    "Pasang VB-Cable (gratis) di PC agar suara Soundboard masuk ke Mic Discord / Game / Call, lalu klik Cek Ulang.",
+                    color = Muted,
+                    fontSize = 12.sp,
+                )
+                SettingsActionBtn(
+                    label = "Cek Ulang di PC",
+                    icon = Icons.Default.Refresh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Core.conn.refreshSoundMic()
+                    Core.toasts.tryEmit("Mengecek perangkat virtual mic di PC…")
+                }
+            } else {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Surf2)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (soundMic.enabled) Good else Muted))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            soundMic.cableName.ifBlank { "Virtual Cable" },
+                            color = Ink,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (soundMic.micName.isNotBlank()) {
+                            Text(
+                                "Mic: ${soundMic.micName}",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Kirim ke Mic & Voice", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 10.dp))
+                    Switch(
+                        checked = soundMic.enabled,
+                        onCheckedChange = { Core.conn.setSoundMic(enabled = it) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Ink),
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Dengar di Speaker PC", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 10.dp))
+                    Switch(
+                        checked = soundMic.monitor,
+                        onCheckedChange = { Core.conn.setSoundMic(monitor = it) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Ink),
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Teruskan Mic Asli", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 10.dp))
+                    Switch(
+                        checked = soundMic.passthrough,
+                        enabled = soundMic.enabled,
+                        onCheckedChange = { Core.conn.setSoundMic(passthrough = it) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Ink),
+                    )
+                }
+            }
+        }
+    }
+
     val backupCard: @Composable () -> Unit = {
         val soundCount = remember(macros) {
             macros.flatMap { it.steps }.filter { it.kind == "sound" && it.v.isNotBlank() }.map { it.v }.distinct().size
@@ -290,7 +371,7 @@ fun SettingsPage(onBack: () -> Unit) {
         ) {
             Icon(Icons.Default.Info, null, tint = Muted, modifier = Modifier.size(18.dp))
             Text("Versi aplikasi", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("PC Remote v16.3", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("PC Remote v16.4", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 
@@ -331,6 +412,7 @@ fun SettingsPage(onBack: () -> Unit) {
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     deviceCard()
+                    soundMicCard()
                     backupCard()
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -348,6 +430,7 @@ fun SettingsPage(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 deviceCard()
+                soundMicCard()
                 trackpadCard()
                 backupCard()
                 versionCard()

@@ -236,7 +236,7 @@ private fun ScreenMonitorView(
                     bitmap = f.image,
                     contentDescription = "Layar PC",
                     contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.Medium,
+                    filterQuality = if (scale > 1.02f) FilterQuality.Medium else FilterQuality.Low,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {

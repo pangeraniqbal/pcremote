@@ -161,11 +161,17 @@ sealed class MainForm : Form
     readonly RemoteServer server;
     readonly NotifyIcon tray = new();
     readonly Label status = new(), pinLabel = new(), addr = new(), devCount = new(), emptyDev = new();
+    readonly Label soundStatusLbl = new(), soundMicLbl = new(), soundNoCableLbl = new();
     readonly ListBox list = new();
     readonly ToggleSwitch auto = new();
+    readonly ToggleSwitch soundMicToggle = new();
     readonly PillButton removeBtn = new("Hapus");
     readonly PillButton copyBtn = new("Salin");
     readonly PillButton refreshNetBtn = new("Refresh IP");
+    readonly PillButton soundMonBtn = new("Monitor: Aktif");
+    readonly PillButton soundGuideBtn = new("Panduan Mic");
+    readonly PillButton installCableBtn = new("Pasang VB-Cable");
+    readonly PillButton rescanCableBtn = new("Cek Ulang");
     readonly Font devNameFont = new("Segoe UI Semibold", 9.5f);
     readonly Font devTimeFont = new("Segoe UI", 8.5f);
     readonly ToolTip tip = new();
@@ -173,6 +179,8 @@ sealed class MainForm : Form
     string primaryIp = "";
     bool quitting;
     bool hiddenStart;
+    bool updatingSoundUi;
+    SoundMicSnap lastSoundMic = new(false, false, true, true, "", "", false);
 
     sealed record Item(Device D, bool Online);
 
@@ -189,7 +197,7 @@ sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(400, 540);
+        ClientSize = new Size(400, 656);
         Font = new Font("Segoe UI", 9.5f);
         DoubleBuffered = true;
 
@@ -228,7 +236,7 @@ sealed class MainForm : Form
         };
         verBadge.Controls.Add(new Label
         {
-            Text = "v16.3", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+            Text = "v16.4", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI Semibold", 8.2f), ForeColor = Muted, BackColor = Panel,
         });
         status.AutoSize = false;
@@ -325,7 +333,79 @@ sealed class MainForm : Form
         devCard.Controls.AddRange(new Control[] { devCap, devCount, emptyDev, list, removeBtn });
         AddRow(devCard, 10);
 
-        // ---- Card 4: Pengaturan
+        // ---- Card 4: Soundboard -> Mic
+        var soundCard = new RoundedPanel { Size = new Size(364, 96) };
+        var soundCap = SectionCap("SOUNDBOARD → MIC");
+        soundCap.Location = new Point(14, 10);
+        soundStatusLbl.AutoSize = false;
+        soundStatusLbl.Size = new Size(192, 16);
+        soundStatusLbl.Location = new Point(158, 10);
+        soundStatusLbl.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        soundStatusLbl.TextAlign = ContentAlignment.MiddleRight;
+        soundStatusLbl.AutoEllipsis = true;
+        soundStatusLbl.Font = new Font("Segoe UI Semibold", 8.2f);
+        soundStatusLbl.ForeColor = Muted;
+        soundStatusLbl.BackColor = Panel;
+
+        soundMicLbl.Text = "Kirim ke Mic & Voice";
+        soundMicLbl.AutoSize = true;
+        soundMicLbl.Location = new Point(14, 30);
+        soundMicLbl.ForeColor = Ink;
+        soundMicLbl.BackColor = Panel;
+        soundMicLbl.Font = new Font("Segoe UI", 9.3f);
+        soundMicLbl.Cursor = Cursors.Hand;
+        soundMicToggle.Location = new Point(308, 28);
+        soundMicToggle.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        soundMicToggle.CheckedChanged += (_, _) =>
+        {
+            if (updatingSoundUi) return;
+            bool on = soundMicToggle.Checked;
+            _ = Task.Run(() => Soundboard.UpdateMicSettings(enabled: on));
+        };
+        soundMicLbl.Click += (_, _) => { if (soundMicToggle.Visible) soundMicToggle.Checked = !soundMicToggle.Checked; };
+
+        soundMonBtn.Size = new Size(164, 32);
+        soundMonBtn.Location = new Point(14, 54);
+        soundMonBtn.Click += (_, _) =>
+        {
+            bool next = !lastSoundMic.Monitor;
+            _ = Task.Run(() => Soundboard.UpdateMicSettings(monitor: next));
+        };
+
+        soundGuideBtn.Size = new Size(164, 32);
+        soundGuideBtn.Location = new Point(186, 54);
+        soundGuideBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        soundGuideBtn.Click += (_, _) => ShowSoundMicGuide();
+
+        soundNoCableLbl.Text = "Pasang VB-Cable agar masuk Discord/Game";
+        soundNoCableLbl.AutoSize = false;
+        soundNoCableLbl.Size = new Size(336, 18);
+        soundNoCableLbl.Location = new Point(14, 30);
+        soundNoCableLbl.ForeColor = Muted;
+        soundNoCableLbl.BackColor = Panel;
+        soundNoCableLbl.Font = new Font("Segoe UI", 8.6f);
+        soundNoCableLbl.AutoEllipsis = true;
+
+        installCableBtn.Size = new Size(196, 32);
+        installCableBtn.Location = new Point(14, 54);
+        installCableBtn.FillColor = Ink;
+        installCableBtn.HoverColor = Color.FromArgb(220, 222, 226);
+        installCableBtn.TextColor = Bg;
+        installCableBtn.Click += (_, _) => InstallVbCable();
+
+        rescanCableBtn.Size = new Size(132, 32);
+        rescanCableBtn.Location = new Point(218, 54);
+        rescanCableBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        rescanCableBtn.Click += (_, _) => RescanVirtualCable();
+
+        soundCard.Controls.AddRange(new Control[]
+        {
+            soundCap, soundStatusLbl, soundMicLbl, soundMicToggle, soundMonBtn, soundGuideBtn,
+            soundNoCableLbl, installCableBtn, rescanCableBtn,
+        });
+        AddRow(soundCard, 10);
+
+        // ---- Card 5: Pengaturan
         var setCard = new RoundedPanel { Size = new Size(364, 92) };
         var autoLbl = new Label
         {
@@ -358,7 +438,7 @@ sealed class MainForm : Form
 
         // ---- System Tray
         tray.Icon = Icon;
-        tray.Text = "PC Remote v16.3";
+        tray.Text = "PC Remote v16.4";
         tray.Visible = true;
         var menu = new ContextMenuStrip();
         menu.Items.Add("Buka", null, (_, _) => ShowWindow());
@@ -381,6 +461,7 @@ sealed class MainForm : Form
         server = new RemoteServer(cfg, pin);
         pin.Changed += () => Post(Refresh2);
         server.Changed += () => Post(Refresh2);
+        Soundboard.MicChanged += OnSoundMicChanged;
         try { NetworkChange.NetworkAddressChanged += OnNetAddrChanged; } catch { }
         try { server.Start(); }
         catch (Exception ex)
@@ -391,9 +472,91 @@ sealed class MainForm : Form
         timer.Tick += (_, _) => { pin.RegenerateIfOld(TimeSpan.FromMinutes(10)); UpdateAddr(); };
         timer.Start();
         Refresh2();
+        RefreshSoundMicUi(Soundboard.GetMicStatus());
     }
 
     void OnNetAddrChanged(object? sender, EventArgs e) => Post(UpdateAddr);
+    void OnSoundMicChanged(SoundMicSnap s) => Post(() => RefreshSoundMicUi(s));
+
+    void RefreshSoundMicUi(SoundMicSnap s)
+    {
+        lastSoundMic = s;
+        updatingSoundUi = true;
+        try
+        {
+            if (s.Installed)
+            {
+                string shortCable = s.CableName.Length > 26 ? s.CableName[..26] + "…" : s.CableName;
+                soundStatusLbl.Text = (s.Enabled ? "● " : "○ ") + shortCable;
+                soundStatusLbl.ForeColor = s.Enabled ? Good : Muted;
+                tip.SetToolTip(soundStatusLbl, string.IsNullOrEmpty(s.MicName)
+                    ? s.CableName
+                    : $"Output: {s.CableName}\nMic Asli: {s.MicName}");
+                soundMicToggle.Checked = s.Enabled;
+                soundMonBtn.Text = s.Monitor ? "Monitor: Aktif" : "Monitor: Mati";
+            }
+            else
+            {
+                soundStatusLbl.Text = "Belum terpasang";
+                soundStatusLbl.ForeColor = Muted;
+                tip.SetToolTip(soundStatusLbl, "Virtual Audio Cable (VB-Cable / VoiceMeeter) belum terdeteksi");
+            }
+
+            soundMicLbl.Visible = s.Installed;
+            soundMicToggle.Visible = s.Installed;
+            soundMonBtn.Visible = s.Installed;
+            soundGuideBtn.Visible = s.Installed;
+
+            soundNoCableLbl.Visible = !s.Installed;
+            installCableBtn.Visible = !s.Installed;
+            rescanCableBtn.Visible = !s.Installed;
+        }
+        finally
+        {
+            updatingSoundUi = false;
+        }
+    }
+
+    void InstallVbCable()
+    {
+        try { Process.Start(new ProcessStartInfo("https://vb-audio.com/Cable/") { UseShellExecute = true }); } catch { }
+        ShowSoundMicGuide(installing: true);
+    }
+
+    void RescanVirtualCable()
+    {
+        rescanCableBtn.Text = "Mengecek…";
+        rescanCableBtn.Enabled = false;
+        _ = Task.Run(() =>
+        {
+            var snap = Soundboard.RefreshDevices(autoEnableIfFound: true);
+            Post(() =>
+            {
+                RefreshSoundMicUi(snap);
+                rescanCableBtn.Enabled = true;
+                rescanCableBtn.Text = snap.Installed ? "Terdeteksi" : "Belum ada";
+                _ = Task.Delay(1400).ContinueWith(_ => Post(() => rescanCableBtn.Text = "Cek Ulang"));
+            });
+        });
+    }
+
+    void ShowSoundMicGuide(bool installing = false)
+    {
+        string micLine = !string.IsNullOrEmpty(lastSoundMic.MicName)
+            ? $"Mic fisik otomatis diteruskan: {lastSoundMic.MicName}\n\n"
+            : "";
+        string intro = installing
+            ? "1. Unduh & install VB-Cable (gratis) lalu restart PC bila diminta.\n" +
+              "2. Klik \"Cek Ulang\" di PC Remote (atau aktifkan Soundboard → Mic).\n" +
+              "3. Di Discord / Game / Call, pilih \"CABLE Output (VB-Audio Virtual Cable)\" sebagai Mikrofon.\n\n" +
+              "Suara mic asli Anda & efek Soundboard dari HP akan otomatis masuk bersamaan!"
+            : $"Perangkat aktif: {lastSoundMic.CableName}\n{micLine}" +
+              "Cara pakai di Discord / Game / Call:\n" +
+              "• Pilih \"CABLE Output (VB-Audio Virtual Cable)\" (atau VoiceMeeter Output) sebagai Input/Mikrofon.\n" +
+              "• Biarkan Speaker/Headset utama tetap sebagai Output default Windows.\n" +
+              "• Suara mic asli Anda & Soundboard dari HP langsung terdengar oleh lawan bicara.";
+        MessageBox.Show(intro, "Panduan Soundboard → Mic", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -490,7 +653,7 @@ sealed class MainForm : Form
         var names = server.ConnectedNames();
         status.Text = names.Count > 0 ? "●  " + string.Join(", ", names) : "●  Siap";
         status.ForeColor = names.Count > 0 ? Good : Muted;
-        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v16.3";
+        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v16.4";
         var p = pin.Pin;
         pinLabel.Text = p.Length == 6 ? p.Insert(3, " ") : p;
         UpdateAddr();
@@ -612,6 +775,7 @@ sealed class MainForm : Form
         if (disposing)
         {
             try { NetworkChange.NetworkAddressChanged -= OnNetAddrChanged; } catch { }
+            Soundboard.MicChanged -= OnSoundMicChanged;
             timer.Dispose();
             tip.Dispose();
             devNameFont.Dispose();
