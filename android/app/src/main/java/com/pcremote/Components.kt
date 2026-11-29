@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
@@ -121,12 +122,19 @@ fun CircleBtn(icon: ImageVector, size: Dp = 64.dp, filled: Boolean = false, onCl
 }
 
 @Composable
-fun Pill(text: String, selected: Boolean, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
+fun Pill(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    unselectedBg: Color = Surf,
+    onClick: () -> Unit,
+) {
     Box(
         modifier
             .height(if (compact) 30.dp else 40.dp)
             .clip(RoundedCornerShape(if (compact) 15.dp else 20.dp))
-            .background(if (selected) Ink else Surf)
+            .background(if (selected) Ink else unselectedBg)
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 12.dp else 18.dp),
         contentAlignment = Alignment.Center,

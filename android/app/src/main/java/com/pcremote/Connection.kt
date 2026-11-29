@@ -124,6 +124,7 @@ class ConnectionManager(
     private val screenClient = ScreenStreamClient(ctx, scope)
     val screenFrame = screenClient.frame
     val screenConnected = screenClient.connected
+    private val pcSounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun buildBaseClient(): OkHttpClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 })
@@ -432,6 +433,7 @@ class ConnectionManager(
                     ws = sock
                     lastWsRxAt = SystemClock.elapsedRealtime()
                     lastGoodWifiBind = useWifiBind
+                    pcSounds.clear()
                     fails = 0
                     lostSinceAt = 0L
                     state.value = Conn.Online
@@ -715,6 +717,18 @@ class ConnectionManager(
                 totalLoops = o.optInt("totalLoops", 1),
                 label = o.optString("label"),
             )
+            "sounds" -> {
+                o.optJSONArray("ids")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val sid = arr.optString(i)
+                        if (sid.isNotBlank()) pcSounds.add(sid)
+                    }
+                }
+            }
+            "sound.saved" -> {
+                val sid = o.optString("id")
+                if (sid.isNotBlank()) pcSounds.add(sid)
+            }
             "err" -> errors.tryEmit(o.optString("msg"))
         }
     }
@@ -927,11 +941,60 @@ class ConnectionManager(
         }
     }
 
-    fun macroRun(m: Macro) = send("macro.run") {
-        put("id", m.id)
-        put("name", m.name)
-        put("steps", JSONArray(m.steps.map { it.toJson() }))
-        put("repeat", m.repeat)
+    private fun ensureSoundUploaded(id: String) {
+        val w = ws ?: return
+        if (id.isBlank() || id in pcSounds) return
+        val pair = store.readSoundBase64(id) ?: return
+        val payload = JSONObject()
+            .put("t", "sound.upload")
+            .put("id", id)
+            .put("ext", pair.first)
+            .put("data", pair.second)
+            .toString()
+        if (w.send(payload)) pcSounds.add(id)
+    }
+
+    fun playSoundTest(id: String, vol: Int = 100) {
+        if (id.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            ensureSoundUploaded(id)
+            send("sound.play") {
+                put("id", id)
+                put("vol", vol.coerceIn(0, 100))
+            }
+        }
+    }
+
+    fun stopSounds() = send("sound.stop")
+
+    fun macroRun(m: Macro) {
+        // Jalur instan soundboard: 1 langkah suara langsung diputar polifonik tanpa mengganggu macro lain
+        if (m.steps.size == 1 && m.steps[0].kind == "sound" && m.repeat == 1) {
+            val s = m.steps[0]
+            playSoundTest(s.v, s.ms)
+            return
+        }
+        val hasSound = m.steps.any { it.kind == "sound" && it.v.isNotBlank() && it.v !in pcSounds }
+        if (!hasSound) {
+            send("macro.run") {
+                put("id", m.id)
+                put("name", m.name)
+                put("steps", JSONArray(m.steps.map { it.toJson() }))
+                put("repeat", m.repeat)
+            }
+        } else {
+            scope.launch(Dispatchers.IO) {
+                for (s in m.steps) {
+                    if (s.kind == "sound") ensureSoundUploaded(s.v)
+                }
+                send("macro.run") {
+                    put("id", m.id)
+                    put("name", m.name)
+                    put("steps", JSONArray(m.steps.map { it.toJson() }))
+                    put("repeat", m.repeat)
+                }
+            }
+        }
     }
 
     fun macroCancel() {

@@ -36,20 +36,14 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -74,7 +68,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -259,36 +252,6 @@ fun PadPage() {
             }
         }
     }
-}
-
-@Composable
-fun PadSettingsDialog(onDismiss: () -> Unit) {
-    val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
-    val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
-    val scope = rememberCoroutineScope()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Pengaturan trackpad") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Kecepatan kursor: ${"%.1f".format(sens)}", color = Ink)
-                Slider(
-                    value = sens, valueRange = 0.5f..3.5f,
-                    onValueChange = { v -> scope.launch { Core.store.setPad(v, natural) } },
-                    colors = sliderColors(),
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Scroll natural (jari naik = halaman naik)", color = Ink, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = natural, onCheckedChange = { v -> scope.launch { Core.store.setPad(sens, v) } },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Ink),
-                    )
-                }
-                Text("Ketuk = klik kiri · Ketuk 2 jari = klik kanan · Geser 2 jari = scroll · Ketuk lalu tahan & geser = seret.", color = Muted, fontSize = 12.sp)
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Selesai") } },
-    )
 }
 
 @Composable

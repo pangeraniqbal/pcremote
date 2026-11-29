@@ -410,7 +410,7 @@ sealed class RemoteServer : IDisposable
                     r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), cts.Token);
                     if (r.MessageType == WebSocketMessageType.Close) return;
                     ms.Write(buf, 0, r.Count);
-                    if (ms.Length > 262144) return;
+                    if (ms.Length > (c.Authed ? 8 * 1024 * 1024 : 65536)) return;
                 } while (!r.EndOfMessage);
 
                 if (r.MessageType != WebSocketMessageType.Text) continue;
@@ -858,6 +858,32 @@ sealed class RemoteServer : IDisposable
                 Broadcast(MacroMsg(new MacroState(false, "", "", 0, 0, 0, 0, "")));
                 break;
 
+            // ---- soundboard (klip audio macro)
+            case "sound.upload":
+            {
+                var sid = J.Str(r, "id") ?? "";
+                var ext = J.Str(r, "ext") ?? "mp3";
+                var b64 = J.Str(r, "data") ?? "";
+                var (ok, err) = Soundboard.Save(sid, ext, b64);
+                if (ok) _ = SendAsync(c, new { t = "sound.saved", id = sid });
+                else if (err != null) _ = SendAsync(c, new { t = "err", msg = err });
+                break;
+            }
+            case "sound.play":
+            {
+                var sid = J.Str(r, "id") ?? "";
+                int vol = J.Int(r, "vol", 100);
+                _ = Task.Run(() =>
+                {
+                    var (ok, err) = Soundboard.Play(sid, vol);
+                    if (!ok && err != null) _ = SendAsync(c, new { t = "err", msg = err });
+                });
+                break;
+            }
+            case "sound.stop":
+                Soundboard.StopAll();
+                break;
+
             case "unpair":
             {
                 var devId = c.DeviceId;
@@ -955,6 +981,7 @@ sealed class RemoteServer : IDisposable
             await SendAsync(c, ActiveMsg(act));
             var a = await Task.Run(AudioController.Snapshot);
             await SendAsync(c, AudioMsg(a));
+            await SendAsync(c, new { t = "sounds", ids = Soundboard.CachedIds() });
             var m = await media.SnapshotAsync();
             await SendAsync(c, MediaMsg(m));
             _ = Task.Run(async () => { try { await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())); } catch { } });
@@ -1200,6 +1227,7 @@ sealed class RemoteServer : IDisposable
         lock (netGate) { try { netCts.Cancel(); } catch { } }
         audioStream.Dispose();
         screenStream.Dispose();
+        Soundboard.StopAll();
         try { listener?.Stop(); } catch { }
         foreach (var c in clients.Values) Kill(c);
     }

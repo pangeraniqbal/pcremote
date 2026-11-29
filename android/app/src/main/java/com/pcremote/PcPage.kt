@@ -321,12 +321,9 @@ fun PcPage() {
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 10.dp else 16.dp, top = if (compact) 6.dp else 0.dp, bottom = 16.dp),
+                .padding(start = if (narrow) 10.dp else 16.dp, end = if (narrow) 10.dp else 16.dp, top = 6.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
         ) {
-            if (!compact) {
-                Header("PC")
-            }
             brightnessCard()
             radioRow()
             timerCard()

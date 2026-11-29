@@ -1,16 +1,22 @@
 package com.pcremote
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 private val Context.ds by preferencesDataStore(name = "pcremote")
@@ -33,8 +39,16 @@ private fun JSONObject.toStep() = Step(
     mods = strList(optJSONArray("mods")), key = optString("key"), ms = optInt("ms", 1000),
 )
 
-/** Semua yang harus bertahan: sesi pairing (token), daftar aplikasi, macro, hotkey, pengaturan pad. */
+data class ImportedSound(val id: String, val name: String, val ext: String)
+data class RestoreSummary(val apps: Int, val macros: Int, val hotkeys: Int, val sounds: Int)
+
+/** Semua yang harus bertahan: sesi pairing (token), daftar aplikasi, macro, hotkey, pengaturan pad, & klip soundboard. */
 class Store(private val ctx: Context) {
+    companion object {
+        private const val MAX_SOUND_BYTES = 4 * 1024 * 1024
+        private val ALLOWED_EXT = setOf("mp3", "wav", "m4a", "aac", "wma", "aiff", "flac", "ogg")
+    }
+
     private object K {
         val DEVICE = stringPreferencesKey("device_id")
         val SAVED = stringPreferencesKey("saved")
@@ -44,6 +58,16 @@ class Store(private val ctx: Context) {
         val MACROS = stringPreferencesKey("macros")
         val SENS = floatPreferencesKey("pad_sens")
         val NATURAL = booleanPreferencesKey("pad_natural")
+    }
+
+    private fun soundsDir(): File = File(ctx.filesDir, "sounds").apply { mkdirs() }
+
+    private fun cleanSoundId(id: String): String =
+        id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(64)
+
+    private fun cleanExt(raw: String?): String {
+        val e = raw?.trim()?.lowercase()?.removePrefix(".") ?: "mp3"
+        return if (e in ALLOWED_EXT) e else "mp3"
     }
 
     suspend fun deviceId(): String {
@@ -119,6 +143,7 @@ class Store(private val ctx: Context) {
                     .put("steps", JSONArray(it.steps.map { s -> s.toJson() }))
             }).toString()
         }
+        cleanupUnusedSounds(l)
     }
 
     // ---- trackpad
@@ -126,5 +151,176 @@ class Store(private val ctx: Context) {
     val padNatural: Flow<Boolean> = ctx.ds.data.map { it[K.NATURAL] ?: true }
     suspend fun setPad(sens: Float, natural: Boolean) {
         ctx.ds.edit { it[K.SENS] = sens; it[K.NATURAL] = natural }
+    }
+
+    // ---- soundboard (penyimpanan file audio lokal + upload ke PC)
+    suspend fun importSoundUri(uri: Uri): Result<ImportedSound> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cr = ctx.contentResolver
+            var displayName = "suara.mp3"
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                }
+            }
+            val dot = displayName.lastIndexOf('.')
+            val rawExt = if (dot > 0 && dot < displayName.length - 1) displayName.substring(dot + 1) else null
+            val mimeExt = cr.getType(uri)?.substringAfterLast('/')?.substringBefore(';')
+            val ext = cleanExt(rawExt ?: mimeExt)
+            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Tidak bisa membaca file suara")
+            if (bytes.isEmpty()) error("File suara kosong")
+            if (bytes.size > MAX_SOUND_BYTES) error("Ukuran file maksimal 4 MB")
+
+            val id = "snd_" + UUID.randomUUID().toString().replace("-", "").take(12)
+            File(soundsDir(), "$id.$ext").writeBytes(bytes)
+            val cleanName = if (dot > 0) displayName.substring(0, dot) else displayName
+            ImportedSound(id, cleanName.take(36).ifBlank { "Suara" }, ext)
+        }
+    }
+
+    fun readSoundBase64(id: String): Pair<String, String>? {
+        val cid = cleanSoundId(id)
+        if (cid.isEmpty()) return null
+        val f = soundsDir().listFiles()?.firstOrNull { it.nameWithoutExtension == cid } ?: return null
+        return runCatching {
+            val bytes = f.readBytes()
+            if (bytes.isEmpty() || bytes.size > MAX_SOUND_BYTES) return null
+            cleanExt(f.extension) to Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    fun hasSoundFile(id: String): Boolean {
+        val cid = cleanSoundId(id)
+        if (cid.isEmpty()) return false
+        return soundsDir().listFiles()?.any { it.nameWithoutExtension == cid } == true
+    }
+
+    private suspend fun cleanupUnusedSounds(macros: List<Macro>) = withContext(Dispatchers.IO) {
+        val used = macros.flatMap { it.steps }
+            .filter { it.kind == "sound" }
+            .map { cleanSoundId(it.v) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        runCatching {
+            soundsDir().listFiles()?.forEach { f ->
+                if (f.nameWithoutExtension !in used) f.delete()
+            }
+        }
+    }
+
+    // ---- backup & restore (semua aplikasi, macro, hotkey, trackpad, & file suara soundboard)
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        val prefs = ctx.ds.data.first()
+        val appList = objs(prefs[K.APPS])
+        val hotkeyList = objs(prefs[K.HOTKEYS])
+        val macroList = objs(prefs[K.MACROS])
+        val sens = prefs[K.SENS] ?: 1.4f
+        val natural = prefs[K.NATURAL] ?: true
+
+        val soundIds = LinkedHashSet<String>()
+        for (m in macroList) {
+            val st = m.optJSONArray("steps") ?: continue
+            for (i in 0 until st.length()) {
+                val s = st.optJSONObject(i) ?: continue
+                if (s.optString("k") == "sound") {
+                    val cid = cleanSoundId(s.optString("v"))
+                    if (cid.isNotEmpty()) soundIds.add(cid)
+                }
+            }
+        }
+        val soundsArr = JSONArray()
+        for (sid in soundIds) {
+            val pair = readSoundBase64(sid) ?: continue
+            soundsArr.put(JSONObject().put("id", sid).put("ext", pair.first).put("data", pair.second))
+        }
+
+        JSONObject()
+            .put("format", "pcremote-backup")
+            .put("version", 16)
+            .put("exportedAt", System.currentTimeMillis())
+            .put("apps", JSONArray(appList))
+            .put("hotkeys", JSONArray(hotkeyList))
+            .put("macros", JSONArray(macroList))
+            .put("pad", JSONObject().put("sens", sens.toDouble()).put("natural", natural))
+            .put("sounds", soundsArr)
+            .toString(2)
+    }
+
+    suspend fun importBackupJson(raw: String): Result<RestoreSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val o = JSONObject(raw)
+            val validFmt = o.optString("format") == "pcremote-backup" ||
+                o.has("apps") || o.has("macros") || o.has("hotkeys")
+            if (!validFmt) error("Format file backup tidak dikenal")
+
+            val newApps = o.optJSONArray("apps")?.let { a ->
+                (0 until a.length()).mapNotNull { i ->
+                    val x = a.optJSONObject(i) ?: return@mapNotNull null
+                    val id = x.optString("id")
+                    val name = x.optString("name")
+                    if (id.isBlank() || name.isBlank()) null else AppItem(id, name, x.optString("icon"))
+                }
+            }
+            val newHotkeys = o.optJSONArray("hotkeys")?.let { a ->
+                (0 until a.length()).mapNotNull { i ->
+                    val x = a.optJSONObject(i) ?: return@mapNotNull null
+                    val key = x.optString("key")
+                    if (key.isBlank()) null
+                    else Hotkey(x.optString("label").ifBlank { key }, strList(x.optJSONArray("mods")), key)
+                }
+            }
+            val newMacros = o.optJSONArray("macros")?.let { a ->
+                (0 until a.length()).mapNotNull { i ->
+                    val x = a.optJSONObject(i) ?: return@mapNotNull null
+                    val st = x.optJSONArray("steps")
+                    val steps = if (st == null) emptyList() else (0 until st.length()).mapNotNull { j ->
+                        st.optJSONObject(j)?.toStep()
+                    }
+                    if (steps.isEmpty()) null
+                    else Macro(
+                        id = x.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        name = x.optString("name").ifBlank { "Macro" },
+                        steps = steps,
+                        folder = x.optString("folder"),
+                        repeat = x.optInt("repeat", 1).coerceIn(1, 50),
+                    )
+                }
+            }
+
+            var soundCount = 0
+            o.optJSONArray("sounds")?.let { arr ->
+                val dir = soundsDir()
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    val cid = cleanSoundId(s.optString("id"))
+                    val ext = cleanExt(s.optString("ext"))
+                    val data = s.optString("data")
+                    if (cid.isEmpty() || data.isBlank()) continue
+                    val bytes = runCatching { Base64.decode(data, Base64.DEFAULT) }.getOrNull() ?: continue
+                    if (bytes.isEmpty() || bytes.size > MAX_SOUND_BYTES) continue
+                    dir.listFiles()?.filter { it.nameWithoutExtension == cid }?.forEach { it.delete() }
+                    File(dir, "$cid.$ext").writeBytes(bytes)
+                    soundCount++
+                }
+            }
+
+            if (newApps != null) setApps(newApps)
+            if (newHotkeys != null) setHotkeys(newHotkeys)
+            if (newMacros != null) setMacros(newMacros)
+            o.optJSONObject("pad")?.let { p ->
+                val sens = p.optDouble("sens", 1.4).toFloat().coerceIn(0.5f, 3.5f)
+                val nat = p.optBoolean("natural", true)
+                setPad(sens, nat)
+            }
+
+            RestoreSummary(
+                apps = newApps?.size ?: 0,
+                macros = newMacros?.size ?: 0,
+                hotkeys = newHotkeys?.size ?: 0,
+                sounds = soundCount,
+            )
+        }
     }
 }

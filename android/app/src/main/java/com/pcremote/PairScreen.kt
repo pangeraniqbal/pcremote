@@ -1,5 +1,7 @@
 package com.pcremote
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,7 +12,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -22,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,7 +49,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Layar pairing: hanya muncul sekali (atau bila PC melupakan HP ini). */
 @Composable
@@ -61,6 +65,30 @@ fun PairScreen(reason: String?) {
     var pin by remember { mutableStateOf("") }
     var err by remember { mutableStateOf(reason) }
     var busy by remember { mutableStateOf(false) }
+    var restoreOk by remember { mutableStateOf<String?>(null) }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            err = null
+            restoreOk = null
+            val res = runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: error("Tidak bisa membaca file backup")
+                }
+                Core.store.importBackupJson(raw).getOrThrow()
+            }
+            res.onSuccess { s ->
+                val soundPart = if (s.sounds > 0) ", ${s.sounds} suara" else ""
+                restoreOk = "Backup dipulihkan: ${s.apps} aplikasi, ${s.macros} macro, ${s.hotkeys} hotkey$soundPart"
+            }.onFailure {
+                err = "Gagal restore: ${it.message ?: "format tidak valid"}"
+            }
+        }
+    }
 
     fun scan() {
         if (scanning) return
@@ -126,6 +154,7 @@ fun PairScreen(reason: String?) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         )
         err?.let { Text(it, color = Danger, fontSize = 13.sp) }
+        restoreOk?.let { Text(it, color = Good, fontSize = 13.sp) }
 
         Button(
             onClick = {
@@ -145,11 +174,25 @@ fun PairScreen(reason: String?) {
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = Bg, strokeWidth = 2.dp)
             else Text("Hubungkan", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Surf)
+                .clickable { restoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Restore, null, tint = Muted, modifier = Modifier.size(18.dp))
+            Text("Pulihkan dari Backup", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
     }
 
     if (landscape) {
         Row(
-            Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+            Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.Top,
@@ -163,7 +206,7 @@ fun PairScreen(reason: String?) {
         }
     } else {
         Column(
-            Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+            Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing)
                 .verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

@@ -1,5 +1,8 @@
 package com.pcremote
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -10,7 +13,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,20 +30,24 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -53,7 +59,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,9 +80,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -185,7 +187,7 @@ private val SYS_ACTIONS = listOf(
     "sleep" to "Tidurkan PC (Sleep)",
 )
 
-private val QUICK_FOLDERS = listOf("Kerja", "Coding", "Media", "Gaming", "Stream")
+private val QUICK_FOLDERS = listOf("Soundboard", "Kerja", "Coding", "Media", "Gaming")
 
 private fun validStep(s: Step): Boolean = when (s.kind) {
     "launch" -> s.v.isNotBlank()
@@ -194,6 +196,7 @@ private fun validStep(s: Step): Boolean = when (s.kind) {
     "key" -> canonicalKey(s.key) != null
     "cmd" -> s.v.isNotBlank()
     "sys" -> SYS_ACTIONS.any { it.first == s.v }
+    "sound" -> s.v.isNotBlank()
     "delay" -> true
     else -> false
 }
@@ -208,6 +211,7 @@ private fun stepLabel(s: Step): String = when (s.kind) {
         val label = SYS_ACTIONS.firstOrNull { it.first == s.v }?.second ?: s.v
         if (s.v == "vol_set" || s.v == "bright_set") "$label (${s.ms.coerceIn(0, 100)}%)" else label
     }
+    "sound" -> "Suara: " + s.name.ifBlank { "pilih file" }
     else -> "Jeda ${s.ms} ms"
 }
 
@@ -232,16 +236,16 @@ private fun FolderPill(name: String, count: Int, selected: Boolean, compact: Boo
 fun MacroSection() {
     val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
     val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     val wide = isWideLayout()
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
-    var editing by remember { mutableStateOf<Macro?>(null) }
-    var creating by remember { mutableStateOf(false) }
     var curFolder by rememberSaveable { mutableStateOf("") }
 
     val folders = remember(macros) {
         macros.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+    }
+    val hasSoundMacros = remember(macros) {
+        macros.any { m -> m.steps.any { it.kind == "sound" } }
     }
     LaunchedEffect(folders) {
         if (curFolder.isNotEmpty() && curFolder !in folders) curFolder = ""
@@ -250,7 +254,7 @@ fun MacroSection() {
         if (curFolder.isEmpty()) macros else macros.filter { it.folder.trim().equals(curFolder, ignoreCase = true) }
     }
 
-    Column(Modifier.fillMaxSize().padding(top = if (compact) 4.dp else 8.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = if (compact) 4.dp else 6.dp)) {
         if (prog.running) {
             val totalOps = (prog.totalSteps * prog.totalLoops).coerceAtLeast(1)
             val doneOps = ((prog.loop - 1).coerceAtLeast(0) * prog.totalSteps + prog.step).coerceIn(0, totalOps)
@@ -299,16 +303,44 @@ fun MacroSection() {
                 )
             }
         }
-        if (folders.isNotEmpty()) {
+        if (folders.isNotEmpty() || hasSoundMacros) {
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Pill("Semua (${macros.size})", curFolder.isEmpty(), compact = narrow) { curFolder = "" }
-                folders.forEach { f ->
-                    val count = macros.count { it.folder.trim().equals(f, ignoreCase = true) }
-                    FolderPill(f, count, curFolder.equals(f, ignoreCase = true), compact = narrow) { curFolder = f }
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (folders.isNotEmpty()) {
+                        Pill("Semua (${macros.size})", curFolder.isEmpty(), compact = narrow) { curFolder = "" }
+                        folders.forEach { f ->
+                            val count = macros.count { it.folder.trim().equals(f, ignoreCase = true) }
+                            FolderPill(f, count, curFolder.equals(f, ignoreCase = true), compact = narrow) { curFolder = f }
+                        }
+                    } else {
+                        Text("Soundboard", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
+                    }
+                }
+                if (hasSoundMacros) {
+                    Row(
+                        Modifier
+                            .height(if (narrow) 30.dp else 36.dp)
+                            .clip(RoundedCornerShape(if (narrow) 12.dp else 14.dp))
+                            .background(Surf2)
+                            .clickable {
+                                Core.conn.stopSounds()
+                                Core.toasts.tryEmit("Semua suara dihentikan")
+                            }
+                            .padding(horizontal = if (narrow) 8.dp else 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.Stop, "Stop suara", tint = Danger, modifier = Modifier.size(if (narrow) 14.dp else 16.dp))
+                        Text("Stop", color = Danger, fontSize = if (narrow) 11.5.sp else 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                 }
             }
         }
@@ -321,8 +353,15 @@ fun MacroSection() {
         ) {
             items(visibleMacros, key = { it.id }) { m ->
                 val isRunning = prog.running && prog.id == m.id
+                val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound"
+                val hasSound = m.steps.any { it.kind == "sound" }
                 val sub = if (isRunning) {
                     "Berjalan · ${prog.step}/${prog.totalSteps}"
+                } else if (isPureSound) {
+                    buildString {
+                        if (m.folder.isNotBlank() && curFolder.isEmpty()) append("${m.folder} · ")
+                        append("Suara ${m.steps[0].ms.coerceIn(0, 100)}%")
+                    }
                 } else {
                     buildString {
                         if (m.folder.isNotBlank() && curFolder.isEmpty()) append("${m.folder} · ")
@@ -330,35 +369,63 @@ fun MacroSection() {
                         if (m.repeat > 1) append(" · ${m.repeat}×")
                     }
                 }
-                Tile(m.name, Icons.Default.Bolt, Modifier.height(if (narrow) 74.dp else if (compact) 80.dp else 96.dp), active = isRunning, sub = sub, onLong = { editing = m }) {
-                    if (isRunning) {
+                Tile(
+                    label = m.name,
+                    icon = if (hasSound) Icons.Default.VolumeUp else Icons.Default.Bolt,
+                    modifier = Modifier.height(if (narrow) 74.dp else if (compact) 80.dp else 96.dp),
+                    active = isRunning,
+                    sub = sub,
+                    onLong = {
+                        Core.editingMacro.value = m
+                        Core.macroEditorOpen.value = true
+                    },
+                ) {
+                    if (isRunning && !isPureSound) {
                         Core.conn.macroCancel()
                         Core.toasts.tryEmit("Macro dihentikan")
                     } else {
                         Core.conn.macroRun(m)
-                        Core.toasts.tryEmit("Menjalankan ${m.name}…")
+                        Core.toasts.tryEmit(if (isPureSound) "Memutar ${m.name}…" else "Menjalankan ${m.name}…")
                     }
                 }
             }
-            item(key = "add_macro") { Tile("Macro baru", Icons.Default.Add, Modifier.height(if (narrow) 74.dp else if (compact) 80.dp else 96.dp)) { creating = true } }
+            item(key = "add_macro") {
+                Tile("Macro baru", Icons.Default.Add, Modifier.height(if (narrow) 74.dp else if (compact) 80.dp else 96.dp)) {
+                    Core.editingMacro.value = null
+                    Core.macroEditorOpen.value = true
+                }
+            }
         }
     }
+}
 
-    if (creating || editing != null) {
-        val cur = editing
-        MacroEditor(
+/**
+ * Host layar penuh Macro Editor yang dirender langsung di dalam MainActivity (bukan Dialog)
+ * sehingga bebas dari pergeseran camera cutout / potongan sisi kanan pada mode landscape.
+ */
+@Composable
+fun MacroEditorHost() {
+    val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+    val cur = Core.editingMacro.value
+    fun close() {
+        Core.macroEditorOpen.value = false
+        Core.editingMacro.value = null
+    }
+    key(cur?.id ?: "new_macro") {
+        MacroEditorScreen(
             initial = cur,
             onSave = { m ->
                 scope.launch {
                     Core.store.setMacros(if (macros.any { it.id == m.id }) macros.map { if (it.id == m.id) m else it } else macros + m)
                 }
-                creating = false; editing = null
+                close()
             },
             onDelete = if (cur != null) ({
                 scope.launch { Core.store.setMacros(macros.filter { it.id != cur.id }) }
-                creating = false; editing = null
+                close()
             }) else null,
-            onDismiss = { creating = false; editing = null },
+            onDismiss = ::close,
         )
     }
 }
@@ -367,7 +434,10 @@ private data class EditStep(val uid: String = UUID.randomUUID().toString(), val 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
+private fun MacroEditorScreen(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
+    BackHandler(onBack = onDismiss)
+
+    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var folder by remember { mutableStateOf(initial?.folder ?: "") }
     var repeat by remember { mutableIntStateOf(initial?.repeat ?: 1) }
@@ -377,11 +447,41 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
         }
     }
     var pick by remember { mutableIntStateOf(-1) }
+    var pickSound by remember { mutableIntStateOf(-1) }
+    var importingSound by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     var addedCount by remember { mutableIntStateOf(0) }
+    val landscape = isLandscape()
 
-    LaunchedEffect(addedCount) {
-        if (addedCount > 0 && steps.isNotEmpty()) listState.animateScrollToItem(steps.lastIndex)
+    val soundPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val idx = pickSound
+        pickSound = -1
+        if (uri == null || idx !in steps.indices) return@rememberLauncherForActivityResult
+        scope.launch {
+            importingSound = true
+            val res = Core.store.importSoundUri(uri)
+            importingSound = false
+            res.onSuccess { imp ->
+                if (idx in steps.indices) {
+                    val cur = steps[idx].step
+                    steps[idx] = steps[idx].copy(step = cur.copy(v = imp.id, name = imp.name, key = imp.ext))
+                    if (name.isBlank()) name = imp.name
+                    if (folder.isBlank() && steps.all { it.step.kind == "sound" }) folder = "Soundboard"
+                    Core.toasts.tryEmit("Suara dimuat: ${imp.name}")
+                }
+            }.onFailure {
+                Core.toasts.tryEmit(it.message ?: "Gagal memuat file suara")
+            }
+        }
+    }
+
+    LaunchedEffect(addedCount, landscape) {
+        if (addedCount > 0 && steps.isNotEmpty()) {
+            // Di portrait index 0 adalah formPanel, jadi target scroll = steps.size
+            listState.animateScrollToItem(if (landscape) steps.lastIndex else steps.size)
+        }
     }
 
     fun addStep(s: Step) {
@@ -389,11 +489,10 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
         addedCount++
     }
 
-    val canSave = steps.isNotEmpty() && steps.all { validStep(it.step) }
-    val landscape = isLandscape()
+    val canSave = !importingSound && steps.isNotEmpty() && steps.all { validStep(it.step) }
 
     val formPanel: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it }, label = { Text("Nama macro") },
@@ -411,13 +510,13 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
             ) {
                 Text("Folder:", color = Muted, fontSize = 12.sp)
                 QUICK_FOLDERS.forEach { f ->
-                    Pill(f, folder.equals(f, ignoreCase = true), compact = landscape) {
+                    Pill(f, folder.equals(f, ignoreCase = true), compact = true) {
                         folder = if (folder.equals(f, ignoreCase = true)) "" else f
                     }
                 }
                 Text(" · Ulangi:", color = Muted, fontSize = 12.sp)
                 listOf(1, 2, 3, 5, 10).forEach { r ->
-                    Pill("${r}×", repeat == r, compact = landscape) { repeat = r }
+                    Pill("${r}×", repeat == r, compact = true) { repeat = r }
                 }
             }
             Column(
@@ -426,7 +525,7 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                     .clip(RoundedCornerShape(16.dp))
                     .background(Surf)
                     .padding(if (landscape) 10.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tambah langkah", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
@@ -442,110 +541,144 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
                     horizontalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 8.dp),
                     verticalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 8.dp),
                 ) {
-                    Pill("+ Aplikasi", false, compact = landscape) { addStep(Step("launch")) }
-                    Pill("+ URL", false, compact = landscape) { addStep(Step("url", v = "https://")) }
-                    Pill("+ Hotkey", false, compact = landscape) { addStep(Step("key", mods = listOf("ctrl"))) }
-                    Pill("+ Teks", false, compact = landscape) { addStep(Step("text")) }
-                    Pill("+ Perintah", false, compact = landscape) { addStep(Step("cmd")) }
-                    Pill("+ Sistem/Media", false, compact = landscape) { addStep(Step("sys", v = "playpause", ms = 50)) }
-                    Pill("+ Jeda", false, compact = landscape) { addStep(Step("delay", ms = 1000)) }
+                    Pill("+ Aplikasi", false, compact = landscape, unselectedBg = Surf2) { addStep(Step("launch")) }
+                    Pill("+ URL", false, compact = landscape, unselectedBg = Surf2) { addStep(Step("url", v = "https://")) }
+                    Pill("+ Hotkey", false, compact = landscape, unselectedBg = Surf2) { addStep(Step("key", mods = listOf("ctrl"))) }
+                    Pill("+ Teks", false, compact = landscape, unselectedBg = Surf2) { addStep(Step("text")) }
+                    Pill("+ Perintah", false, compact = landscape, unselectedBg = Surf2) { addStep(Step("cmd")) }
+                    Pill("+ Sistem", false, compact = landscape, unselectedBg = Surf2) { addStep(Step("sys", v = "playpause", ms = 50)) }
+                    Pill("+ Suara", false, compact = landscape, unselectedBg = Surf2) { addStep(Step("sound", ms = 100)) }
+                    Pill("+ Jeda", false, compact = landscape, unselectedBg = Surf2) { addStep(Step("delay", ms = 1000)) }
                 }
             }
         }
     }
 
-    val stepsList: @Composable (Modifier) -> Unit = { mod ->
-        LazyColumn(
-            state = listState,
-            modifier = mod,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 48.dp),
-        ) {
-            if (steps.isEmpty()) {
-                item(key = "empty") {
-                    Text(
-                        "Belum ada langkah. Pilih salah satu tombol untuk menambahkan aksi.",
-                        color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp),
-                    )
-                }
-            }
-            itemsIndexed(steps, key = { _, item -> item.uid }) { i, item ->
-                StepRow(
-                    s = item.step, index = i, last = i == steps.lastIndex,
-                    onChange = { steps[i] = item.copy(step = it) },
-                    onDelete = { steps.removeAt(i) },
-                    onMove = { d ->
-                        val j = i + d
-                        if (j in steps.indices) {
-                            val t = steps[i]; steps[i] = steps[j]; steps[j] = t
-                        }
-                    },
-                    onPickApp = { pick = i },
-                )
-            }
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Bg)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 16.dp, vertical = if (landscape) 4.dp else 8.dp),
     ) {
-        Surface(Modifier.fillMaxSize(), color = Bg) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(horizontal = if (landscape) 20.dp else 16.dp, vertical = if (landscape) 6.dp else 12.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = if (landscape) 6.dp else 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        if (initial == null) "Macro baru" else "Ubah macro",
-                        style = if (landscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                        color = Ink,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = onDismiss,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) { Text("Batal") }
-                    Button(
-                        enabled = canSave,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        onClick = {
-                            val clean = steps.map { it.step }.filter { validStep(it) }.map { st ->
-                                if (st.kind == "key") st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods)) else st
-                            }
-                            onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.ifBlank { "Macro" }, clean, folder.trim(), repeat.coerceIn(1, 50)))
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Ink, contentColor = Bg,
-                            disabledContainerColor = Surf2, disabledContentColor = Muted,
-                        ),
-                    ) { Text("Simpan", maxLines = 1) }
-                }
-                if (landscape) {
-                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(
-                            Modifier
-                                .weight(0.95f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState())
-                                .padding(bottom = 24.dp),
-                        ) {
-                            formPanel()
-                        }
-                        stepsList(Modifier.weight(1.15f).fillMaxHeight())
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = if (landscape) 6.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.ArrowBack, "Tutup", tint = Ink)
+            }
+            Text(
+                if (initial == null) "Macro baru" else "Ubah macro",
+                style = if (landscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                color = Ink,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (importingSound) {
+                CircularProgressIndicator(color = Ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+            }
+            Button(
+                enabled = canSave,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                onClick = {
+                    val clean = steps.map { it.step }.filter { validStep(it) }.map { st ->
+                        if (st.kind == "key") st.copy(key = canonicalKey(st.key) ?: st.key, mods = sortMods(st.mods)) else st
                     }
-                } else {
+                    onSave(Macro(initial?.id ?: UUID.randomUUID().toString(), name.ifBlank { "Macro" }, clean, folder.trim(), repeat.coerceIn(1, 50)))
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Ink, contentColor = Bg,
+                    disabledContainerColor = Surf2, disabledContentColor = Muted,
+                ),
+            ) { Text("Simpan", maxLines = 1) }
+        }
+
+        if (landscape) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier
+                        .weight(0.95f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp),
+                ) {
                     formPanel()
-                    stepsList(Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp))
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1.05f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 36.dp),
+                ) {
+                    if (steps.isEmpty()) {
+                        item(key = "empty") {
+                            Box(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(16.dp),
+                            ) {
+                                Text(
+                                    "Belum ada langkah. Pilih salah satu tombol di kiri (termasuk + Suara untuk soundboard PC).",
+                                    color = Muted, fontSize = 13.sp,
+                                )
+                            }
+                        }
+                    }
+                    itemsIndexed(steps, key = { _, item -> item.uid }) { i, item ->
+                        StepRow(
+                            s = item.step, index = i, last = i == steps.lastIndex,
+                            onChange = { steps[i] = item.copy(step = it) },
+                            onDelete = { steps.removeAt(i) },
+                            onMove = { d ->
+                                val j = i + d
+                                if (j in steps.indices) {
+                                    val t = steps[i]; steps[i] = steps[j]; steps[j] = t
+                                }
+                            },
+                            onPickApp = { pick = i },
+                            onPickSound = {
+                                pickSound = i
+                                soundPicker.launch(arrayOf("audio/*"))
+                            },
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 48.dp),
+            ) {
+                item(key = "form") { formPanel() }
+                if (steps.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            "Belum ada langkah. Pilih salah satu tombol di atas (termasuk + Suara untuk soundboard PC).",
+                            color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 10.dp),
+                        )
+                    }
+                }
+                itemsIndexed(steps, key = { _, item -> item.uid }) { i, item ->
+                    StepRow(
+                        s = item.step, index = i, last = i == steps.lastIndex,
+                        onChange = { steps[i] = item.copy(step = it) },
+                        onDelete = { steps.removeAt(i) },
+                        onMove = { d ->
+                            val j = i + d
+                            if (j in steps.indices) {
+                                val t = steps[i]; steps[i] = steps[j]; steps[j] = t
+                            }
+                        },
+                        onPickApp = { pick = i },
+                        onPickSound = {
+                            pickSound = i
+                            soundPicker.launch(arrayOf("audio/*"))
+                        },
+                    )
                 }
             }
         }
@@ -566,7 +699,8 @@ private fun MacroEditor(initial: Macro?, onSave: (Macro) -> Unit, onDelete: (() 
 @Composable
 private fun StepRow(
     s: Step, index: Int, last: Boolean,
-    onChange: (Step) -> Unit, onDelete: () -> Unit, onMove: (Int) -> Unit, onPickApp: () -> Unit,
+    onChange: (Step) -> Unit, onDelete: () -> Unit, onMove: (Int) -> Unit,
+    onPickApp: () -> Unit, onPickSound: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -624,6 +758,67 @@ private fun StepRow(
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                    }
+                }
+            }
+            "sound" -> {
+                val vol = s.ms.coerceIn(0, 100)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(onClick = onPickSound, modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (s.v.isBlank()) "Pilih file suara (maks 4 MB)" else "Ganti (${s.name.ifBlank { "suara" }})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (s.v.isNotBlank()) {
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Ink)
+                                    .clickable {
+                                        Core.conn.playSoundTest(s.v, vol)
+                                        Core.toasts.tryEmit("Memutar ${s.name.ifBlank { "suara" }} di PC…")
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.PlayArrow, "Tes suara di PC", tint = Bg, modifier = Modifier.size(20.dp))
+                            }
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Surf2)
+                                    .clickable { Core.conn.stopSounds() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.Stop, "Stop suara", tint = Danger, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    if (s.v.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Volume: $vol%", color = Ink, fontSize = 13.sp)
+                            Slider(
+                                value = vol.toFloat(),
+                                onValueChange = { onChange(s.copy(ms = it.toInt())) },
+                                valueRange = 0f..100f,
+                                colors = sliderColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    } else {
+                        Text(
+                            "Mendukung MP3, WAV, M4A, AAC, FLAC, OGG — otomatis dikirim dan diputar di speaker Windows.",
+                            color = Muted,
+                            fontSize = 11.5.sp,
+                        )
                     }
                 }
             }

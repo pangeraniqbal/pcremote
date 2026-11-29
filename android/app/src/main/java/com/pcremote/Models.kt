@@ -42,7 +42,7 @@ data class MixerItem(
 data class AppItem(val id: String, val name: String, val icon: String = "")
 data class Hotkey(val label: String, val mods: List<String>, val key: String)
 data class Step(
-    val kind: String,                       // launch | url | cmd | key | text | sys | delay
+    val kind: String,                       // launch | url | cmd | key | text | sys | sound | delay
     val v: String = "",
     val name: String = "",
     val mods: List<String> = emptyList(),

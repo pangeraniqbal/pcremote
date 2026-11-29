@@ -261,7 +261,11 @@ sealed class MacroRunner
 {
     CancellationTokenSource? cts;
 
-    public void Cancel() => cts?.Cancel();
+    public void Cancel()
+    {
+        cts?.Cancel();
+        Soundboard.StopAll();
+    }
 
     static string StepDesc(JsonElement s)
     {
@@ -274,6 +278,7 @@ sealed class MacroRunner
             "key" => "Menekan pintasan",
             "text" => "Mengetik teks",
             "sys" => "Kontrol sistem",
+            "sound" => "Memutar " + (J.Str(s, "name") is { Length: > 0 } sn ? sn : "suara"),
             "delay" => $"Jeda {Math.Clamp(J.Int(s, "ms"), 0, 60000)} ms",
             _ => "Menjalankan langkah",
         };
@@ -324,6 +329,12 @@ sealed class MacroRunner
                             case "sys":
                                 ExecSysStep(J.Str(s, "v") ?? "", J.Int(s, "ms", 50));
                                 break;
+                            case "sound":
+                            {
+                                var (ok, err) = Soundboard.Play(J.Str(s, "v") ?? "", J.Int(s, "ms", 100));
+                                if (!ok && err != null) onError(err);
+                                break;
+                            }
                             case "delay": await Task.Delay(Math.Clamp(J.Int(s, "ms"), 0, 60000), ct); break;
                         }
                         if (k != "delay") await Task.Delay(150, ct);

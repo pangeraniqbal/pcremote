@@ -130,20 +130,17 @@ fun AppsPage() {
     val compact = isCompactChrome()
     val narrow = isNarrowPane()
     Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 16.dp)) {
-        if (!compact) {
-            Header("Aplikasi")
-        }
         if (apps.isEmpty()) {
             Text(
                 "Belum ada aplikasi. Tekan + untuk menambahkan dari PC.",
-                color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = if (compact) 6.dp else 0.dp, bottom = 12.dp),
+                color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
             )
         }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(if (narrow) 86.dp else if (compact) 96.dp else 104.dp),
             horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (compact) 10.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (compact) 10.dp else 12.dp),
-            contentPadding = PaddingValues(top = if (compact) 6.dp else 0.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             items(apps, key = { it.id }) { a ->

@@ -571,3 +571,167 @@ sealed class AudioStreamer : IDisposable
 
     public void Dispose() => Stop();
 }
+
+/// <summary>
+/// Pemutar efek suara (Soundboard) polifonik untuk Windows memakai NAudio (MP3, WAV, M4A, AAC, WMA, AIFF).
+/// Klip dari HP di-cache lokal di %AppData%\PCRemote\sounds sehingga pemutaran berikutnya instan (&lt; 10 ms).
+/// </summary>
+static class Soundboard
+{
+    static readonly string Dir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PCRemote", "sounds");
+    static readonly HashSet<string> AllowedExt = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp3", ".wav", ".m4a", ".aac", ".wma", ".aiff", ".flac", ".ogg",
+    };
+    static readonly object Gate = new();
+    static readonly List<ClipHandle> Active = new();
+
+    sealed class ClipHandle
+    {
+        public readonly WaveOutEvent Out;
+        public readonly IDisposable Reader;
+        int disposed;
+
+        public ClipHandle(WaveOutEvent o, IDisposable r) { Out = o; Reader = r; }
+
+        public void DisposeOnce()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            try { Out.Stop(); } catch { }
+            try { Out.Dispose(); } catch { }
+            try { Reader.Dispose(); } catch { }
+        }
+    }
+
+    static string CleanId(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return "";
+        var chars = id.Where(c => char.IsAsciiLetterOrDigit(c) || c == '_' || c == '-').Take(64).ToArray();
+        return new string(chars);
+    }
+
+    static string CleanExt(string? ext)
+    {
+        if (string.IsNullOrWhiteSpace(ext)) return ".mp3";
+        string e = ext.Trim().ToLowerInvariant();
+        if (!e.StartsWith('.')) e = "." + e;
+        return AllowedExt.Contains(e) ? e : ".mp3";
+    }
+
+    public static List<string> CachedIds()
+    {
+        try
+        {
+            if (!Directory.Exists(Dir)) return new List<string>();
+            return Directory.EnumerateFiles(Dir)
+                .Select(Path.GetFileNameWithoutExtension)
+                .Where(n => !string.IsNullOrEmpty(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList()!;
+        }
+        catch { return new List<string>(); }
+    }
+
+    public static (bool Ok, string? Err) Save(string? id, string? ext, string? b64)
+    {
+        string cid = CleanId(id);
+        if (cid.Length == 0) return (false, "ID suara tidak valid");
+        if (string.IsNullOrWhiteSpace(b64)) return (false, "Data suara kosong");
+        try
+        {
+            byte[] bytes = Convert.FromBase64String(b64);
+            if (bytes.Length == 0 || bytes.Length > 5 * 1024 * 1024)
+                return (false, "Ukuran file suara terlalu besar (maks 5 MB)");
+            Directory.CreateDirectory(Dir);
+            foreach (var old in Directory.EnumerateFiles(Dir, cid + ".*"))
+                try { File.Delete(old); } catch { }
+            string path = Path.Combine(Dir, cid + CleanExt(ext));
+            File.WriteAllBytes(path, bytes);
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, "Gagal menyimpan suara: " + ex.Message);
+        }
+    }
+
+    static string? ResolvePath(string? idOrPath)
+    {
+        if (string.IsNullOrWhiteSpace(idOrPath)) return null;
+        string s = idOrPath.Trim();
+        if (File.Exists(s) && AllowedExt.Contains(Path.GetExtension(s))) return s;
+        string cid = CleanId(s);
+        if (cid.Length == 0 || !Directory.Exists(Dir)) return null;
+        try { return Directory.EnumerateFiles(Dir, cid + ".*").FirstOrDefault(); }
+        catch { return null; }
+    }
+
+    public static (bool Ok, string? Err) Play(string? idOrPath, int volumePct = 100)
+    {
+        string? path = ResolvePath(idOrPath);
+        if (path == null) return (false, "File suara belum tersedia di PC");
+        float vol = Math.Clamp(volumePct, 0, 100) / 100f;
+        WaveStream? reader = null;
+        WaveOutEvent? output = null;
+        try
+        {
+            try
+            {
+                var afr = new AudioFileReader(path) { Volume = vol };
+                reader = afr;
+            }
+            catch
+            {
+                reader = new MediaFoundationReader(path);
+            }
+
+            ISampleProvider provider = reader.ToSampleProvider();
+            if (reader is not AudioFileReader)
+            {
+                provider = new NAudio.Wave.SampleProviders.VolumeSampleProvider(provider) { Volume = vol };
+            }
+
+            output = new WaveOutEvent { DesiredLatency = 80 };
+            output.Init(provider);
+            var handle = new ClipHandle(output, reader);
+
+            ClipHandle? evicted = null;
+            lock (Gate)
+            {
+                if (Active.Count >= 6)
+                {
+                    evicted = Active[0];
+                    Active.RemoveAt(0);
+                }
+                Active.Add(handle);
+            }
+            if (evicted != null) _ = Task.Run(evicted.DisposeOnce);
+
+            output.PlaybackStopped += (_, _) =>
+            {
+                lock (Gate) Active.Remove(handle);
+                _ = Task.Run(handle.DisposeOnce);
+            };
+            output.Play();
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            try { output?.Dispose(); } catch { }
+            try { reader?.Dispose(); } catch { }
+            return (false, "Gagal memutar suara: " + ex.Message);
+        }
+    }
+
+    public static void StopAll()
+    {
+        List<ClipHandle> snap;
+        lock (Gate)
+        {
+            snap = new List<ClipHandle>(Active);
+            Active.Clear();
+        }
+        foreach (var h in snap) h.DisposeOnce();
+    }
+}

@@ -2,17 +2,16 @@ package com.pcremote
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -37,6 +35,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Comment
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
@@ -61,7 +60,7 @@ import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
@@ -85,7 +84,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
@@ -111,6 +109,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -130,165 +129,153 @@ private data class Act(
     val span: Int = 1,
     val tall: Boolean = false,
     val cmd: String? = null,
+    val hint: String? = null,
+    val primary: Boolean = false,
+    val danger: Boolean = false,
 )
 
 private data class DeckProfile(
     val id: String,
     val title: String,
-    val desc: String,
+    val icon: ImageVector,
     val acts: List<Act>,
 )
 
-private val movieDeck = DeckProfile(
-    id = "movie",
-    title = "Movie",
-    desc = "YouTube · Netflix · VLC · Media Player",
+private val windowsDeck = DeckProfile(
+    id = "windows",
+    title = "Windows",
+    icon = Icons.Default.Computer,
     acts = listOf(
-        Act("Pause / Resume", Icons.Default.PlayCircle, "Space", span = 2),
-        Act("Backward", Icons.Default.FastRewind, "Left"),
-        Act("Forward", Icons.Default.FastForward, "Right"),
-        Act("Volume Down", Icons.Default.VolumeDown, "Down"),
-        Act("Volume Up", Icons.Default.VolumeUp, "Up"),
-        Act("Full screen", Icons.Default.Fullscreen, "F"),
-        Act("Minimize Video", Icons.Default.PictureInPictureAlt, "I"),
-        Act("Subtitle / CC", Icons.Default.Subtitles, "C"),
+        Act("File Explorer", Icons.Default.Folder, "E", listOf("win")),
+        Act("Cari di PC", Icons.Default.Search, "S", listOf("win")),
+        Act("Clipboard", Icons.Default.ContentPaste, "V", listOf("win")),
+        Act("Emoji", Icons.Default.EmojiEmotions, ".", listOf("win")),
+        Act("Task Manager", Icons.Default.Dashboard, "Esc", listOf("ctrl", "shift")),
+        Act("Settings", Icons.Default.Settings, "I", listOf("win")),
+        Act("Folder Baru", Icons.Default.CreateNewFolder, "N", listOf("ctrl", "shift")),
+        Act("Kunci PC", Icons.Default.Lock, "L", listOf("win")),
+    ),
+)
+
+private val mediaDeck = DeckProfile(
+    id = "media",
+    title = "Media",
+    icon = Icons.Default.PlayCircle,
+    acts = listOf(
+        Act("Play / Pause", Icons.Default.PlayCircle, "Space", span = 2, primary = true),
+        Act("Mundur", Icons.Default.FastRewind, "Left"),
+        Act("Maju", Icons.Default.FastForward, "Right"),
+        Act("Volume -", Icons.Default.VolumeDown, "Down"),
+        Act("Volume +", Icons.Default.VolumeUp, "Up"),
+        Act("Layar Penuh", Icons.Default.Fullscreen, "F"),
+        Act("Mini Player", Icons.Default.PictureInPictureAlt, "I"),
+        Act("Subtitle", Icons.Default.Subtitles, "C"),
         Act("Mute Video", Icons.Default.VolumeOff, "M"),
-        Act("Next Video", Icons.Default.SkipNext, "N", listOf("shift"), span = 2),
-    ),
-)
-
-private val presentDeck = DeckProfile(
-    id = "present",
-    title = "Present",
-    desc = "PowerPoint · Google Slides · Impress · Canva",
-    acts = listOf(
-        Act("Back", Icons.Default.ArrowBack, "Left", tall = true),
-        Act("Next", Icons.Default.ArrowForward, "Right", tall = true),
-        Act("Start Slide", Icons.Default.Slideshow, "F5"),
-        Act("From Current", Icons.Default.PlayArrow, "F5", listOf("shift")),
-        Act("Laser", Icons.Default.Edit, "L", listOf("ctrl")),
-        Act("End Slide", Icons.Default.Stop, "Esc"),
-        Act("Black screen", Icons.Default.DarkMode, "B"),
-        Act("White screen", Icons.Default.LightMode, "W"),
-    ),
-)
-
-private val codeDeck = DeckProfile(
-    id = "code",
-    title = "Coding",
-    desc = "VS Code · Cursor · Android Studio · IntelliJ · Visual Studio",
-    acts = listOf(
-        Act("Run / Debug", Icons.Default.PlayArrow, "F5"),
-        Act("Save File", Icons.Default.Save, "S", listOf("ctrl")),
-        Act("Format Code", Icons.Default.AutoFixHigh, "F", listOf("shift", "alt")),
-        Act("Toggle Terminal", Icons.Default.Terminal, "`", listOf("ctrl")),
-        Act("Comment Line", Icons.Default.Comment, "/", listOf("ctrl")),
-        Act("Quick Open File", Icons.Default.Search, "P", listOf("ctrl")),
-        Act("Command Palette", Icons.Default.Build, "P", listOf("ctrl", "shift")),
-        Act("Find in Files", Icons.Default.FindReplace, "F", listOf("ctrl", "shift")),
-        Act("Duplicate Line", Icons.Default.ContentCopy, "Down", listOf("shift", "alt")),
-        Act("Toggle Sidebar", Icons.Default.Dashboard, "B", listOf("ctrl")),
+        Act("Video Berikut", Icons.Default.SkipNext, "N", listOf("shift"), span = 2),
     ),
 )
 
 private val browserDeck = DeckProfile(
     id = "browser",
     title = "Browser",
-    desc = "Chrome · Edge · Firefox · Brave · Opera",
+    icon = Icons.Default.OpenInNew,
     acts = listOf(
-        Act("Prev Tab", Icons.Default.ArrowBack, "Tab", listOf("ctrl", "shift")),
-        Act("Next Tab", Icons.Default.ArrowForward, "Tab", listOf("ctrl")),
-        Act("New Tab", Icons.Default.OpenInNew, "T", listOf("ctrl")),
-        Act("Close Tab", Icons.Default.Close, "W", listOf("ctrl")),
+        Act("Tab Sebelum", Icons.Default.ArrowBack, "Tab", listOf("ctrl", "shift")),
+        Act("Tab Berikut", Icons.Default.ArrowForward, "Tab", listOf("ctrl")),
+        Act("Tab Baru", Icons.Default.OpenInNew, "T", listOf("ctrl"), primary = true),
+        Act("Tutup Tab", Icons.Default.Close, "W", listOf("ctrl"), danger = true),
         Act("Refresh", Icons.Default.Refresh, "R", listOf("ctrl")),
         Act("Address Bar", Icons.Default.Search, "L", listOf("ctrl")),
-        Act("Reopen Tab", Icons.Default.Restore, "T", listOf("ctrl", "shift")),
-        Act("Find in Page", Icons.Default.FindReplace, "F", listOf("ctrl")),
+        Act("Buka Kembali", Icons.Default.Restore, "T", listOf("ctrl", "shift")),
+        Act("Cari Halaman", Icons.Default.FindReplace, "F", listOf("ctrl")),
         Act("Downloads", Icons.Default.Download, "J", listOf("ctrl")),
-        Act("History", Icons.Default.History, "H", listOf("ctrl")),
+        Act("Riwayat", Icons.Default.History, "H", listOf("ctrl")),
     ),
 )
 
-private val spotifyDeck = DeckProfile(
-    id = "spotify",
-    title = "Musik",
-    desc = "Spotify · YouTube Music · Apple Music · AIMP",
+private val presentDeck = DeckProfile(
+    id = "present",
+    title = "Present",
+    icon = Icons.Default.Slideshow,
     acts = listOf(
-        Act("Play / Pause", Icons.Default.PlayCircle, "MediaPlayPause", span = 2),
-        Act("Prev Track", Icons.Default.SkipPrevious, "MediaPrev"),
-        Act("Next Track", Icons.Default.SkipNext, "MediaNext"),
-        Act("Vol Down", Icons.Default.VolumeDown, "VolumeDown"),
-        Act("Vol Up", Icons.Default.VolumeUp, "VolumeUp"),
-        Act("Mute Audio", Icons.Default.VolumeOff, "VolumeMute"),
-        Act("Cari Lagu", Icons.Default.Search, "K", listOf("ctrl")),
+        Act("Slide Sebelum", Icons.Default.ArrowBack, "Left", tall = true),
+        Act("Slide Berikut", Icons.Default.ArrowForward, "Right", tall = true, primary = true),
+        Act("Mulai Slide", Icons.Default.Slideshow, "F5"),
+        Act("Dari Slide Ini", Icons.Default.PlayArrow, "F5", listOf("shift")),
+        Act("Laser", Icons.Default.Edit, "L", listOf("ctrl")),
+        Act("Akhiri Slide", Icons.Default.Stop, "Esc", danger = true),
+        Act("Layar Hitam", Icons.Default.DarkMode, "B"),
+        Act("Layar Putih", Icons.Default.LightMode, "W"),
+    ),
+)
+
+private val codeDeck = DeckProfile(
+    id = "code",
+    title = "Coding",
+    icon = Icons.Default.Code,
+    acts = listOf(
+        Act("Run / Debug", Icons.Default.PlayArrow, "F5", primary = true),
+        Act("Simpan", Icons.Default.Save, "S", listOf("ctrl")),
+        Act("Format Kode", Icons.Default.AutoFixHigh, "F", listOf("shift", "alt")),
+        Act("Terminal", Icons.Default.Terminal, "`", listOf("ctrl")),
+        Act("Komentar", Icons.Default.Comment, "/", listOf("ctrl")),
+        Act("Buka Cepat", Icons.Default.Search, "P", listOf("ctrl")),
+        Act("Command", Icons.Default.Build, "P", listOf("ctrl", "shift")),
+        Act("Cari di File", Icons.Default.FindReplace, "F", listOf("ctrl", "shift")),
+        Act("Duplikat Baris", Icons.Default.ContentCopy, "Down", listOf("shift", "alt")),
+        Act("Sidebar", Icons.Default.Dashboard, "B", listOf("ctrl")),
     ),
 )
 
 private val editingDeck = DeckProfile(
     id = "editing",
     title = "Editing",
-    desc = "Premiere Pro · CapCut · DaVinci Resolve · After Effects",
+    icon = Icons.Default.ContentCut,
     acts = listOf(
-        Act("Play / Stop", Icons.Default.PlayCircle, "Space", span = 2),
-        Act("Frame Back", Icons.Default.ArrowBack, "Left"),
-        Act("Frame Next", Icons.Default.ArrowForward, "Right"),
-        Act("Split (CapCut/Resolve)", Icons.Default.ContentCut, "B", listOf("ctrl")),
-        Act("Cut (Premiere)", Icons.Default.ContentCut, "K", listOf("ctrl")),
+        Act("Play / Stop", Icons.Default.PlayCircle, "Space", span = 2, primary = true),
+        Act("Frame -1", Icons.Default.ArrowBack, "Left"),
+        Act("Frame +1", Icons.Default.ArrowForward, "Right"),
+        Act("Split", Icons.Default.ContentCut, "B", listOf("ctrl"), hint = "CapCut / Resolve"),
+        Act("Cut", Icons.Default.ContentCut, "K", listOf("ctrl"), hint = "Premiere"),
         Act("Undo", Icons.Default.Undo, "Z", listOf("ctrl")),
         Act("Redo", Icons.Default.Redo, "Z", listOf("ctrl", "shift")),
         Act("Zoom Out", Icons.Default.ZoomOut, "-"),
         Act("Zoom In", Icons.Default.ZoomIn, "="),
-        Act("Delete Clip", Icons.Default.Delete, "Delete", span = 2),
+        Act("Hapus Klip", Icons.Default.Delete, "Delete", span = 2, danger = true),
     ),
 )
 
 private val designDeck = DeckProfile(
     id = "design",
     title = "Desain",
-    desc = "Figma · Canva · Photoshop · Illustrator · CorelDRAW",
+    icon = Icons.Default.Edit,
     acts = listOf(
         Act("Undo", Icons.Default.Undo, "Z", listOf("ctrl")),
         Act("Redo", Icons.Default.Redo, "Z", listOf("ctrl", "shift")),
-        Act("Duplicate", Icons.Default.ContentCopy, "D", listOf("ctrl")),
-        Act("Deselect", Icons.Default.Close, "Esc"),
+        Act("Duplikat", Icons.Default.ContentCopy, "D", listOf("ctrl")),
+        Act("Batal Pilih", Icons.Default.Close, "Esc"),
         Act("Zoom Out", Icons.Default.ZoomOut, "-", listOf("ctrl")),
         Act("Zoom In", Icons.Default.ZoomIn, "=", listOf("ctrl")),
         Act("Group", Icons.Default.Folder, "G", listOf("ctrl")),
         Act("Ungroup", Icons.Default.OpenInNew, "G", listOf("ctrl", "shift")),
         Act("Reset Zoom", Icons.Default.FitScreen, "0", listOf("ctrl")),
-        Act("Save", Icons.Default.Save, "S", listOf("ctrl")),
-    ),
-)
-
-private val obsDeck = DeckProfile(
-    id = "obs",
-    title = "OBS / Stream",
-    desc = "OBS Studio · Streamlabs · Game Bar",
-    acts = listOf(
-        Act("Switch Scene", Icons.Default.KeyboardReturn, "Enter", span = 2),
-        Act("Prev Scene / Item", Icons.Default.KeyboardArrowUp, "Up"),
-        Act("Next Scene / Item", Icons.Default.KeyboardArrowDown, "Down"),
-        Act("Record (Game Bar)", Icons.Default.FiberManualRecord, "R", listOf("win", "alt")),
-        Act("Mute Mic (PC)", Icons.Default.MicOff, "", cmd = "mic.toggle"),
-        Act("Fullscreen Preview", Icons.Default.Fullscreen, "F11"),
-        Act("Game Bar Overlay", Icons.Default.Dashboard, "G", listOf("win")),
-        Act("Snip Screen", Icons.Default.Crop, "S", listOf("win", "shift"), span = 2),
+        Act("Simpan", Icons.Default.Save, "S", listOf("ctrl"), primary = true),
     ),
 )
 
 private val commsDeck = DeckProfile(
     id = "comms",
     title = "Meeting",
-    desc = "Discord · Zoom · Teams · Google Meet · WhatsApp",
+    icon = Icons.Default.Videocam,
     acts = listOf(
-        Act("Mute Mic (PC)", Icons.Default.MicOff, "", span = 2, cmd = "mic.toggle"),
-        Act("Mic (Zoom)", Icons.Default.Mic, "A", listOf("alt")),
-        Act("Cam (Zoom)", Icons.Default.Videocam, "V", listOf("alt")),
-        Act("Mic (Meet)", Icons.Default.MicOff, "D", listOf("ctrl")),
-        Act("Cam (Meet)", Icons.Default.Videocam, "E", listOf("ctrl")),
-        Act("Mic (Discord/Teams)", Icons.Default.MicOff, "M", listOf("ctrl", "shift")),
-        Act("Deafen (Discord)", Icons.Default.VolumeOff, "D", listOf("ctrl", "shift")),
-        Act("Share Screen (Zoom)", Icons.Default.ScreenShare, "S", listOf("alt")),
+        Act("Mic PC", Icons.Default.MicOff, "", span = 2, cmd = "mic.toggle", primary = true),
+        Act("Mic", Icons.Default.Mic, "A", listOf("alt"), hint = "Zoom"),
+        Act("Kamera", Icons.Default.Videocam, "V", listOf("alt"), hint = "Zoom"),
+        Act("Mic", Icons.Default.MicOff, "D", listOf("ctrl"), hint = "Meet"),
+        Act("Kamera", Icons.Default.Videocam, "E", listOf("ctrl"), hint = "Meet"),
+        Act("Mic", Icons.Default.MicOff, "M", listOf("ctrl", "shift"), hint = "Discord / Teams"),
+        Act("Deafen", Icons.Default.VolumeOff, "D", listOf("ctrl", "shift"), hint = "Discord"),
+        Act("Share Layar", Icons.Default.ScreenShare, "S", listOf("alt"), hint = "Zoom"),
         Act("Cari Chat", Icons.Default.Search, "K", listOf("ctrl")),
     ),
 )
@@ -296,54 +283,22 @@ private val commsDeck = DeckProfile(
 private val officeDeck = DeckProfile(
     id = "office",
     title = "Office",
-    desc = "Word · Excel · Google Docs · Notion · Acrobat",
+    icon = Icons.Default.Save,
     acts = listOf(
-        Act("Save", Icons.Default.Save, "S", listOf("ctrl")),
-        Act("Find", Icons.Default.Search, "F", listOf("ctrl")),
+        Act("Simpan", Icons.Default.Save, "S", listOf("ctrl"), primary = true),
+        Act("Cari", Icons.Default.Search, "F", listOf("ctrl")),
         Act("Bold", Icons.Default.FormatBold, "B", listOf("ctrl")),
         Act("Italic", Icons.Default.FormatItalic, "I", listOf("ctrl")),
         Act("Underline", Icons.Default.FormatUnderlined, "U", listOf("ctrl")),
-        Act("Select All", Icons.Default.SelectAll, "A", listOf("ctrl")),
-        Act("Replace", Icons.Default.FindReplace, "H", listOf("ctrl")),
-        Act("Print", Icons.Default.Print, "P", listOf("ctrl")),
-    ),
-)
-
-private val explorerDeck = DeckProfile(
-    id = "explorer",
-    title = "Explorer",
-    desc = "Windows File Explorer",
-    acts = listOf(
-        Act("Back", Icons.Default.ArrowBack, "Left", listOf("alt")),
-        Act("Forward", Icons.Default.ArrowForward, "Right", listOf("alt")),
-        Act("Up Folder", Icons.Default.KeyboardArrowUp, "Up", listOf("alt")),
-        Act("New Tab", Icons.Default.OpenInNew, "T", listOf("ctrl")),
-        Act("New Folder", Icons.Default.CreateNewFolder, "N", listOf("ctrl", "shift")),
-        Act("Rename", Icons.Default.Edit, "F2"),
-        Act("Properties", Icons.Default.Info, "Enter", listOf("alt")),
-        Act("Delete", Icons.Default.Delete, "Delete"),
-    ),
-)
-
-private val defaultDeck = DeckProfile(
-    id = "default",
-    title = "Umum",
-    desc = "Pintasan Cepat Windows & Desktop",
-    acts = listOf(
-        Act("File Explorer", Icons.Default.Folder, "E", listOf("win")),
-        Act("Search PC", Icons.Default.Search, "S", listOf("win")),
-        Act("Task Manager", Icons.Default.Dashboard, "Esc", listOf("ctrl", "shift")),
-        Act("Settings", Icons.Default.Settings, "I", listOf("win")),
-        Act("Clipboard", Icons.Default.ContentPaste, "V", listOf("win")),
-        Act("Emoji", Icons.Default.EmojiEmotions, ".", listOf("win")),
-        Act("Run Dialog", Icons.Default.Code, "R", listOf("win")),
-        Act("Lock PC", Icons.Default.Lock, "L", listOf("win")),
+        Act("Pilih Semua", Icons.Default.SelectAll, "A", listOf("ctrl")),
+        Act("Ganti Teks", Icons.Default.FindReplace, "H", listOf("ctrl")),
+        Act("Cetak", Icons.Default.Print, "P", listOf("ctrl")),
     ),
 )
 
 private val ALL_DECKS = listOf(
-    movieDeck, presentDeck, codeDeck, browserDeck, spotifyDeck,
-    editingDeck, designDeck, obsDeck, commsDeck, officeDeck, explorerDeck, defaultDeck,
+    windowsDeck, mediaDeck, browserDeck, presentDeck, codeDeck,
+    editingDeck, designDeck, commsDeck, officeDeck,
 )
 
 private val BROWSER_PROCS = setOf(
@@ -353,18 +308,17 @@ private val BROWSER_PROCS = setOf(
 private fun hasAny(text: String, vararg keys: String): Boolean =
     keys.any { text.contains(it, ignoreCase = true) }
 
-/** Menentukan profil Apps Deck otomatis berdasarkan proses & judul jendela yang sedang aktif di PC. */
+/** Menentukan profil Deck otomatis di belakang layar berdasarkan aplikasi yang aktif di PC. */
 private fun detectDeck(act: ActiveAppInfo): DeckProfile {
     val p = act.proc.trim().lowercase()
     val t = act.title.trim().lowercase()
-    if (p.isEmpty() && t.isEmpty()) return defaultDeck
+    if (p.isEmpty() && t.isEmpty()) return windowsDeck
 
     val isBrowser = p in BROWSER_PROCS
 
     // 1. Konteks spesifik di dalam Browser (YouTube, Slides, Figma, Meet, Docs, Web IDE, dll.)
     if (isBrowser) {
-        if (hasAny(t, "youtube music", "music.youtube", "spotify", "soundcloud", "apple music", "deezer", "tidal")) return spotifyDeck
-        if (hasAny(t, "youtube", "netflix", "twitch", "disney+", "prime video", "vidio", "bstation", "bilibili", "iqiyi", "viu", "crunchyroll", "plex")) return movieDeck
+        if (hasAny(t, "youtube", "netflix", "twitch", "disney+", "prime video", "vidio", "bstation", "bilibili", "iqiyi", "viu", "crunchyroll", "plex", "spotify", "soundcloud")) return mediaDeck
         if (hasAny(t, "google slides", "powerpoint", "prezi", "pitch.com") || (t.contains("canva") && t.contains("present"))) return presentDeck
         if (hasAny(t, "figma", "canva", "photopea", "pixlr", "excalidraw")) return designDeck
         if (hasAny(t, "google meet", "meet.google", "discord", "zoom", "microsoft teams", "whatsapp", "telegram", "slack")) return commsDeck
@@ -377,15 +331,11 @@ private fun detectDeck(act: ActiveAppInfo): DeckProfile {
         hasAny(p, "antigravity", "cursor", "windsurf", "vscode", "pycharm", "intellij", "webstorm", "goland") ||
         hasAny(t, "visual studio code", "android studio", "intellij idea", "antigravity", "cursor", "windsurf")) return codeDeck
 
-    if (p in setOf("vlc", "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "potplayer", "potplayermini64", "potplayermini", "mpv", "kmplayer", "gom", "wmplayer", "zunevideo", "kodi", "plex") ||
-        hasAny(t, "movies & tv", "film & tv", "media player", "vlc media player", "netflix")) return movieDeck
+    if (p in setOf("vlc", "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "potplayer", "potplayermini64", "potplayermini", "mpv", "kmplayer", "gom", "wmplayer", "zunevideo", "kodi", "plex", "spotify", "itunes", "applemusic", "aimp", "foobar2000", "musicbee") ||
+        hasAny(t, "movies & tv", "film & tv", "media player", "vlc media player", "netflix")) return mediaDeck
 
     if (p in setOf("powerpnt", "simpress", "wpp", "keynote") ||
         hasAny(t, "powerpoint", "libreoffice impress")) return presentDeck
-
-    if (p in setOf("spotify", "itunes", "applemusic", "aimp", "foobar2000", "musicbee", "tidal", "deezer")) return spotifyDeck
-
-    if (p in setOf("obs64", "obs32", "obs", "streamlabs", "streamlabs obs", "xsplit.core", "prismlivestudio")) return obsDeck
 
     if (p in setOf("adobe premiere pro", "premiere", "capcut", "resolve", "afterfx", "vegas190", "vegas200", "vegas210", "audacity", "filmora", "kdenlive", "shotcut", "blender") ||
         hasAny(p, "premiere", "capcut", "vegas", "filmora") ||
@@ -402,9 +352,7 @@ private fun detectDeck(act: ActiveAppInfo): DeckProfile {
 
     if (isBrowser) return browserDeck
 
-    if (p == "explorer" && t.isNotEmpty()) return explorerDeck
-
-    return defaultDeck
+    return windowsDeck
 }
 
 private val TABS = listOf("Deck", "Pintasan", "Macro")
@@ -416,14 +364,11 @@ fun ToolsPage() {
     val compact = isCompactChrome()
     val narrow = isNarrowPane()
     Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 16.dp)) {
-        if (!compact) {
-            Header("Tools")
-        }
         // Segmented Tab Bar (3 kategori utama: Deck, Pintasan, Macro)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(top = if (compact) 4.dp else 0.dp, bottom = if (compact) 6.dp else 10.dp)
+                .padding(top = 4.dp, bottom = if (compact) 6.dp else 10.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Surf)
                 .padding(if (narrow) 3.dp else 4.dp),
@@ -461,6 +406,109 @@ fun ToolsPage() {
 }
 
 @Composable
+private fun DeckChip(
+    label: String,
+    selected: Boolean,
+    compact: Boolean,
+    icon: ImageVector? = null,
+    dotColor: Color? = null,
+    onClick: () -> Unit,
+) {
+    val fg = if (selected) Bg else Ink
+    Row(
+        Modifier
+            .height(if (compact) 32.dp else 36.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Ink else Surf)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (compact) 10.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (dotColor != null) {
+            Box(Modifier.size(if (compact) 6.dp else 7.dp).clip(CircleShape).background(dotColor))
+        }
+        if (icon != null) {
+            Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 14.dp else 15.dp))
+        }
+        Text(
+            label,
+            color = fg,
+            fontSize = if (compact) 11.5.sp else 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun DeckKeycap(
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    hint: String? = null,
+    active: Boolean = false,
+    primary: Boolean = false,
+    danger: Boolean = false,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val hf = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(if (compact) 16.dp else 18.dp)
+    val bg = when {
+        active -> Ink
+        primary -> Surf2
+        else -> Surf
+    }
+    val fg = when {
+        active -> Bg
+        danger -> Danger
+        else -> Ink
+    }
+    val baseMod = modifier
+        .clip(shape)
+        .background(bg)
+        .let { m ->
+            if (primary && !active) m.border(1.dp, Line.copy(alpha = 0.55f), shape) else m
+        }
+        .clickable {
+            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        }
+        .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 6.dp else 10.dp)
+
+    Column(
+        baseMod,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 21.dp else 25.dp))
+        Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+        Text(
+            label,
+            color = fg,
+            fontSize = if (compact) 12.5.sp else 14.sp,
+            lineHeight = if (compact) 15.sp else 17.sp,
+            fontWeight = if (primary || active) FontWeight.SemiBold else FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (hint != null) {
+            Text(
+                hint,
+                color = if (active) Bg.copy(alpha = 0.72f) else Muted,
+                fontSize = if (compact) 10.sp else 11.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun AppsDeckTab() {
     val activeApp by Core.conn.activeApp.collectAsStateWithLifecycle()
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
@@ -472,88 +520,58 @@ private fun AppsDeckTab() {
 
     val autoDeck = detectDeck(activeApp)
     val curDeck = if (mode == "auto") autoDeck else (ALL_DECKS.firstOrNull { it.id == mode } ?: autoDeck)
-    val appTitle = activeApp.title.ifBlank { activeApp.proc }
     val micOff = audio.mic == "off"
+    val chipH = if (narrow) 32.dp else 36.dp
 
     Column(Modifier.fillMaxSize()) {
-        // Banner konteks aktif + tombol Switch Window (ikon saja, tinggi vertikal sama persis dengan kotak info)
+        // Satu baris pemilih profil bergaya Stream Deck + tombol Switch Window di ujung kanan
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(bottom = if (compact) 6.dp else 8.dp)
-                .height(IntrinsicSize.Min),
+                .padding(bottom = if (compact) 6.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
         ) {
             Row(
                 Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Surf)
-                    .padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (compact) 8.dp else 10.dp),
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
             ) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (mode == "auto") Good else Ink),
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        curDeck.title,
-                        color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        if (mode == "auto" && appTitle.isNotBlank()) appTitle else curDeck.desc,
-                        color = Muted, fontSize = if (narrow) 11.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (mode != "auto") {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Surf2)
-                            .clickable { mode = "auto" }
-                            .padding(horizontal = if (narrow) 8.dp else 10.dp, vertical = 5.dp),
-                    ) {
-                        Text("Otomatis", color = Good, fontSize = if (narrow) 11.sp else 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                } else {
-                    Text("AUTO", color = Good, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                val isAuto = mode == "auto"
+                DeckChip(
+                    label = if (isAuto) "Auto · ${autoDeck.title}" else "Auto",
+                    selected = isAuto,
+                    compact = narrow,
+                    dotColor = if (isAuto) Color(0xFF2E9E53) else Good,
+                ) { mode = "auto" }
+                ALL_DECKS.forEach { d ->
+                    DeckChip(
+                        label = d.title,
+                        selected = mode == d.id,
+                        compact = narrow,
+                        icon = d.icon,
+                    ) { mode = d.id }
                 }
             }
             Box(
                 Modifier
-                    .fillMaxHeight()
-                    .width(if (narrow) 46.dp else 54.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Surf)
+                    .height(chipH)
+                    .width(if (narrow) 38.dp else 44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Surf2)
                     .clickable {
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         Core.conn.combo("Tab", "alt")
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.FlipToFront, null, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else 22.dp))
+                Icon(Icons.Default.FlipToFront, "Switch window", tint = Ink, modifier = Modifier.size(if (narrow) 17.dp else 19.dp))
             }
         }
 
-        // Pemilih profil (Otomatis + Manual override)
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = if (compact) 6.dp else 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Pill("Otomatis", mode == "auto", compact = narrow) { mode = "auto" }
-            ALL_DECKS.forEach { d ->
-                Pill(d.title, mode == d.id, compact = narrow) { mode = d.id }
-            }
-        }
-
-        // Tombol aksi sesuai aplikasi aktif (2 kolom di portrait/split, 4 kolom di landscape penuh seperti Stream Deck)
+        // Grid tombol aksi (2 kolom di portrait/split, 4 kolom di landscape penuh)
         LazyVerticalGrid(
             columns = GridCells.Fixed(if (wide) 4 else 2),
             horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else if (compact) 8.dp else 10.dp),
@@ -563,15 +581,19 @@ private fun AppsDeckTab() {
         ) {
             items(
                 items = curDeck.acts,
-                key = { "${curDeck.id}_${it.label}" },
+                key = { "${curDeck.id}_${it.label}_${it.hint.orEmpty()}_${it.key}" },
                 span = { GridItemSpan(it.span) },
             ) { a ->
                 val isMic = a.cmd == "mic.toggle"
-                Tile(
-                    label = if (isMic && micOff) "Mic Mati (PC)" else a.label,
+                DeckKeycap(
+                    label = if (isMic && micOff) "Mic Mati" else a.label,
                     icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
-                    modifier = Modifier.height(if (narrow) 70.dp else if (compact) 74.dp else if (a.tall) 110.dp else 90.dp),
+                    hint = if (isMic) (if (micOff) "Ketuk untuk aktifkan" else "Aktif · Sistem PC") else a.hint,
+                    modifier = Modifier.height(if (narrow) 68.dp else if (compact) 74.dp else if (a.tall) 108.dp else 88.dp),
                     active = isMic && micOff,
+                    primary = a.primary,
+                    danger = a.danger,
+                    compact = narrow || compact,
                 ) {
                     if (a.cmd != null) Core.conn.send(a.cmd)
                     else Core.conn.combo(a.key, *a.mods.toTypedArray())

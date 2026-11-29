@@ -14,7 +14,9 @@ object Core {
     lateinit var conn: ConnectionManager
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val tab = mutableIntStateOf(0)
-    val padSettings = mutableStateOf(false)
+    val showSettings = mutableStateOf(false)
+    val macroEditorOpen = mutableStateOf(false)
+    val editingMacro = mutableStateOf<Macro?>(null)
     val padKb = mutableStateOf(false)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
