@@ -55,13 +55,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
-private fun radioLabel(state: String, loaded: Boolean): String = when {
-    !loaded && state.isEmpty() -> "…"
-    state == "on" -> "Aktif"
-    state == "off" -> "Mati"
-    else -> "–"
-}
-
 @Composable
 fun PcPage() {
     val c = Core.conn
@@ -166,7 +159,6 @@ fun PcPage() {
                 icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
                 modifier = Modifier.fillMaxHeight().weight(1f),
                 active = wifiOn,
-                sub = radioLabel(sys.wifi, sys.loaded),
             ) {
                 when {
                     sys.wifi == "none" -> Core.toasts.tryEmit("Wi-Fi tidak tersedia di PC")
@@ -179,7 +171,6 @@ fun PcPage() {
                 icon = if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
                 modifier = Modifier.fillMaxHeight().weight(1f),
                 active = btOn,
-                sub = radioLabel(sys.bt, sys.loaded),
             ) {
                 if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
                 else c.toggleBluetooth()

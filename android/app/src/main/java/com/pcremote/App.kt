@@ -1,5 +1,13 @@
 package com.pcremote
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +25,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,9 +48,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -58,6 +70,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,9 +85,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -82,11 +97,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
 private val ScreenBackdrop = Color(0xFF0A0B0D)
+
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
 
 @Composable
 fun App() {
@@ -96,6 +124,7 @@ fun App() {
             Core.showSettings.value = false
             Core.macroEditorOpen.value = false
             Core.editingMacro.value = null
+            Core.screenFullscreen.value = false
         }
     }
     Box(Modifier.fillMaxSize().background(Bg)) {
@@ -131,18 +160,35 @@ private fun PageContent() {
 @Composable
 private fun ScreenMonitorView(
     fillPane: Boolean,
+    fullscreen: Boolean = false,
     maxHeight: Dp = 280.dp,
     modifier: Modifier = Modifier,
 ) {
     val frame by Core.conn.screenFrame.collectAsStateWithLifecycle()
     val connected by Core.conn.screenConnected.collectAsStateWithLifecycle()
     val connState by Core.conn.state.collectAsStateWithLifecycle()
+    val hf = LocalHapticFeedback.current
+    val landscape = isLandscape()
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    LaunchedEffect(fillPane) {
+    var cropFill by remember { mutableStateOf(false) }
+    var showHud by remember { mutableStateOf(true) }
+    var hudTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(fillPane, fullscreen, landscape) {
         scale = 1f
         offset = Offset.Zero
+        if (fullscreen) {
+            showHud = true
+            hudTick++
+        }
+    }
+    LaunchedEffect(fullscreen, showHud, hudTick) {
+        if (fullscreen && showHud) {
+            delay(2800L)
+            showHud = false
+        }
     }
 
     val aspect = remember(frame?.width, frame?.height) {
@@ -154,14 +200,17 @@ private fun ScreenMonitorView(
         }
     }
 
-    val boxMod = if (fillPane) {
-        modifier
+    val boxMod = when {
+        fullscreen -> modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clipToBounds()
+        fillPane -> modifier
             .fillMaxWidth()
             .background(ScreenBackdrop)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
             .clipToBounds()
-    } else {
-        modifier
+        else -> modifier
             .fillMaxWidth()
             .heightIn(max = maxHeight)
             .background(ScreenBackdrop)
@@ -169,20 +218,27 @@ private fun ScreenMonitorView(
     }
 
     Box(boxMod, contentAlignment = Alignment.Center) {
-        val innerMod = (if (fillPane) {
+        val innerMod = (if (fullscreen || fillPane) {
             Modifier.fillMaxSize()
         } else {
             Modifier.fillMaxWidth().aspectRatio(aspect)
         })
             .clipToBounds()
-            .pointerInput(Unit) {
+            .pointerInput(fullscreen) {
+                val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = true)
+                    val t0 = SystemClock.uptimeMillis()
+                    var maxPtr = 1
+                    var moved = false
+                    var total = Offset.Zero
                     do {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
                         val cnt = pressed.size
+                        if (cnt > maxPtr) maxPtr = cnt
                         if (cnt >= 2) {
+                            moved = true
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
                             val centroid = event.calculateCentroid(useCurrent = true)
@@ -204,22 +260,33 @@ private fun ScreenMonitorView(
                                 Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
                             }
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (cnt == 1 && scale > 1.01f) {
-                            val panChange = event.calculatePan()
-                            if (panChange != Offset.Zero) {
-                                val maxX = (size.width * (scale - 1f)) / 2f
-                                val maxY = (size.height * (scale - 1f)) / 2f
-                                offset = Offset(
-                                    (offset.x + panChange.x).coerceIn(-maxX, maxX),
-                                    (offset.y + panChange.y).coerceIn(-maxY, maxY),
-                                )
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (cnt == 1) {
+                            val d = pressed[0].positionChange()
+                            total += d
+                            if (!moved && total.getDistance() > slop) moved = true
+                            if (scale > 1.01f) {
+                                val panChange = event.calculatePan()
+                                if (panChange != Offset.Zero) {
+                                    val maxX = (size.width * (scale - 1f)) / 2f
+                                    val maxY = (size.height * (scale - 1f)) / 2f
+                                    offset = Offset(
+                                        (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                        (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                                    )
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
                             }
                         }
                     } while (event.changes.any { it.pressed })
                     if (scale < 1.03f) {
                         scale = 1f
                         offset = Offset.Zero
+                    }
+                    val dur = SystemClock.uptimeMillis() - t0
+                    if (fullscreen && maxPtr == 1 && !moved && dur < 260L) {
+                        val next = !showHud
+                        showHud = next
+                        if (next) hudTick++
                     }
                 }
             }
@@ -230,8 +297,8 @@ private fun ScreenMonitorView(
                 Image(
                     bitmap = f.image,
                     contentDescription = "Layar PC",
-                    contentScale = ContentScale.Fit,
-                    filterQuality = if (scale > 1.02f) FilterQuality.Medium else FilterQuality.Low,
+                    contentScale = if (fullscreen && cropFill) ContentScale.Crop else ContentScale.Fit,
+                    filterQuality = if (scale > 1.02f || (fullscreen && cropFill)) FilterQuality.Medium else FilterQuality.Low,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
@@ -241,44 +308,6 @@ private fun ScreenMonitorView(
                             translationY = offset.y
                         },
                 )
-                if (scale > 1.02f) {
-                    Row(
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xD8131417))
-                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                            .clickable {
-                                scale = 1f
-                                offset = Offset.Zero
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(13.dp))
-                        Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                }
-                if (!connected) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xCC131417))
-                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            if (connState is Conn.Online) "Menyambung…" else "Terputus",
-                            color = Muted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                        )
-                    }
-                }
             } else {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -295,6 +324,172 @@ private fun ScreenMonitorView(
                         fontSize = 12.sp,
                         maxLines = 1,
                     )
+                }
+            }
+
+            if (fullscreen) {
+                // Mode layar penuh: semua elemen kontrol otomatis hilang agar layar PC memenuhi HP sepenuhnya; ketuk layar untuk memunculkan sementara
+                AnimatedVisibility(
+                    visible = showHud,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(12.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (scale > 1.02f) {
+                            Row(
+                                Modifier
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color(0xCC131417))
+                                    .border(1.dp, CardBorder, RoundedCornerShape(11.dp))
+                                    .clickable {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                        hudTick++
+                                    }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(15.dp))
+                                Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (cropFill) Ink else Color(0xCC131417))
+                                .border(1.dp, if (cropFill) Ink else CardBorder, RoundedCornerShape(11.dp))
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    cropFill = !cropFill
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                    hudTick++
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.AspectRatio,
+                                contentDescription = if (cropFill) "Pas layar" else "Penuhi layar",
+                                tint = if (cropFill) Bg else Ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color(0xCC131417))
+                                .border(1.dp, CardBorder, RoundedCornerShape(11.dp))
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    Core.screenFullscreen.value = false
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.FullscreenExit,
+                                contentDescription = "Keluar layar penuh",
+                                tint = Ink,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                if (f != null && !connected) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .windowInsetsPadding(WindowInsets.displayCutout)
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xCC131417))
+                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            if (connState is Conn.Online) "Menyambung…" else "Terputus",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                // Mode normal (portrait / landscape 60%): tombol layar penuh ringkas + reset zoom saat diperbesar
+                Row(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (f != null && scale > 1.02f) {
+                        Row(
+                            Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xD8131417))
+                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(13.dp))
+                            Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xC0131417))
+                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                Core.padKb.value = false
+                                Core.screenFullscreen.value = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Fullscreen,
+                            contentDescription = "Layar penuh",
+                            tint = Ink,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (f != null && !connected) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xCC131417))
+                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (connState is Conn.Online) "Menyambung…" else "Terputus",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -482,17 +677,56 @@ private fun MainScreen() {
 
     val landscape = isLandscape()
     val screenOn = isScreenActive()
+    val fullscreen = screenOn && Core.screenFullscreen.value
     val hideNav = Core.tab.intValue == 3 && Core.padKb.value
     val overlayOpen = Core.showSettings.value || Core.macroEditorOpen.value
     val view = LocalView.current
+    val context = LocalContext.current
     val keepScreenOn = screenOn || Core.tab.intValue == 3
+
+    LaunchedEffect(screenOn) {
+        if (!screenOn && Core.screenFullscreen.value) {
+            Core.screenFullscreen.value = false
+        }
+    }
+    BackHandler(enabled = fullscreen) {
+        Core.screenFullscreen.value = false
+    }
     DisposableEffect(view, keepScreenOn) {
         view.keepScreenOn = keepScreenOn
         onDispose { view.keepScreenOn = false }
     }
+    DisposableEffect(view, fullscreen) {
+        val window = context.findActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (fullscreen && controller != null) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (fullscreen) {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
-    Box(Modifier.fillMaxSize().background(Bg)) {
-        if (landscape && screenOn) {
+    Box(Modifier.fillMaxSize().background(if (fullscreen) Color.Black else Bg)) {
+        if (fullscreen) {
+            ScreenMonitorView(
+                fillPane = true,
+                fullscreen = true,
+                modifier = Modifier.fillMaxSize(),
+            )
+            SnackbarHost(
+                snack,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(bottom = 12.dp),
+            )
+        } else if (landscape && screenOn) {
             val rightInsets = if (hideNav) {
                 WindowInsets.ime.union(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom),
@@ -586,13 +820,13 @@ private fun MainScreen() {
             }
         }
 
-        if (Core.showSettings.value) {
+        if (!fullscreen && Core.showSettings.value) {
             SettingsPage(onBack = { Core.showSettings.value = false })
         }
-        if (Core.macroEditorOpen.value) {
+        if (!fullscreen && Core.macroEditorOpen.value) {
             MacroEditorHost()
         }
-        if (overlayOpen) {
+        if (!fullscreen && overlayOpen) {
             SnackbarHost(
                 snack,
                 modifier = Modifier

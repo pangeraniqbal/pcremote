@@ -1,6 +1,7 @@
 package com.pcremote
 
 import android.os.SystemClock
+import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,15 +62,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 import kotlin.math.abs
 
 private data class LyricLine(val sec: Double, val text: String)
@@ -86,21 +98,38 @@ private val lyricsCache = object : LinkedHashMap<String, LyricsState.Loaded>(32,
 }
 
 private val lyricsHttp = OkHttpClient.Builder()
-    .connectTimeout(5, TimeUnit.SECONDS)
-    .readTimeout(6, TimeUnit.SECONDS)
+    .connectTimeout(4, TimeUnit.SECONDS)
+    .readTimeout(5, TimeUnit.SECONDS)
     .build()
 
+private const val LYRICS_APP_UA = "PCRemote/17.2 (https://github.com/pcremote)"
+private const val LYRICS_WEB_UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
 private val EXT_RX = Regex("(?i)\\.(mp3|flac|wav|m4a|ogg|aac|mp4|mkv|webm)$")
-private val YT_SUFFIX_RX = Regex("(?i)\\s*[-–|]\\s*(youtube music|youtube)\\s*$")
-private val NOISE_TAG_RX = Regex("(?i)\\s*[(\\[][^)\\]]*(official|lyric|video|audio|visualizer|live|hd|4k|mv|remaster|karaoke)[^)\\]]*[)\\]]")
+private val YT_SUFFIX_RX = Regex("(?i)\\s*[-–|]\\s*(youtube music|youtube|spotify)\\s*$")
+private val PIPE_TAIL_RX = Regex("\\s*\\|.*$")
+private val NOISE_TAG_RX = Regex("(?i)\\s*[(\\[][^)\\]]*(official|lyric|lirik|video|audio|visualizer|live|hd|4k|mv|remaster|karaoke|slowed|sped up|reverb|acoustic|terjemahan|sub|version|edit|explicit|clean|prod\\.)[^)\\]]*[)\\]]")
+private val FEAT_RX = Regex("(?i)\\s*(?:[(\\[]\\s*(?:feat\\.?|ft\\.?|featuring|with|prod\\.?)\\s+[^)\\]]+[)\\]]|\\s+(?:feat\\.?|ft\\.?|featuring|with)\\s+.+)$")
+private val PAREN_TAIL_RX = Regex("\\s*[(\\[][^)\\]]*[)\\]]\\s*$")
 private val ARTIST_SUFFIX_RX = Regex("(?i)\\s*(-\\s*topic|vevo|official)\\s*$")
+private val ARTIST_SPLIT_RX = Regex("(?i)\\s*(?:,|&|;|/|×|\\bx\\b|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b)\\s*")
+private val NON_WORD_RX = Regex("[^\\p{L}\\p{N}]+")
 private val LRC_LINE_RX = Regex("^((?:\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?])+)(.*)$")
 private val LRC_TAG_RX = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]")
+private val LRC_OFFSET_RX = Regex("(?i)^\\[offset:([+-]?\\d+)]$")
 
-private fun cleanTrack(rawTitle: String, rawArtist: String): Pair<String, String> {
+private data class TrackQuery(
+    val track: String,
+    val simpleTrack: String,
+    val artist: String,
+    val primaryArtist: String,
+)
+
+private fun cleanTrack(rawTitle: String, rawArtist: String): TrackQuery {
     var title = rawTitle.trim()
         .replace(EXT_RX, "")
         .replace(YT_SUFFIX_RX, "")
+        .replace(PIPE_TAIL_RX, "")
         .replace(NOISE_TAG_RX, "")
         .trim()
 
@@ -117,24 +146,124 @@ private fun cleanTrack(rawTitle: String, rawArtist: String): Pair<String, String
             title = right
         }
     }
-    return title to artist
+
+    val simpleTrack = title
+        .replace(FEAT_RX, "")
+        .replace(PAREN_TAIL_RX, "")
+        .trim()
+        .ifBlank { title }
+    val primaryArtist = artist
+        .split(ARTIST_SPLIT_RX)
+        .firstOrNull { it.isNotBlank() }
+        ?.trim()
+        .orEmpty()
+        .ifBlank { artist }
+
+    return TrackQuery(title, simpleTrack, artist, primaryArtist)
+}
+
+private fun normStr(s: String): String =
+    NON_WORD_RX.replace(s.lowercase(), " ").trim()
+
+private fun normTokens(s: String): Set<String> =
+    normStr(s).split(' ').filter { it.isNotEmpty() }.toSet()
+
+private fun tokenOverlap(expected: String, candidate: String): Double {
+    val expNorm = normStr(expected)
+    val candNorm = normStr(candidate)
+    if (expNorm.isEmpty() || candNorm.isEmpty()) return 0.0
+    if (expNorm == candNorm) return 1.0
+    val expTok = normTokens(expNorm)
+    val candTok = normTokens(candNorm)
+    if (expTok.isEmpty() || candTok.isEmpty()) return 0.0
+    val hit = expTok.count { t -> t in candTok || (t.length >= 3 && candNorm.contains(t)) }
+    val ratio = hit.toDouble() / expTok.size
+    return if (candNorm.contains(expNorm) || expNorm.contains(candNorm)) maxOf(ratio, 0.85) else ratio
+}
+
+/** Menilai kecocokan kandidat lirik terhadap judul, artis, dan durasi agar tidak salah menampilkan lagu lain. */
+private fun scoreCandidate(
+    q: TrackQuery,
+    candTitle: String,
+    candArtist: String,
+    candDurSec: Double,
+    targetDurSec: Double,
+): Double {
+    val tScore = maxOf(tokenOverlap(q.track, candTitle), tokenOverlap(q.simpleTrack, candTitle))
+    if (tScore < 0.45) return -1.0
+
+    var score = tScore * 100.0
+    if (q.artist.isNotBlank() && candArtist.isNotBlank()) {
+        val aScore = maxOf(tokenOverlap(q.artist, candArtist), tokenOverlap(q.primaryArtist, candArtist))
+        if (aScore == 0.0 && tScore < 0.95) return -1.0
+        score += aScore * 60.0
+    } else if (q.artist.isNotBlank() && candArtist.isBlank()) {
+        val combinedArtist = maxOf(tokenOverlap(q.artist, candTitle), tokenOverlap(q.primaryArtist, candTitle))
+        score += combinedArtist * 25.0
+    }
+
+    if (targetDurSec > 5.0 && !candDurSec.isNaN() && candDurSec > 5.0) {
+        val diff = abs(candDurSec - targetDurSec)
+        if (diff > 35.0 && tScore < 0.95) return -1.0
+        score += when {
+            diff <= 3.0 -> 35.0
+            diff <= 8.0 -> 20.0
+            diff <= 16.0 -> 8.0
+            else -> -12.0
+        }
+    }
+    return score
 }
 
 private fun encQuery(s: String): String = URLEncoder.encode(s, "UTF-8")
 private fun encPath(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
-private fun httpGet(url: String, userAgent: String? = null): String? = runCatching {
-    val rb = Request.Builder().url(url)
-    if (userAgent != null) rb.header("User-Agent", userAgent)
-    lyricsHttp.newCall(rb.build()).execute().use { r ->
-        if (r.isSuccessful) r.body?.string() else null
+private suspend fun httpGet(url: String, userAgent: String? = null, referer: String? = null): String? =
+    suspendCancellableCoroutine { cont ->
+        val call = runCatching {
+            val rb = Request.Builder().url(url).header("Accept", "application/json, text/plain, */*")
+            if (userAgent != null) rb.header("User-Agent", userAgent)
+            if (referer != null) rb.header("Referer", referer)
+            lyricsHttp.newCall(rb.build())
+        }.getOrNull()
+        if (call == null) {
+            if (cont.isActive) cont.resume(null)
+            return@suspendCancellableCoroutine
+        }
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resume(null)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val body = runCatching { response.use { r -> if (r.isSuccessful) r.body?.string() else null } }.getOrNull()
+                if (cont.isActive) cont.resume(body)
+            }
+        })
     }
-}.getOrNull()
+
+private fun JSONObject.str(vararg keys: String): String {
+    for (k in keys) {
+        if (!isNull(k)) {
+            val v = optString(k, "").trim()
+            if (v.isNotEmpty()) return v
+        }
+    }
+    return ""
+}
 
 private fun parseSynced(raw: String): List<LyricLine> {
+    var offsetSec = 0.0
     val out = ArrayList<LyricLine>()
-    for (line in raw.lines()) {
-        val m = LRC_LINE_RX.matchEntire(line.trim()) ?: continue
+    for (rawLine in raw.lines()) {
+        val trimmed = rawLine.trim()
+        val om = LRC_OFFSET_RX.matchEntire(trimmed)
+        if (om != null) {
+            offsetSec = (om.groupValues[1].toDoubleOrNull() ?: 0.0) / 1000.0
+            continue
+        }
+        val m = LRC_LINE_RX.matchEntire(trimmed) ?: continue
         val tags = LRC_TAG_RX.findAll(m.groupValues[1]).toList()
         val text = m.groupValues[2].trim().ifEmpty { "♪" }
         for (t in tags) {
@@ -147,27 +276,39 @@ private fun parseSynced(raw: String): List<LyricLine> {
                 2 -> (fracStr.toDoubleOrNull() ?: 0.0) / 100.0
                 else -> (fracStr.toDoubleOrNull() ?: 0.0) / 1000.0
             }
-            out.add(LyricLine(min * 60.0 + sec + frac, text))
+            out.add(LyricLine((min * 60.0 + sec + frac + offsetSec).coerceAtLeast(0.0), text))
         }
     }
     out.sortBy { it.sec }
     return out
 }
 
-private fun parsePlain(raw: String): List<LyricLine> =
-    raw.lines()
+private fun parsePlain(raw: String): List<LyricLine> {
+    val lines = raw.lines()
         .map { it.trim() }
         .dropWhile { it.isEmpty() || it.startsWith("Paroles de la chanson", ignoreCase = true) }
         .filter { it.isNotEmpty() }
         .map { LyricLine(0.0, it) }
+    return if (lines.size >= 2 || (lines.size == 1 && lines[0].text.length >= 24)) lines else emptyList()
+}
+
+private fun parseLrcOrPlain(raw: String, source: String): LyricsState.Loaded? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val synced = parseSynced(trimmed)
+    if (synced.size >= 2) return LyricsState.Loaded(synced, true, source)
+    val plain = parsePlain(trimmed)
+    if (plain.isNotEmpty()) return LyricsState.Loaded(plain, false, source)
+    return null
+}
 
 private fun parseLrclibObject(o: JSONObject, source: String): LyricsState.Loaded? {
-    val synced = o.optString("syncedLyrics").trim()
+    val synced = o.str("syncedLyrics")
     if (synced.isNotEmpty()) {
         val lines = parseSynced(synced)
         if (lines.isNotEmpty()) return LyricsState.Loaded(lines, true, source)
     }
-    val plain = o.optString("plainLyrics").trim()
+    val plain = o.str("plainLyrics")
     if (plain.isNotEmpty()) {
         val lines = parsePlain(plain)
         if (lines.isNotEmpty()) return LyricsState.Loaded(lines, false, source)
@@ -175,88 +316,370 @@ private fun parseLrclibObject(o: JSONObject, source: String): LyricsState.Loaded
     return null
 }
 
+/** Sumber 1 & 5: API bergaya LRCLIB (lrclib.net & karalyr.com). */
+private suspend fun fetchLrclibLike(baseUrl: String, source: String, q: TrackQuery, dur: Double): LyricsState.Loaded? {
+    var bestPlain: LyricsState.Loaded? = null
+    val durPart = if (dur > 1.0) "&duration=${dur.toInt()}" else ""
+
+    if (q.artist.isNotBlank()) {
+        val exactPairs = listOf(
+            q.track to q.artist,
+            q.simpleTrack to q.primaryArtist,
+        ).distinct()
+        for ((t, a) in exactPairs) {
+            val exactUrl = "$baseUrl/api/get?track_name=${encQuery(t)}&artist_name=${encQuery(a)}$durPart"
+            val res = httpGet(exactUrl, LYRICS_APP_UA)?.let { body ->
+                runCatching { parseLrclibObject(JSONObject(body), source) }.getOrNull()
+            }
+            if (res != null) {
+                if (res.synced) return res
+                if (bestPlain == null) bestPlain = res
+            }
+        }
+    }
+
+    val searchUrls = buildList {
+        if (q.artist.isNotBlank()) {
+            add("$baseUrl/api/search?track_name=${encQuery(q.track)}&artist_name=${encQuery(q.artist)}")
+            if (q.simpleTrack != q.track || q.primaryArtist != q.artist) {
+                add("$baseUrl/api/search?track_name=${encQuery(q.simpleTrack)}&artist_name=${encQuery(q.primaryArtist)}")
+            }
+            add("$baseUrl/api/search?q=${encQuery("${q.primaryArtist} ${q.simpleTrack}")}")
+        }
+        add("$baseUrl/api/search?q=${encQuery(q.simpleTrack)}")
+    }.distinct()
+
+    for (url in searchUrls) {
+        val body = httpGet(url, LYRICS_APP_UA) ?: continue
+        val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
+        val scored = (0 until arr.length()).mapNotNull { i ->
+            val obj = runCatching { arr.getJSONObject(i) }.getOrNull() ?: return@mapNotNull null
+            val sc = scoreCandidate(
+                q,
+                obj.str("trackName", "name"),
+                obj.str("artistName"),
+                obj.optDouble("duration", 0.0),
+                dur,
+            )
+            if (sc >= 0.0) obj to sc else null
+        }
+        val bestSync = scored
+            .filter { it.first.str("syncedLyrics").isNotEmpty() }
+            .maxByOrNull { it.second }
+            ?.first
+        if (bestSync != null) {
+            parseLrclibObject(bestSync, source)?.let { return it }
+        }
+        if (bestPlain == null) {
+            val candPlain = scored
+                .filter { it.first.str("plainLyrics").isNotEmpty() }
+                .maxByOrNull { it.second }
+                ?.first
+            if (candPlain != null) {
+                bestPlain = parseLrclibObject(candPlain, source)
+            }
+        }
+    }
+    return bestPlain
+}
+
+/** Sumber 2: SimpMusic Lyrics API (basis komunitas YouTube Music, kaya lagu Indonesia & global). */
+private suspend fun fetchSimpMusic(q: TrackQuery, dur: Double): LyricsState.Loaded? {
+    val urls = buildList {
+        if (q.primaryArtist.isNotBlank()) {
+            add("https://api-lyrics.simpmusic.org/v1/search?title=${encQuery(q.simpleTrack)}&artist=${encQuery(q.primaryArtist)}&limit=8")
+            add("https://api-lyrics.simpmusic.org/v1/search?q=${encQuery("${q.simpleTrack} ${q.primaryArtist}")}&limit=8")
+        } else {
+            add("https://api-lyrics.simpmusic.org/v1/search?q=${encQuery(q.simpleTrack)}&limit=8")
+        }
+    }
+    var bestPlain: LyricsState.Loaded? = null
+    for (url in urls) {
+        val body = httpGet(url, LYRICS_APP_UA) ?: continue
+        val arr = runCatching {
+            val trimmed = body.trim()
+            if (trimmed.startsWith("[")) JSONArray(trimmed)
+            else JSONObject(trimmed).optJSONArray("data")
+        }.getOrNull() ?: continue
+
+        val scored = (0 until arr.length()).mapNotNull { i ->
+            val obj = runCatching { arr.getJSONObject(i) }.getOrNull() ?: return@mapNotNull null
+            val candTitle = obj.str("songTitle", "title")
+            val candArtist = obj.str("artistName", "artist")
+            val candDur = obj.optDouble("durationSeconds", obj.optDouble("duration", 0.0))
+            val sc = scoreCandidate(q, candTitle, candArtist, candDur, dur)
+            if (sc >= 0.0) obj to sc else null
+        }.sortedByDescending { it.second }
+
+        for ((obj, _) in scored) {
+            val synced = obj.str("syncedLyrics", "syncedLyric")
+            if (synced.isNotEmpty()) {
+                val lines = parseSynced(synced)
+                if (lines.isNotEmpty()) return LyricsState.Loaded(lines, true, "SimpMusic")
+            }
+            if (bestPlain == null) {
+                val plain = obj.str("plainLyric", "plainLyrics")
+                if (plain.isNotEmpty()) {
+                    val lines = parsePlain(plain)
+                    if (lines.isNotEmpty()) bestPlain = LyricsState.Loaded(lines, false, "SimpMusic")
+                }
+            }
+        }
+    }
+    return bestPlain
+}
+
+/** Sumber 3: Megalobiz Public API (katalog LRC tersinkronisasi komunitas). */
+private suspend fun fetchMegalobiz(q: TrackQuery, dur: Double): LyricsState.Loaded? {
+    val durPart = if (dur > 1.0) "&duration=${dur.toInt()}" else ""
+    val url = if (q.primaryArtist.isNotBlank()) {
+        "https://api.megalobiz.com/api/public/v1/search?title=${encQuery(q.simpleTrack)}&artist=${encQuery(q.primaryArtist)}$durPart&limit=6"
+    } else {
+        "https://api.megalobiz.com/api/public/v1/search?q=${encQuery(q.simpleTrack)}$durPart&limit=6"
+    }
+    val body = httpGet(url, LYRICS_APP_UA) ?: return null
+    val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return null
+    val best = (0 until results.length()).mapNotNull { i ->
+        val obj = runCatching { results.getJSONObject(i) }.getOrNull() ?: return@mapNotNull null
+        val id = obj.optLong("id", 0L)
+        if (id <= 0L) return@mapNotNull null
+        val sc = scoreCandidate(
+            q,
+            obj.str("title"),
+            obj.str("artist"),
+            obj.optDouble("duration", 0.0),
+            dur,
+        )
+        val apiScore = obj.optDouble("score", 0.0).let { if (it.isNaN()) 0.0 else it }
+        if (sc >= 0.0) id to (sc + apiScore * 15.0) else null
+    }.maxByOrNull { it.second }?.first ?: return null
+
+    val lrcRaw = httpGet("https://api.megalobiz.com/api/public/v1/lrc/$best?format=lrc", LYRICS_APP_UA) ?: return null
+    return parseLrcOrPlain(lrcRaw, "Megalobiz")
+}
+
+/** Sumber 4: NetEase Cloud Music (katalog sangat besar untuk lagu internasional, Indonesia, J-Pop, K-Pop). */
+private suspend fun fetchNetEase(q: TrackQuery, dur: Double): LyricsState.Loaded? {
+    val kw = if (q.primaryArtist.isNotBlank()) "${q.simpleTrack} ${q.primaryArtist}" else q.simpleTrack
+    val searchUrl = "https://music.163.com/api/search/get/web?csrf_token=&hlpretag=&hlposttag=&s=${encQuery(kw)}&type=1&offset=0&total=true&limit=6"
+    val searchBody = httpGet(searchUrl, LYRICS_WEB_UA, referer = "https://music.163.com/") ?: return null
+    val songs = runCatching { JSONObject(searchBody).optJSONObject("result")?.optJSONArray("songs") }.getOrNull() ?: return null
+
+    val ranked = (0 until songs.length()).mapNotNull { i ->
+        val s = runCatching { songs.getJSONObject(i) }.getOrNull() ?: return@mapNotNull null
+        val id = s.optLong("id", 0L)
+        if (id <= 0L) return@mapNotNull null
+        val name = s.optString("name")
+        val artistsArr = s.optJSONArray("artists")
+        val artistStr = if (artistsArr != null) {
+            (0 until artistsArr.length()).mapNotNull { j ->
+                runCatching { artistsArr.getJSONObject(j).optString("name") }.getOrNull()?.takeIf { it.isNotBlank() }
+            }.joinToString(" ")
+        } else {
+            ""
+        }
+        val candDur = s.optDouble("duration", 0.0) / 1000.0
+        val sc = scoreCandidate(q, name, artistStr, candDur, dur)
+        if (sc >= 0.0) id to sc else null
+    }.sortedByDescending { it.second }.take(2)
+
+    for ((id, _) in ranked) {
+        val lyrUrl = "https://music.163.com/api/song/lyric?id=$id&lv=-1&tv=-1"
+        val lyrBody = httpGet(lyrUrl, LYRICS_WEB_UA, referer = "https://music.163.com/") ?: continue
+        val lrcText = runCatching { JSONObject(lyrBody).optJSONObject("lrc")?.str("lyric") }.getOrNull().orEmpty()
+        parseLrcOrPlain(lrcText, "NetEase")?.let { return it }
+    }
+    return null
+}
+
+/** Sumber 6: KuGou Lyrics API (LRC Base64, sangat kuat untuk lagu Asia & global). */
+private suspend fun fetchKuGou(q: TrackQuery, dur: Double): LyricsState.Loaded? {
+    val kw = if (q.primaryArtist.isNotBlank()) "${q.primaryArtist} - ${q.simpleTrack}" else q.simpleTrack
+    val durMs = if (dur > 1.0) "&duration=${(dur * 1000.0).toLong()}" else ""
+    val searchUrl = "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encQuery(kw)}$durMs&hash="
+    val searchBody = httpGet(searchUrl, LYRICS_WEB_UA) ?: return null
+    val cands = runCatching { JSONObject(searchBody).optJSONArray("candidates") }.getOrNull() ?: return null
+
+    val ranked = (0 until cands.length()).mapNotNull { i ->
+        val c = runCatching { cands.getJSONObject(i) }.getOrNull() ?: return@mapNotNull null
+        val id = c.str("id")
+        val key = c.str("accesskey")
+        if (id.isBlank() || key.isBlank()) return@mapNotNull null
+        val candTitle = c.str("song", "soundname")
+        val candArtist = c.str("singer")
+        val candDur = c.optDouble("duration", 0.0) / 1000.0
+        val sc = scoreCandidate(q, candTitle, candArtist, candDur, dur)
+        if (sc >= 0.0) Triple(id, key, sc) else null
+    }.sortedByDescending { it.third }.take(2)
+
+    for ((id, key, _) in ranked) {
+        val dlUrl = "https://lyrics.kugou.com/download?ver=1&client=pc&id=${encQuery(id)}&accesskey=${encQuery(key)}&fmt=lrc&charset=utf8"
+        val dlBody = httpGet(dlUrl, LYRICS_WEB_UA) ?: continue
+        val b64 = runCatching { JSONObject(dlBody).str("content") }.getOrNull().orEmpty()
+        if (b64.isBlank()) continue
+        val decoded = runCatching { String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8) }.getOrNull() ?: continue
+        parseLrcOrPlain(decoded, "KuGou")?.let { return it }
+    }
+    return null
+}
+
+/** Sumber 7: Textyl API (JSON array tersinkronisasi per detik). */
+private suspend fun fetchTextyl(q: TrackQuery): LyricsState.Loaded? {
+    val kw = if (q.primaryArtist.isNotBlank()) "${q.primaryArtist} ${q.simpleTrack}" else q.simpleTrack
+    val body = httpGet("https://api.textyl.co/api/lyrics?q=${encQuery(kw)}", LYRICS_APP_UA) ?: return null
+    val arr = runCatching { JSONArray(body) }.getOrNull() ?: return null
+    val lines = (0 until arr.length()).mapNotNull { i ->
+        val obj = runCatching { arr.getJSONObject(i) }.getOrNull() ?: return@mapNotNull null
+        val sec = obj.optDouble("seconds", -1.0)
+        val txt = obj.str("lyrics")
+        if (!sec.isNaN() && sec >= 0.0 && txt.isNotEmpty()) LyricLine(sec, txt) else null
+    }.sortedBy { it.sec }
+    return if (lines.size >= 2) LyricsState.Loaded(lines, true, "Textyl") else null
+}
+
+/** Sumber 8: Lyrist (agregator Musixmatch / Genius teks polos). */
+private suspend fun fetchLyrist(q: TrackQuery): LyricsState.Loaded? {
+    val urls = buildList {
+        if (q.artist.isNotBlank()) {
+            add("https://lyrist.vercel.app/api/${encPath(q.track)}/${encPath(q.artist)}")
+            if (q.simpleTrack != q.track || q.primaryArtist != q.artist) {
+                add("https://lyrist.vercel.app/api/${encPath(q.simpleTrack)}/${encPath(q.primaryArtist)}")
+            }
+        } else {
+            add("https://lyrist.vercel.app/api/${encPath(q.simpleTrack)}")
+        }
+    }.distinct()
+    for (url in urls) {
+        val body = httpGet(url, LYRICS_APP_UA) ?: continue
+        val res = runCatching {
+            val raw = JSONObject(body).str("lyrics")
+            val lines = parsePlain(raw)
+            if (lines.isNotEmpty()) LyricsState.Loaded(lines, false, "Lyrist") else null
+        }.getOrNull()
+        if (res != null) return res
+    }
+    return null
+}
+
+/** Sumber 9: Lyrics.ovh (langsung + fallback pencarian suggest untuk normalisasi judul/artis). */
+private suspend fun fetchLyricsOvh(q: TrackQuery): LyricsState.Loaded? {
+    suspend fun getDirect(artist: String, track: String): LyricsState.Loaded? {
+        if (artist.isBlank() || track.isBlank()) return null
+        val url = "https://api.lyrics.ovh/v1/${encPath(artist)}/${encPath(track)}"
+        return httpGet(url, LYRICS_APP_UA)?.let { body ->
+            runCatching {
+                val raw = JSONObject(body).str("lyrics")
+                val lines = parsePlain(raw)
+                if (lines.isNotEmpty()) LyricsState.Loaded(lines, false, "Lyrics.ovh") else null
+            }.getOrNull()
+        }
+    }
+
+    val pairs = listOf(q.artist to q.track, q.primaryArtist to q.simpleTrack).distinct()
+    for ((a, t) in pairs) {
+        getDirect(a, t)?.let { return it }
+    }
+
+    // Fallback suggest untuk menyamakan ejaan judul/artis dengan katalog Lyrics.ovh
+    val suggestQuery = if (q.primaryArtist.isNotBlank()) "${q.primaryArtist} ${q.simpleTrack}" else q.simpleTrack
+    val sBody = httpGet("https://api.lyrics.ovh/suggest/${encPath(suggestQuery)}", LYRICS_APP_UA) ?: return null
+    val data = runCatching { JSONObject(sBody).optJSONArray("data") }.getOrNull() ?: return null
+    val best = (0 until data.length()).mapNotNull { i ->
+        val item = runCatching { data.getJSONObject(i) }.getOrNull() ?: return@mapNotNull null
+        val title = item.optString("title")
+        val artist = item.optJSONObject("artist")?.optString("name").orEmpty()
+        val sc = scoreCandidate(q, title, artist, item.optDouble("duration", 0.0), 0.0)
+        if (sc >= 0.0 && artist.isNotBlank() && title.isNotBlank()) Triple(artist, title, sc) else null
+    }.maxByOrNull { it.third } ?: return null
+    return getDirect(best.first, best.second)
+}
+
+/** Menjalankan banyak sumber cadangan secara paralel; begitu sumber tersinkronisasi valid ketemu langsung batalkan permintaan sisa agar super cepat. */
+private suspend fun raceProviders(
+    timeoutMs: Long,
+    preferSynced: Boolean,
+    providers: List<suspend () -> LyricsState.Loaded?>,
+): LyricsState.Loaded? = coroutineScope {
+    val ch = Channel<LyricsState.Loaded?>(providers.size)
+    val jobs = providers.map { fn ->
+        launch(Dispatchers.IO) {
+            val res = try {
+                fn()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            ch.trySend(res)
+        }
+    }
+    var bestPlain: LyricsState.Loaded? = null
+    val deadline = SystemClock.elapsedRealtime() + timeoutMs
+    try {
+        for (i in providers.indices) {
+            val rem = deadline - SystemClock.elapsedRealtime()
+            if (rem <= 0L) break
+            val got = withTimeoutOrNull(rem) { ch.receive() } ?: break
+            if (got != null) {
+                if (got.synced || !preferSynced) {
+                    return@coroutineScope got
+                }
+                if (bestPlain == null) bestPlain = got
+            }
+        }
+        bestPlain
+    } finally {
+        jobs.forEach { it.cancel() }
+        ch.close()
+    }
+}
+
 private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double): LyricsState {
     val key = "${rawTitle.trim().lowercase()}|${rawArtist.trim().lowercase()}"
     synchronized(lyricsCache) { lyricsCache[key] }?.let { return it }
 
-    val (track, artist) = cleanTrack(rawTitle, rawArtist)
-    if (track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
+    val q = cleanTrack(rawTitle, rawArtist)
+    if (q.track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
 
-    val ua = "PCRemote/17.1 (https://github.com/pcremote)"
     val loaded = withContext(Dispatchers.IO) {
-        // 1. LRCLIB exact
-        if (artist.isNotBlank()) {
-            val durPart = if (dur > 1.0) "&duration=${dur.toInt()}" else ""
-            val exactUrl = "https://lrclib.net/api/get?track_name=${encQuery(track)}&artist_name=${encQuery(artist)}$durPart"
-            httpGet(exactUrl, ua)?.let { body ->
-                runCatching { parseLrclibObject(JSONObject(body), "LRCLIB") }.getOrNull()
-            }?.let { return@withContext it }
-        }
+        // Tahap 1: LRCLIB (utama, cepat & presisi). Jika dapat lirik tersinkronisasi langsung tampilkan!
+        val primary = fetchLrclibLike("https://lrclib.net", "LRCLIB", q, dur)
+        if (primary != null && primary.synced) return@withContext primary
+        var bestPlain: LyricsState.Loaded? = primary
 
-        // 2. LRCLIB search (parameterized -> artist+track -> track/split title)
-        val searchUrls = buildList {
-            if (artist.isNotBlank()) {
-                add("https://lrclib.net/api/search?track_name=${encQuery(track)}&artist_name=${encQuery(artist)}")
-                add("https://lrclib.net/api/search?q=${encQuery("$artist $track")}")
-            }
-            val dash = track.indexOf(" - ")
-            if (dash > 0 && dash + 3 < track.length) {
-                val pArtist = track.substring(0, dash).trim()
-                val pTrack = track.substring(dash + 3).trim()
-                add("https://lrclib.net/api/search?track_name=${encQuery(pTrack)}&artist_name=${encQuery(pArtist)}")
-            }
-            add("https://lrclib.net/api/search?q=${encQuery(track)}")
-        }.distinct()
-        for (url in searchUrls) {
-            val body = httpGet(url, ua) ?: continue
-            val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
-            val items = (0 until arr.length()).mapNotNull { runCatching { arr.getJSONObject(it) }.getOrNull() }
-            val withSync = items.filter { it.optString("syncedLyrics").isNotBlank() }
-            val bestSync = if (dur > 1.0) withSync.minByOrNull { abs(it.optDouble("duration", dur) - dur) } else withSync.firstOrNull()
-            if (bestSync != null) {
-                parseLrclibObject(bestSync, "LRCLIB")?.let { return@withContext it }
-            }
-            val withPlain = items.filter { it.optString("plainLyrics").isNotBlank() }
-            val bestPlain = if (dur > 1.0) withPlain.minByOrNull { abs(it.optDouble("duration", dur) - dur) } else withPlain.firstOrNull()
-            if (bestPlain != null) {
-                parseLrclibObject(bestPlain, "LRCLIB")?.let { return@withContext it }
-            }
-        }
+        // Tahap 2: 6 sumber lirik tersinkronisasi cadangan paralel (langsung kembali begitu ada yang cocok tanpa terhambat server lambat)
+        val alt = raceProviders(
+            timeoutMs = 5500L,
+            preferSynced = true,
+            providers = listOf(
+                { fetchSimpMusic(q, dur) },
+                { fetchMegalobiz(q, dur) },
+                { fetchNetEase(q, dur) },
+                { fetchKuGou(q, dur) },
+                { fetchLrclibLike("https://karalyr.com", "Karalyr", q, dur) },
+                { fetchTextyl(q) },
+            ),
+        )
+        if (alt != null && alt.synced) return@withContext alt
+        if (bestPlain == null) bestPlain = alt
+        if (bestPlain != null) return@withContext bestPlain
 
-        // 3. Lyrist
-        val lyristUrl = if (artist.isNotBlank()) {
-            "https://lyrist.vercel.app/api/${encPath(track)}/${encPath(artist)}"
-        } else {
-            "https://lyrist.vercel.app/api/${encPath(track)}"
-        }
-        httpGet(lyristUrl)?.let { body ->
-            runCatching {
-                val raw = JSONObject(body).optString("lyrics").trim()
-                val lines = parsePlain(raw)
-                if (lines.isNotEmpty()) LyricsState.Loaded(lines, false, "Lyrist") else null
-            }.getOrNull()
-        }?.let { return@withContext it }
-
-        // 4. Lyrics.ovh
-        if (artist.isNotBlank()) {
-            val ovhUrl = "https://api.lyrics.ovh/v1/${encPath(artist)}/${encPath(track)}"
-            httpGet(ovhUrl)?.let { body ->
-                runCatching {
-                    val raw = JSONObject(body).optString("lyrics").trim()
-                    val lines = parsePlain(raw)
-                    if (lines.isNotEmpty()) LyricsState.Loaded(lines, false, "Lyrics.ovh") else null
-                }.getOrNull()
-            }?.let { return@withContext it }
-        }
-
-        null
+        // Tahap 3: Cadangan lirik polos paralel (Lyrist & Lyrics.ovh) bila seluruh sumber tersinkronisasi belum punya
+        raceProviders(
+            timeoutMs = 5000L,
+            preferSynced = false,
+            providers = listOf(
+                { fetchLyrist(q) },
+                { fetchLyricsOvh(q) },
+            ),
+        )
     }
 
     return if (loaded != null) {
         synchronized(lyricsCache) { lyricsCache[key] = loaded }
         loaded
     } else {
-        LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
+        LyricsState.Error("Lirik tidak ditemukan di semua sumber.")
     }
 }
 
@@ -625,17 +1048,28 @@ fun MusicPage() {
     }
 
     if (wide) {
+        val lyricsOpen = showLyrics && m.active && m.title.isNotBlank()
         Row(
             Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (showLyrics && m.active && m.title.isNotBlank()) {
+            if (lyricsOpen) {
                 Column(
-                    Modifier.weight(1f).fillMaxHeight().surfaceCard(22.dp).padding(14.dp),
+                    Modifier.weight(1.18f).fillMaxHeight().surfaceCard(22.dp).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Surf2)
+                                .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(18.dp))
+                        }
                         Column(Modifier.weight(1f)) {
                             Text(m.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (m.artist.isNotBlank()) Text(m.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -652,28 +1086,12 @@ fun MusicPage() {
                         .surfaceCard(22.dp)
                         .padding(14.dp),
                 ) {
-                    if (m.active && m.app.isNotBlank()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopStart)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Surf2)
-                                .border(1.dp, CardBorder, RoundedCornerShape(9.dp))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(m.app, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (m.active && m.title.isNotBlank()) {
-                        Box(Modifier.align(Alignment.TopEnd)) {
-                            Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
-                        }
-                    }
+                    // Konten tengah dirender lebih dulu agar tombol Lirik & badge di sudut atas selalu berada di lapisan teratas (z-order)
                     Column(
                         Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(top = 30.dp, bottom = 6.dp, start = 6.dp, end = 6.dp),
+                            .padding(top = 34.dp, bottom = 6.dp, start = 6.dp, end = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -693,15 +1111,32 @@ fun MusicPage() {
                             style = MaterialTheme.typography.titleMedium, color = Ink, fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
-                        if (m.artist.isNotBlank()) {
+                        if (m.active && m.artist.isNotBlank()) {
                             Spacer(Modifier.height(2.dp))
                             Text(m.artist, color = Muted, fontSize = 13.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (m.active && m.app.isNotBlank()) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Surf2)
+                                .border(1.dp, CardBorder, RoundedCornerShape(9.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(m.app, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (m.active && m.title.isNotBlank()) {
+                        Box(Modifier.align(Alignment.TopEnd)) {
+                            Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
                         }
                     }
                 }
             }
             Column(
-                Modifier.weight(1.08f).fillMaxHeight(),
+                Modifier.weight(if (lyricsOpen) 0.94f else 1.08f).fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
             ) {
                 controlsBlock(true)
@@ -733,20 +1168,6 @@ fun MusicPage() {
                         .surfaceCard(if (narrow) 16.dp else 20.dp)
                         .padding(if (narrow) 10.dp else 14.dp),
                 ) {
-                    if (m.active && m.title.isNotBlank()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .size(if (narrow) 28.dp else 32.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Surf2)
-                                .border(1.dp, CardBorder, RoundedCornerShape(9.dp))
-                                .clickable { showLyrics = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.Subtitles, "Lirik", tint = Ink, modifier = Modifier.size(if (narrow) 16.dp else 18.dp))
-                        }
-                    }
                     Column(
                         Modifier.fillMaxSize().padding(horizontal = if (narrow) 4.dp else 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -780,6 +1201,20 @@ fun MusicPage() {
                             Text(sub, color = Muted, fontSize = if (narrow) 11.sp else 12.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    if (m.active && m.title.isNotBlank()) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .size(if (narrow) 28.dp else 32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Surf2)
+                                .border(1.dp, CardBorder, RoundedCornerShape(9.dp))
+                                .clickable { showLyrics = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Subtitles, "Lirik", tint = Ink, modifier = Modifier.size(if (narrow) 16.dp else 18.dp))
+                        }
+                    }
                 }
             }
             screenControlsBlock()
@@ -806,23 +1241,6 @@ fun MusicPage() {
                         .surfaceCard(24.dp)
                         .padding(16.dp),
                 ) {
-                    if (m.active && m.app.isNotBlank()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopStart)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Surf2)
-                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(m.app, color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (m.active && m.title.isNotBlank()) {
-                        Box(Modifier.align(Alignment.TopEnd)) {
-                            Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
-                        }
-                    }
                     Column(
                         Modifier.fillMaxSize().padding(horizontal = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -847,6 +1265,23 @@ fun MusicPage() {
                         if (m.active && m.artist.isNotBlank()) {
                             Spacer(Modifier.height(5.dp))
                             Text(m.artist, color = Muted, fontSize = 14.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (m.active && m.app.isNotBlank()) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Surf2)
+                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(m.app, color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (m.active && m.title.isNotBlank()) {
+                        Box(Modifier.align(Alignment.TopEnd)) {
+                            Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
                         }
                     }
                 }

@@ -18,6 +18,7 @@ object Core {
     val macroEditorOpen = mutableStateOf(false)
     val editingMacro = mutableStateOf<Macro?>(null)
     val padKb = mutableStateOf(false)
+    val screenFullscreen = mutableStateOf(false)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     fun isInitialized(): Boolean = ::conn.isInitialized

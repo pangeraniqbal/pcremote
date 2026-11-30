@@ -8,7 +8,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-// Palet Obsidian Monokrom v17.1 (dioptimalkan untuk layar OLED 120Hz):
+// Palet Obsidian Monokrom v17.2 (dioptimalkan untuk layar OLED 120Hz):
 // Lapisan kedalaman halus Bg -> Surf -> Surf2 + hairline CardBorder; aksen warna hanya Good (aktif) & Danger (bahaya).
 val Bg = Color(0xFF131417)
 val Surf = Color(0xFF1C1E23)

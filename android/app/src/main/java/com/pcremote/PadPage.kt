@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -189,8 +190,58 @@ fun PadPage() {
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
     val landscape = isLandscape()
-    if (kb) {
-        // Mode mengetik aktif: hilangkan trackpad & scroll strip agar tidak pernah menumpuk dengan layar/keyboard.
+    val screenOn = isScreenActive()
+    if (kb && !landscape && !screenOn) {
+        // Portrait tanpa tampil layar: pertahankan trackpad & scroll strip di atas keyboard agar tidak ada ruang kosong.
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (maxHeight >= 230.dp) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        TouchArea(pad, Modifier.weight(1f).fillMaxHeight(), showLabel = true)
+                        ScrollStrip(pad, Modifier.width(42.dp).fillMaxHeight())
+                    }
+                    KeyboardPanel(c, compact = false)
+                    Row(
+                        Modifier.fillMaxWidth().height(48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") })
+                        HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") })
+                        IconBox(Icons.Default.Mic, false, Modifier.width(52.dp).fillMaxHeight()) { startVoice() }
+                        IconBox(Icons.Default.Keyboard, true, Modifier.width(52.dp).fillMaxHeight()) { kb = false }
+                    }
+                }
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    KeyboardPanel(c, compact = true)
+                    Row(
+                        Modifier.fillMaxWidth().height(42.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = true)
+                        HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = true)
+                        IconBox(Icons.Default.Mic, false, Modifier.width(46.dp).fillMaxHeight()) { startVoice() }
+                        IconBox(Icons.Default.Keyboard, true, Modifier.width(46.dp).fillMaxHeight()) { kb = false }
+                    }
+                }
+            }
+        }
+    } else if (kb) {
+        // Mode mengetik aktif (landscape atau portrait + tampil layar): hilangkan trackpad & scroll strip agar tidak menumpuk.
         val tight = landscape
         val btnH = if (tight) 36.dp else 46.dp
         val iconW = if (narrow) 42.dp else if (compact) 46.dp else 52.dp

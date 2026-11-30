@@ -468,7 +468,7 @@ class ConnectionManager(
                     curUdpKey = r.udpKey
                     serverVer.value = r.ver
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v17.1")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v17.2")
                     }
                     startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
                     if (audioStream.value) {
