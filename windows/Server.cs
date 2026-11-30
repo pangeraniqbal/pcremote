@@ -110,6 +110,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
+    public const string AppVersion = "17.1";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -212,13 +213,15 @@ sealed class RemoteServer : IDisposable
 
     void OnNetworkChanged(object? sender, EventArgs e)
     {
-        // Rebind TcpListener & UdpClient agar selalu aktif di adaptor Wi-Fi/IP terbaru tanpa memutus sesi aktif.
+        // TcpListener & UdpClient pada 0.0.0.0 otomatis melayani IP baru.
+        // Jangan bongkar listener yang masih sehat saat Bluetooth/IPv6 berkedip — hanya rebind bila mati!
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(600, cts.Token);
-                ResetNetwork(killClients: false, force: false);
+                await Task.Delay(800, cts.Token);
+                if (!cts.IsCancellationRequested && (listener == null || activeUdp == null))
+                    ResetNetwork(killClients: false, force: false);
             }
             catch { }
         });
@@ -301,6 +304,7 @@ sealed class RemoteServer : IDisposable
             try
             {
                 cur = new TcpListener(IPAddress.Any, Port);
+                try { cur.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true); } catch { }
                 cur.Start(32);
                 listener = cur;
                 while (!linked.Token.IsCancellationRequested)
@@ -372,7 +376,7 @@ sealed class RemoteServer : IDisposable
                 using var ws = WebSocket.CreateFromStream(ssl, new WebSocketCreationOptions
                 {
                     IsServer = true,
-                    KeepAliveInterval = TimeSpan.FromSeconds(15),
+                    KeepAliveInterval = Timeout.InfiniteTimeSpan, // gunakan JSON ping/pong deterministik agar tidak balapan dengan SslStream/SendLock
                 });
                 await Session(tcp, ws, ip);
             }
@@ -419,8 +423,8 @@ sealed class RemoteServer : IDisposable
                     if (ms.Length > (c.Authed ? 8 * 1024 * 1024 : 65536)) return;
                 } while (!r.EndOfMessage);
 
-                if (r.MessageType != WebSocketMessageType.Text) continue;
                 Volatile.Write(ref c.LastWsSeen, Environment.TickCount64);
+                if (r.MessageType != WebSocketMessageType.Text) continue;
                 try { await Dispatch(c, ms.GetBuffer().AsMemory(0, (int)ms.Length)); }
                 catch (JsonException) { }                       // pesan rusak: abaikan, jangan putus
                 catch (WebSocketException) { return; }
@@ -437,13 +441,13 @@ sealed class RemoteServer : IDisposable
 
     async Task SendAsync(Client c, object msg)
     {
-        if (c.Ws.State != WebSocketState.Open) return;
+        if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(msg);
-        if (!await c.SendLock.WaitAsync(3000)) { Kill(c); return; }
+        if (!await c.SendLock.WaitAsync(4000)) { Kill(c); return; }
         try
         {
-            if (c.Ws.State != WebSocketState.Open) return;
-            using var to = new CancellationTokenSource(3000);
+            if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
+            using var to = new CancellationTokenSource(4000);
             await c.Ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, to.Token);
         }
         catch { Kill(c); }
@@ -504,9 +508,9 @@ sealed class RemoteServer : IDisposable
         c.Authed = true;
 
         if (newToken == null)
-            await SendAsync(c, new { t = "auth", ok = true, serverId = Cfg.ServerId, name = Cfg.Name, udpSid, udpKey = udpKeyB64 });
+            await SendAsync(c, new { t = "auth", ok = true, serverId = Cfg.ServerId, name = Cfg.Name, ver = AppVersion, udpSid, udpKey = udpKeyB64 });
         else
-            await SendAsync(c, new { t = "auth", ok = true, token = newToken, serverId = Cfg.ServerId, name = Cfg.Name, udpSid, udpKey = udpKeyB64 });
+            await SendAsync(c, new { t = "auth", ok = true, token = newToken, serverId = Cfg.ServerId, name = Cfg.Name, ver = AppVersion, udpSid, udpKey = udpKeyB64 });
 
         // Jalankan disk I/O & snapshot awal di background agar Session() langsung siap membaca pesan HP (< 1 ms)!
         _ = Task.Run(() => Cfg.Touch(d));
@@ -1050,7 +1054,7 @@ sealed class RemoteServer : IDisposable
             {
                 long now = Environment.TickCount64;
                 foreach (var c in clients.Values)
-                    if (now - Volatile.Read(ref c.LastWsSeen) > ((c.Authed || c.IsScreen || c.IsAudio) ? 12000 : 7000))
+                    if (now - Volatile.Read(ref c.LastWsSeen) > ((c.Authed || c.IsScreen || c.IsAudio) ? 22000 : 7000))
                         Kill(c);
 
                 if (!clients.Values.Any(c => c.Authed)) { lastM = null; lastA = null; lastAct = null; continue; }
@@ -1188,7 +1192,11 @@ sealed class RemoteServer : IDisposable
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, netTok);
             try
             {
-                using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, Port)) { EnableBroadcast = true };
+                using var udp = new UdpClient();
+                udp.ExclusiveAddressUse = false;
+                try { udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true); } catch { }
+                udp.Client.Bind(new IPEndPoint(IPAddress.Any, Port));
+                udp.EnableBroadcast = true;
                 udp.Client.ReceiveBufferSize = 262144;
                 udp.Client.SendBufferSize = 262144;
                 try { udp.Client.IOControl(-1744830452, new byte[] { 0 }, null); } catch { }   // SIO_UDP_CONNRESET

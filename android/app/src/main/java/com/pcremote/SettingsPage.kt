@@ -76,6 +76,7 @@ fun SettingsPage(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val st by Core.conn.state.collectAsStateWithLifecycle()
     val pcName by Core.conn.serverName.collectAsStateWithLifecycle()
+    val pcVer by Core.conn.serverVer.collectAsStateWithLifecycle()
     val apps by Core.store.apps.collectAsStateWithLifecycle(initialValue = emptyList())
     val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
     val hotkeys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -169,7 +170,11 @@ fun SettingsPage(onBack: () -> Unit) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val meta = if (savedHost.isNotBlank()) "$statusLabel · $savedHost" else statusLabel
+                    val meta = buildString {
+                        append(statusLabel)
+                        if (st is Conn.Online && pcVer.isNotBlank()) append(" · v$pcVer")
+                        if (savedHost.isNotBlank()) append(" · $savedHost")
+                    }
                     Text(
                         meta,
                         color = if (st is Conn.Lost) Danger else Muted,
@@ -286,7 +291,7 @@ fun SettingsPage(onBack: () -> Unit) {
         ) {
             Icon(Icons.Default.Info, null, tint = Muted, modifier = Modifier.size(18.dp))
             Text("Versi", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("PC Remote v17", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("PC Remote v17.1", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 

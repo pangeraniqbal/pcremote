@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
@@ -351,7 +352,16 @@ private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = t
         contentAlignment = Alignment.Center,
     ) {
         if (showLabel) {
-            Text("Trackpad", color = Line, fontSize = 15.sp)
+            // Pola titik taktil minimalis (bersih tanpa teks ramai)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(3) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(3) {
+                            Box(Modifier.size(3.5.dp).clip(CircleShape).background(Line.copy(alpha = 0.55f)))
+                        }
+                    }
+                }
+            }
         }
     }
 }

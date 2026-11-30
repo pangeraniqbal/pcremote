@@ -264,8 +264,7 @@ fun PcPage() {
                         Modifier
                             .weight(1f)
                             .height(if (narrow) 32.dp else 36.dp)
-                            .clip(RoundedCornerShape(if (narrow) 10.dp else 12.dp))
-                            .background(Surf2)
+                            .surfaceCard(if (narrow) 10.dp else 12.dp, bg = Surf2)
                             .clickable {
                                 c.setPowerTimer(timerMode, min)
                                 val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
@@ -523,8 +522,7 @@ fun PcPage() {
                             Modifier
                                 .weight(1f)
                                 .height(if (narrow) 28.dp else 34.dp)
-                                .clip(RoundedCornerShape(if (narrow) 9.dp else 11.dp))
-                                .background(Surf2)
+                                .surfaceCard(if (narrow) 9.dp else 11.dp, bg = Surf2)
                                 .clickable {
                                     c.setPowerTimer(timerMode, min)
                                     val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"

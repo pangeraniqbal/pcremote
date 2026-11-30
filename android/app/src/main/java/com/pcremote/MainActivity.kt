@@ -1,7 +1,9 @@
 package com.pcremote
 
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -10,6 +12,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Android 11+ (API 30+, termasuk Android 16): adjustNothing menjaga sisi kiri layar PC tetap utuh saat keyboard muncul,
+        // sementara WindowInsets.ime tetap aktif penuh untuk panel kanan & mode portrait.
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
         Core.init(applicationContext)
         setContent { AppTheme { App() } }
     }

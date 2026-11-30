@@ -660,8 +660,7 @@ fun AppsPage() {
                             }
                         }
                     } else {
-                        PageDots(appPageCount, appPager.currentPage, Modifier.weight(1f))
-                        if (appPageCount <= 1) Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.weight(1f))
                     }
                     AddIconBtn("Tambah aplikasi", compact = narrow) { picker = true }
                 }
@@ -700,7 +699,7 @@ fun AppsPage() {
             ) { app, isGhost ->
                 AppGridTile(app = app, compact = narrow, ghost = isGhost, iconOnly = screenOn)
             }
-            if ((appFolders.isNotEmpty() || appReordering) && appPageCount > 1) {
+            if (appPageCount > 1) {
                 PageDots(appPageCount, appPager.currentPage, Modifier.fillMaxWidth())
             }
         }
@@ -736,8 +735,7 @@ fun AppsPage() {
                             }
                         }
                     } else {
-                        PageDots(macroPageCount, macroPager.currentPage, Modifier.weight(1f))
-                        if (macroPageCount <= 1) Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.weight(1f))
                     }
                     AddIconBtn("Macro baru", compact = narrow) {
                         Core.editingMacro.value = null
@@ -799,7 +797,7 @@ fun AppsPage() {
                 )
             }
 
-            if ((macroFolders.isNotEmpty() || macroReordering) && macroPageCount > 1) {
+            if (macroPageCount > 1) {
                 PageDots(macroPageCount, macroPager.currentPage, Modifier.fillMaxWidth())
             }
         }

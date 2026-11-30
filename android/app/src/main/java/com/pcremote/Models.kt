@@ -90,6 +90,7 @@ sealed interface Open {
         val name: String,
         val udpSid: Int = 0,
         val udpKey: String = "",
+        val ver: String = "",
     ) : Open
     data class Denied(val reason: String, val retry: Int) : Open
     data class Fail(val msg: String = "") : Open

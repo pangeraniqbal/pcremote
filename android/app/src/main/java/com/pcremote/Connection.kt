@@ -109,6 +109,7 @@ class ConnectionManager(
 ) {
     val state = MutableStateFlow<Conn>(Conn.Boot)
     val serverName = MutableStateFlow("")
+    val serverVer = MutableStateFlow("")
     val media = MutableStateFlow(MediaInfo())
     val audio = MutableStateFlow(AudioInfo())
     val sys = MutableStateFlow(SysInfo())
@@ -156,6 +157,9 @@ class ConnectionManager(
         runCatching { old.dispatcher.executorService.shutdown() }
     }
     private val audioPlayer = PhoneAudioPlayer(ctx)
+    private val streamExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "pcremote-stream-ctl").apply { isDaemon = true }
+    }
     @Volatile private var curHost = ""
     @Volatile private var curPort = 0
     @Volatile private var curFp = ""
@@ -289,10 +293,14 @@ class ConnectionManager(
         p?.cancel()
         val w = ws; ws = null
         w?.cancel()
+        if (state.value is Conn.Online) state.value = Conn.Connecting
         audioToggleGen.incrementAndGet()
-        audioPlayer.stop()
         audioStreamMode.value = ""
-        screenClient.stop(clearFrame = !screenStream.value)
+        val clearScreen = !screenStream.value
+        streamExec.execute {
+            audioPlayer.stop()
+            screenClient.stop(clearFrame = clearScreen)
+        }
         stopUdp()
         runCatching { base.dispatcher.cancelAll() }
         runCatching { base.connectionPool.evictAll() }
@@ -328,11 +336,10 @@ class ConnectionManager(
 
     private fun handleUnpaired(reason: String) {
         scope.launch {
+            serverVer.value = ""
             audioStream.value = false
             audioStreamMode.value = ""
             screenStream.value = false
-            screenClient.stop(clearFrame = true)
-            audioPlayer.stop()
             AudioStreamService.stop(ctx)
             stop()
             store.clearSaved()
@@ -340,18 +347,16 @@ class ConnectionManager(
         }
     }
 
-    /** Dipanggil saat aplikasi kembali ke foreground: pastikan WebSocket tidak setengah-mati (zombie) dengan verifikasi pong 2.2 dtk. */
-    fun pingNow() {
-        val w = ws ?: return
-        if (state.value !is Conn.Online) return
-        val idle = SystemClock.elapsedRealtime() - lastWsRxAt
-        if (lastWsRxAt > 0L && idle > 9500L) {
-            reconnectNow()
+    /** Verifikasi cepat (2.2 dtk) bahwa socket kontrol benar-benar hidup di sisi Windows; bila zombie langsung sambung ulang otomatis. */
+    private fun verifyControlAlive() {
+        val w = ws
+        if (w == null) {
+            if (state.value is Conn.Online) reconnectNow(rediscoverFirst = true)
             return
         }
         val sentAt = SystemClock.elapsedRealtime()
         if (!w.send("{\"t\":\"ping\"}")) {
-            reconnectNow()
+            reconnectNow(rediscoverFirst = true)
             return
         }
         val myGen = sessionGen.get()
@@ -362,6 +367,22 @@ class ConnectionManager(
                 reconnectNow(rediscoverFirst = true)
             }
         }
+    }
+
+    /** Dipanggil saat aplikasi kembali ke foreground: pastikan WebSocket tidak setengah-mati (zombie) dengan verifikasi pong 2.2 dtk. */
+    fun pingNow() {
+        val w = ws
+        if (state.value !is Conn.Online) return
+        if (w == null) {
+            reconnectNow(rediscoverFirst = true)
+            return
+        }
+        val idle = SystemClock.elapsedRealtime() - lastWsRxAt
+        if (lastWsRxAt > 0L && idle > 9500L) {
+            reconnectNow(rediscoverFirst = true)
+            return
+        }
+        verifyControlAlive()
         if (audioStream.value && audioStreamMode.value.isEmpty()) {
             audioPlayer.nudgeRegister()
             send("audio.stream") { put("on", true) }
@@ -381,10 +402,9 @@ class ConnectionManager(
     /** Hapus pairing di HP dan minta PC melupakan perangkat ini. */
     fun forget() {
         scope.launch {
+            serverVer.value = ""
             audioStream.value = false
             screenStream.value = false
-            screenClient.stop(clearFrame = true)
-            audioPlayer.stop()
             AudioStreamService.stop(ctx)
             send("unpair")
             delay(200)
@@ -446,16 +466,36 @@ class ConnectionManager(
                     curToken = cur.token
                     curUdpSid = r.udpSid
                     curUdpKey = r.udpKey
+                    serverVer.value = r.ver
+                    if (r.ver.isBlank()) {
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v17.1")
+                    }
                     startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
                     if (audioStream.value) {
                         AudioStreamService.start(ctx)
-                        audioPlayer.start(cur.host, cur.port, cur.fp, id, cur.token, r.udpSid, r.udpKey, useWifiBind) { m ->
-                            if (sessionGen.get() == myGen && audioStream.value) audioStreamMode.value = m
+                        val hostSnap = cur.host
+                        val portSnap = cur.port
+                        val fpSnap = cur.fp
+                        val tokSnap = cur.token
+                        streamExec.execute {
+                            if (sessionGen.get() == myGen && audioStream.value) {
+                                audioPlayer.start(hostSnap, portSnap, fpSnap, id, tokSnap, r.udpSid, r.udpKey, useWifiBind) { m ->
+                                    if (sessionGen.get() == myGen && audioStream.value) audioStreamMode.value = m
+                                }
+                            }
                         }
                         send("audio.stream") { put("on", true) }
                     }
                     if (screenStream.value) {
-                        screenClient.start(cur.host, cur.port, cur.fp, id, cur.token, preferWifiBind = useWifiBind)
+                        val hostSnap = cur.host
+                        val portSnap = cur.port
+                        val fpSnap = cur.fp
+                        val tokSnap = cur.token
+                        streamExec.execute {
+                            if (sessionGen.get() == myGen && screenStream.value) {
+                                screenClient.start(hostSnap, portSnap, fpSnap, id, tokSnap, preferWifiBind = useWifiBind)
+                            }
+                        }
                     }
                     try {
                         coroutineScope {
@@ -466,12 +506,14 @@ class ConnectionManager(
                                 }
                             }
                             val pinger = launch {
-                                var stuckTicks = 0
+                                var stuckAudioTicks = 0
+                                var audioRestarts = 0
+                                var stuckScreenTicks = 0
                                 while (sessionGen.get() == myGen) {
                                     delay(3000)
                                     val idle = SystemClock.elapsedRealtime() - lastWsRxAt
                                     if (idle > 9500L) {
-                                        // WebSocket setengah-mati (tidak ada pong/pesan 9.5 dtk): paksa sambung ulang!
+                                        // WebSocket setengah-mati (tidak ada pong/pesan 9.5 dtk): paksa sambung ulang penuh!
                                         sock.cancel()
                                         closed.complete(Unit)
                                         break
@@ -481,23 +523,51 @@ class ConnectionManager(
                                         closed.complete(Unit)
                                         break
                                     }
-                                    // Watchdog Speaker HP: bila masih "Menghubungkan…", kirim ulang registrasi & restart player bila perlu
+                                    // Watchdog Speaker HP: coba restart player di Dispatchers.IO; bila masih macet 2x -> sambung ulang sesi penuh!
                                     if (audioStream.value && audioStreamMode.value.isEmpty()) {
-                                        stuckTicks++
+                                        stuckAudioTicks++
                                         audioPlayer.nudgeRegister()
                                         sock.send("{\"t\":\"audio.stream\",\"on\":true}")
-                                        if (stuckTicks >= 3) {
-                                            stuckTicks = 0
-                                            audioPlayer.start(cur.host, cur.port, cur.fp, id, cur.token, r.udpSid, r.udpKey, lastGoodWifiBind) { m ->
-                                                if (sessionGen.get() == myGen && audioStream.value) audioStreamMode.value = m
+                                        if (stuckAudioTicks >= 2) {
+                                            stuckAudioTicks = 0
+                                            audioRestarts++
+                                            if (audioRestarts >= 2) {
+                                                // Sesi atau rute rusak: sambung ulang sesi penuh agar udpSid/udpKey & HTTP engine segar kembali
+                                                sock.cancel()
+                                                closed.complete(Unit)
+                                                break
+                                            }
+                                            val hSnap = cur.host; val pSnap = cur.port; val fSnap = cur.fp; val tSnap = cur.token
+                                            streamExec.execute {
+                                                if (sessionGen.get() == myGen && audioStream.value) {
+                                                    audioPlayer.start(hSnap, pSnap, fSnap, id, tSnap, r.udpSid, r.udpKey, lastGoodWifiBind) { m ->
+                                                        if (sessionGen.get() == myGen && audioStream.value) audioStreamMode.value = m
+                                                    }
+                                                }
                                             }
                                         }
                                     } else {
-                                        stuckTicks = 0
+                                        stuckAudioTicks = 0
+                                        audioRestarts = 0
                                     }
-                                    // Watchdog Layar PC: pastikan stream berjalan jika diaktifkan
-                                    if (screenStream.value && !screenClient.isRunning()) {
-                                        screenClient.start(cur.host, cur.port, cur.fp, id, cur.token, preferWifiBind = lastGoodWifiBind)
+                                    // Watchdog Layar PC: pastikan stream terhubung bila diaktifkan; bila macet lama -> restart / sambung ulang penuh
+                                    if (screenStream.value && !screenClient.connected.value) {
+                                        stuckScreenTicks++
+                                        if (stuckScreenTicks == 2 || !screenClient.isRunning()) {
+                                            val hSnap = cur.host; val pSnap = cur.port; val fSnap = cur.fp; val tSnap = cur.token
+                                            streamExec.execute {
+                                                if (sessionGen.get() == myGen && screenStream.value) {
+                                                    screenClient.start(hSnap, pSnap, fSnap, id, tSnap, preferWifiBind = lastGoodWifiBind)
+                                                }
+                                            }
+                                        } else if (stuckScreenTicks >= 4) {
+                                            stuckScreenTicks = 0
+                                            sock.cancel()
+                                            closed.complete(Unit)
+                                            break
+                                        }
+                                    } else {
+                                        stuckScreenTicks = 0
                                     }
                                 }
                             }
@@ -508,9 +578,13 @@ class ConnectionManager(
                     } finally {
                         sock.cancel()
                         if (sessionGen.get() == myGen) {
-                            audioPlayer.stop()
+                            streamExec.execute {
+                                if (sessionGen.get() == myGen) {
+                                    audioPlayer.stop()
+                                    screenClient.stop(clearFrame = false)
+                                }
+                            }
                             audioStreamMode.value = ""
-                            screenClient.stop(clearFrame = false)
                             macroProg.value = MacroProgress()
                             soundProg.value = SoundProgress()
                             stopUdp()
@@ -526,11 +600,14 @@ class ConnectionManager(
                 is Open.Denied -> {
                     o.ws.cancel()
                     if (r.reason == "bad_token") {
+                        serverVer.value = ""
                         audioStream.value = false
                         audioStreamMode.value = ""
                         screenStream.value = false
-                        screenClient.stop(clearFrame = true)
-                        audioPlayer.stop()
+                        streamExec.execute {
+                            screenClient.stop(clearFrame = true)
+                            audioPlayer.stop()
+                        }
                         AudioStreamService.stop(ctx)
                         store.clearSaved()
                         state.value = Conn.Unpaired("PC tidak mengenali HP ini lagi. Pasangkan ulang dengan PIN.")
@@ -542,11 +619,14 @@ class ConnectionManager(
 
                 is Open.BadCert -> {
                     o.ws.cancel()
+                    serverVer.value = ""
                     audioStream.value = false
                     audioStreamMode.value = ""
                     screenStream.value = false
-                    screenClient.stop(clearFrame = true)
-                    audioPlayer.stop()
+                    streamExec.execute {
+                        screenClient.stop(clearFrame = true)
+                        audioPlayer.stop()
+                    }
                     AudioStreamService.stop(ctx)
                     store.clearSaved()
                     state.value = Conn.Unpaired("Identitas PC berubah (sertifikat baru). Pasangkan ulang dengan PIN.")
@@ -563,7 +643,7 @@ class ConnectionManager(
                     if (audioStream.value && SystemClock.elapsedRealtime() - lostSinceAt > 90_000L) {
                         audioStream.value = false
                         audioStreamMode.value = ""
-                        audioPlayer.stop()
+                        streamExec.execute { audioPlayer.stop() }
                         AudioStreamService.stop(ctx)
                     }
                     // Reset total mesin HTTP tiap 5x gagal agar Dispatcher/Pool tidak pernah penuh/macet walau PC mati berjam-jam.
@@ -663,7 +743,7 @@ class ConnectionManager(
                 authed.complete(
                     if (ok) Open.Ok(
                         o.optString("token", ""), o.optString("serverId"), o.optString("name"),
-                        o.optInt("udpSid", 0), o.optString("udpKey", ""),
+                        o.optInt("udpSid", 0), o.optString("udpKey", ""), o.optString("ver", ""),
                     )
                     else Open.Denied(reason, o.optInt("retry"))
                 )
@@ -805,8 +885,15 @@ class ConnectionManager(
 
     // ------------------------------------------------------------------ perintah
     fun send(t: String, build: JSONObject.() -> Unit = {}) {
-        val w = ws ?: return
-        w.send(JSONObject().put("t", t).apply(build).toString())
+        val w = ws
+        if (w == null) {
+            if (state.value is Conn.Online) reconnectNow(rediscoverFirst = false)
+            return
+        }
+        val ok = w.send(JSONObject().put("t", t).apply(build).toString())
+        if (!ok && state.value is Conn.Online) {
+            reconnectNow(rediscoverFirst = false)
+        }
     }
 
     fun supportsSubPixel(): Boolean = udpSid != 0
@@ -887,21 +974,25 @@ class ConnectionManager(
             val sid = curUdpSid
             val key = curUdpKey
             val wifiBind = lastGoodWifiBind
-            val online = state.value is Conn.Online
+            val online = state.value is Conn.Online && ws != null
             if (online && host.isNotBlank() && sid != 0 && key.isNotBlank()) {
                 send("audio.stream") { put("on", true) }
-                scope.launch(Dispatchers.IO) {
-                    if (audioToggleGen.get() != myToggle || !audioStream.value) return@launch
+                verifyControlAlive()
+                streamExec.execute {
+                    if (audioToggleGen.get() != myToggle || !audioStream.value) return@execute
                     audioPlayer.start(host, port, fp, devId, token, sid, key, wifiBind) { m ->
                         if (audioToggleGen.get() == myToggle && audioStream.value) audioStreamMode.value = m
                     }
                 }
+            } else if (state.value !is Conn.Unpaired) {
+                // Socket kontrol sedang tidak sehat: sambung ulang penuh otomatis lalu hidupkan Speaker HP
+                reconnectNow(rediscoverFirst = true)
             }
         } else {
             audioStreamMode.value = ""
             send("audio.stream") { put("on", false) }
             AudioStreamService.stop(ctx)
-            scope.launch(Dispatchers.IO) {
+            streamExec.execute {
                 if (audioToggleGen.get() == myToggle && !audioStream.value) {
                     audioPlayer.stop()
                 }
@@ -914,11 +1005,28 @@ class ConnectionManager(
     fun setScreenStream(on: Boolean) {
         screenStream.value = on
         if (on) {
-            if (state.value is Conn.Online && curHost.isNotBlank() && curDeviceId.isNotBlank() && curToken.isNotBlank()) {
-                screenClient.start(curHost, curPort, curFp, curDeviceId, curToken, preferWifiBind = lastGoodWifiBind)
+            val host = curHost
+            val port = curPort
+            val fp = curFp
+            val devId = curDeviceId
+            val token = curToken
+            val wifiBind = lastGoodWifiBind
+            if (state.value is Conn.Online && ws != null && host.isNotBlank() && devId.isNotBlank() && token.isNotBlank()) {
+                verifyControlAlive()
+                streamExec.execute {
+                    if (screenStream.value) {
+                        screenClient.start(host, port, fp, devId, token, preferWifiBind = wifiBind)
+                    }
+                }
+            } else if (state.value !is Conn.Unpaired) {
+                reconnectNow(rediscoverFirst = true)
             }
         } else {
-            screenClient.stop(clearFrame = true)
+            screenClient.frame.value = null
+            screenClient.connected.value = false
+            streamExec.execute {
+                if (!screenStream.value) screenClient.stop(clearFrame = true)
+            }
         }
     }
 
@@ -926,13 +1034,23 @@ class ConnectionManager(
 
     /** Hemat baterai/Wi-Fi: hentikan sementara stream layar saat aplikasi tidak terlihat, lalu lanjutkan otomatis saat dibuka. */
     fun pauseScreenForBackground() {
-        screenClient.stop(clearFrame = false)
+        streamExec.execute { screenClient.stop(clearFrame = false) }
     }
 
     fun resumeScreenIfWanted() {
-        if (screenStream.value && state.value is Conn.Online && curHost.isNotBlank() && curDeviceId.isNotBlank() && curToken.isNotBlank()) {
+        val host = curHost
+        val port = curPort
+        val fp = curFp
+        val devId = curDeviceId
+        val token = curToken
+        val wifiBind = lastGoodWifiBind
+        if (screenStream.value && state.value is Conn.Online && ws != null && host.isNotBlank() && devId.isNotBlank() && token.isNotBlank()) {
             if (!screenClient.isRunning()) {
-                screenClient.start(curHost, curPort, curFp, curDeviceId, curToken, preferWifiBind = lastGoodWifiBind)
+                streamExec.execute {
+                    if (screenStream.value && !screenClient.isRunning()) {
+                        screenClient.start(host, port, fp, devId, token, preferWifiBind = wifiBind)
+                    }
+                }
             }
         }
     }

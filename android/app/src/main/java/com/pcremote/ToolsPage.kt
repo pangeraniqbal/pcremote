@@ -656,33 +656,48 @@ private fun CompactActionBtn(
     danger: Boolean = false,
     compact: Boolean = false,
     iconOnly: Boolean = false,
+    dotColor: Color? = null,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
     val bg = if (active) Ink else Surf
     val fg = if (active) Bg else if (danger) Danger else Ink
-    Column(
+    Box(
         modifier
             .surfaceCard(if (compact) 14.dp else 17.dp, bg = bg, showBorder = !active)
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
-            }
-            .padding(horizontal = if (compact) 3.dp else 6.dp, vertical = if (compact) 4.dp else 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, tint = fg, modifier = Modifier.size(if (iconOnly) (if (compact) 20.dp else 23.dp) else (if (compact) 17.dp else 21.dp)))
-        if (!iconOnly) {
-            Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-            Text(
-                label,
-                color = fg,
-                fontSize = if (compact) 10.sp else 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Column(
+            Modifier.padding(horizontal = if (compact) 3.dp else 6.dp, vertical = if (compact) 4.dp else 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(icon, label, tint = fg, modifier = Modifier.size(if (iconOnly) (if (compact) 20.dp else 23.dp) else (if (compact) 17.dp else 21.dp)))
+            if (!iconOnly) {
+                Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
+                Text(
+                    label,
+                    color = fg,
+                    fontSize = if (compact) 10.sp else 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (dotColor != null) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(if (compact) 5.dp else 7.dp)
+                    .size(if (compact) 5.5.dp else 6.5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
             )
         }
     }
@@ -768,6 +783,7 @@ private fun ShortcutsTab() {
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         active = micOff,
                         compact = true,
+                        dotColor = if (audio.mic == "on") Good else null,
                     ) { Core.conn.send("mic.toggle") }
                     CompactActionBtn(
                         label = "Snip",
@@ -818,6 +834,7 @@ private fun ShortcutsTab() {
                     active = micOff,
                     compact = tight,
                     iconOnly = screenOn,
+                    dotColor = if (audio.mic == "on") Good else null,
                 ) { Core.conn.send("mic.toggle") }
                 CompactActionBtn(
                     label = "Snip",
@@ -974,8 +991,7 @@ private fun NavTextKey(
     val fg = if (danger) Danger else Ink
     Row(
         modifier
-            .clip(RoundedCornerShape(if (compact) 11.dp else 14.dp))
-            .background(Surf2)
+            .surfaceCard(if (compact) 11.dp else 14.dp, bg = Surf2)
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -999,8 +1015,7 @@ private fun NavKey(icon: ImageVector, modifier: Modifier, primary: Boolean = fal
     val fg = if (primary) Bg else Ink
     Column(
         modifier
-            .clip(RoundedCornerShape(if (compact) 12.dp else 16.dp))
-            .background(bg)
+            .surfaceCard(if (compact) 12.dp else 15.dp, bg = bg, showBorder = !primary)
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

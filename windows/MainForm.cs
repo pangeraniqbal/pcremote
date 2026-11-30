@@ -149,7 +149,7 @@ static class UiShape
     }
 }
 
-/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v17) + ikon system tray.</summary>
+/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v17.1) + ikon system tray.</summary>
 sealed class MainForm : Form
 {
     static readonly Color Bg = Color.FromArgb(19, 20, 23);
@@ -227,14 +227,14 @@ sealed class MainForm : Form
         };
         var verBadge = new RoundedPanel
         {
-            Size = new Size(46, 22), Location = new Point(318, 4),
+            Size = new Size(52, 22), Location = new Point(312, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             Padding = new Padding(4, 1, 4, 1),
             FillColor = Panel, BorderColor = Line, Radius = 11,
         };
         verBadge.Controls.Add(new Label
         {
-            Text = "v17", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+            Text = "v17.1", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI Semibold", 8.2f), ForeColor = Muted, BackColor = Panel,
         });
         status.AutoSize = false;
@@ -340,7 +340,9 @@ sealed class MainForm : Form
         };
         auto.Location = new Point(308, 12);
         auto.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        auto.Checked = IsAutoStart();
+        bool autoOn = IsAutoStart();
+        if (autoOn) SetAutoStart(true); // perbarui otomatis path Registry ke .exe versi terbaru agar reboot tidak membuka versi lama!
+        auto.Checked = autoOn;
         auto.CheckedChanged += (_, _) => SetAutoStart(auto.Checked);
         autoLbl.Click += (_, _) => auto.Checked = !auto.Checked;
 
@@ -364,7 +366,7 @@ sealed class MainForm : Form
 
         // ---- System Tray
         tray.Icon = Icon;
-        tray.Text = "PC Remote v17";
+        tray.Text = "PC Remote v17.1";
         tray.Visible = true;
         var menu = new ContextMenuStrip();
         menu.Items.Add("Buka", null, (_, _) => ShowWindow());
@@ -496,7 +498,7 @@ sealed class MainForm : Form
         var names = server.ConnectedNames();
         status.Text = names.Count > 0 ? "●  " + string.Join(", ", names) : "●  Siap";
         status.ForeColor = names.Count > 0 ? Good : Muted;
-        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v17";
+        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v17.1";
         var p = pin.Pin;
         pinLabel.Text = p.Length == 6 ? p.Insert(3, " ") : p;
         UpdateAddr();

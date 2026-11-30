@@ -182,7 +182,7 @@ private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double
     val (track, artist) = cleanTrack(rawTitle, rawArtist)
     if (track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
 
-    val ua = "PCRemote/17 (https://github.com/pcremote)"
+    val ua = "PCRemote/17.1 (https://github.com/pcremote)"
     val loaded = withContext(Dispatchers.IO) {
         // 1. LRCLIB exact
         if (artist.isNotBlank()) {
@@ -645,37 +645,58 @@ fun MusicPage() {
                     lyricsBody(Modifier.weight(1f))
                 }
             } else {
-                Column(
+                Box(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .surfaceCard(22.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                        .padding(14.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .size(70.dp)
-                            .clip(CircleShape)
-                            .background(Surf2)
-                            .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(34.dp))
+                    if (m.active && m.app.isNotBlank()) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Surf2)
+                                .border(1.dp, CardBorder, RoundedCornerShape(9.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(m.app, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
-                        style = MaterialTheme.typography.titleMedium, color = Ink, fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    if (m.artist.isNotBlank()) Text(m.artist, color = Muted, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (m.app.isNotBlank()) Text(m.app, color = Muted, fontSize = 11.5.sp)
                     if (m.active && m.title.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
+                        Box(Modifier.align(Alignment.TopEnd)) {
+                            Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
+                        }
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 30.dp, bottom = 6.dp, start = 6.dp, end = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(70.dp)
+                                .clip(CircleShape)
+                                .background(Surf2)
+                                .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(34.dp))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
+                            style = MaterialTheme.typography.titleMedium, color = Ink, fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (m.artist.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(m.artist, color = Muted, fontSize = 13.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
@@ -705,54 +726,58 @@ fun MusicPage() {
                     lyricsBody(Modifier.weight(1f))
                 }
             } else {
-                Column(
+                Box(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .surfaceCard(if (narrow) 16.dp else 20.dp)
-                        .padding(horizontal = if (narrow) 12.dp else 18.dp, vertical = if (narrow) 10.dp else 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                        .padding(if (narrow) 10.dp else 14.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .size(if (narrow) 40.dp else 52.dp)
-                            .clip(CircleShape)
-                            .background(Surf2)
-                            .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else 26.dp))
-                    }
-                    Spacer(Modifier.height(if (narrow) 6.dp else 10.dp))
-                    Text(
-                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
-                        color = Ink, fontSize = if (narrow) 13.5.sp else 16.sp, fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    val sub = buildString {
-                        if (m.artist.isNotBlank()) append(m.artist)
-                        if (m.app.isNotBlank()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(m.app)
-                        }
-                    }
-                    if (sub.isNotBlank()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(sub, color = Muted, fontSize = if (narrow) 11.sp else 12.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                     if (m.active && m.title.isNotBlank()) {
-                        Spacer(Modifier.height(if (narrow) 8.dp else 10.dp))
                         Box(
                             Modifier
-                                .size(if (narrow) 32.dp else 36.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .align(Alignment.TopEnd)
+                                .size(if (narrow) 28.dp else 32.dp)
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(Surf2)
-                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                .border(1.dp, CardBorder, RoundedCornerShape(9.dp))
                                 .clickable { showLyrics = true },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Default.Subtitles, "Lirik", tint = Ink, modifier = Modifier.size(if (narrow) 18.dp else 20.dp))
+                            Icon(Icons.Default.Subtitles, "Lirik", tint = Ink, modifier = Modifier.size(if (narrow) 16.dp else 18.dp))
+                        }
+                    }
+                    Column(
+                        Modifier.fillMaxSize().padding(horizontal = if (narrow) 4.dp else 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(if (narrow) 40.dp else 52.dp)
+                                .clip(CircleShape)
+                                .background(Surf2)
+                                .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else 26.dp))
+                        }
+                        Spacer(Modifier.height(if (narrow) 6.dp else 10.dp))
+                        Text(
+                            if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
+                            color = Ink, fontSize = if (narrow) 13.5.sp else 16.sp, fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        val sub = buildString {
+                            if (m.artist.isNotBlank()) append(m.artist)
+                            if (m.app.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(m.app)
+                            }
+                        }
+                        if (sub.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(sub, color = Muted, fontSize = if (narrow) 11.sp else 12.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -760,7 +785,7 @@ fun MusicPage() {
             screenControlsBlock()
         }
     } else {
-        // Portrait penuh: kartu media (atau lirik) mengisi ruang atas secara proporsional, kontrol berada di zona jempol bawah
+        // Portrait penuh: kartu media simetris (tag app kiri atas, tombol Lirik kanan atas), kontrol rapi di zona jempol bawah
         Column(
             Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -774,50 +799,55 @@ fun MusicPage() {
                     lyricsBody(Modifier.weight(1f))
                 }
             } else {
-                Column(
+                Box(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .surfaceCard(24.dp)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                        .padding(16.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .size(96.dp)
-                            .clip(CircleShape)
-                            .background(Surf2)
-                            .border(1.5.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(44.dp))
-                    }
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
-                        style = MaterialTheme.typography.titleLarge, color = Ink, fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    if (m.active && m.artist.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(m.artist, color = Muted, fontSize = 14.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                     if (m.active && m.app.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
                         Box(
                             Modifier
+                                .align(Alignment.TopStart)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Surf2)
                                 .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                         ) {
-                            Text(m.app, color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(m.app, color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (m.active && m.title.isNotBlank()) {
-                        Spacer(Modifier.height(16.dp))
-                        Pill("Lirik", false, unselectedBg = Surf2) { showLyrics = true }
+                        Box(Modifier.align(Alignment.TopEnd)) {
+                            Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
+                        }
+                    }
+                    Column(
+                        Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(98.dp)
+                                .clip(CircleShape)
+                                .background(Surf2)
+                                .border(1.5.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(44.dp))
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Text(
+                            if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
+                            style = MaterialTheme.typography.titleLarge, color = Ink, fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (m.active && m.artist.isNotBlank()) {
+                            Spacer(Modifier.height(5.dp))
+                            Text(m.artist, color = Muted, fontSize = 14.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

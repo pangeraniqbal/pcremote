@@ -493,11 +493,17 @@ private fun MainScreen() {
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         if (landscape && screenOn) {
-            val rightInsets = WindowInsets.ime.union(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
-            )
+            val rightInsets = if (hideNav) {
+                WindowInsets.ime.union(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom),
+                )
+            } else {
+                WindowInsets.ime.union(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
+                )
+            }
             Row(Modifier.fillMaxSize().background(Bg)) {
-                // Panel kiri 60%: layar PC real-time + navbar ramping di bawah (tetap tampil walau keyboard muncul)
+                // Panel kiri 60%: posisi & ukuran terkunci penuh (bebas IME inset), tidak pernah mengecil saat keyboard muncul
                 Column(Modifier.weight(0.60f).fillMaxHeight()) {
                     ScreenMonitorView(
                         fillPane = true,
@@ -506,12 +512,12 @@ private fun MainScreen() {
                     CompactBottomNavBar(portrait = false)
                 }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(CardBorder))
-                // Panel kanan 40%: topbar ringkas + elemen halaman
+                // Panel kanan 40%: topbar ringkas (disembunyikan saat mengetik agar ruang preview lega) + elemen halaman
                 Scaffold(
                     modifier = Modifier.weight(0.40f).fillMaxHeight(),
                     containerColor = Bg,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    topBar = { TopBar(compact = true, startSafeInset = false, narrow = true) },
+                    topBar = { if (!hideNav) TopBar(compact = true, startSafeInset = false, narrow = true) },
                     snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
                 ) { pad ->
                     Box(Modifier.padding(pad).windowInsetsPadding(rightInsets).fillMaxSize()) {

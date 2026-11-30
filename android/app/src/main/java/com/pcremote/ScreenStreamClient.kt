@@ -100,6 +100,7 @@ class ScreenStreamClient(
 
     fun isRunning(): Boolean = job?.isActive == true
 
+    @Synchronized
     fun start(host: String, port: Int, fp: String, deviceId: String, token: String, preferWifiBind: Boolean = true) {
         stop(clearFrame = false)
         if (host.isBlank() || deviceId.isBlank() || token.isBlank()) return
@@ -117,6 +118,7 @@ class ScreenStreamClient(
         }
     }
 
+    @Synchronized
     fun stop(clearFrame: Boolean = true) {
         gen.incrementAndGet()
         job?.cancel()
