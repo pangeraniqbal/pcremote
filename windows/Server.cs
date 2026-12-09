@@ -110,7 +110,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "17.2";
+    public const string AppVersion = "17.3";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -130,6 +130,8 @@ sealed class RemoteServer : IDisposable
     readonly SemaphoreSlim mixerWake = new(0, 1);
     readonly CancellationTokenSource cts = new();
     readonly object netGate = new();
+    readonly object soundChainGate = new();
+    Task soundChain = Task.CompletedTask;
     CancellationTokenSource netCts = new();
     long lastNetResetTick;
     volatile UdpClient? activeUdp;
@@ -157,6 +159,17 @@ sealed class RemoteServer : IDisposable
 
     void OnSoundState(bool playing, string id, string name, int durMs) =>
         Broadcast(new { t = "sound.state", playing, id, name, durMs });
+
+    void EnqueueSound(Func<Task> work)
+    {
+        lock (soundChainGate)
+        {
+            soundChain = soundChain.ContinueWith(async _ =>
+            {
+                try { await work(); } catch { }
+            }, TaskScheduler.Default).Unwrap();
+        }
+    }
 
     CancellationToken CurrentNetToken()
     {
@@ -349,6 +362,13 @@ sealed class RemoteServer : IDisposable
 
                 tcp.NoDelay = true;
                 tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                try
+                {
+                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 15);
+                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+                }
+                catch { }
                 string ip = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "";
 
                 using var ssl = new SslStream(tcp.GetStream(), false);
@@ -409,7 +429,7 @@ sealed class RemoteServer : IDisposable
         clients[c.Id] = c;
         try
         {
-            var buf = new byte[8192];
+            var buf = new byte[32768];
             using var ms = new MemoryStream();
             while (ws.State == WebSocketState.Open)
             {
@@ -419,16 +439,19 @@ sealed class RemoteServer : IDisposable
                 {
                     r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), cts.Token);
                     if (r.MessageType == WebSocketMessageType.Close) return;
+                    Volatile.Write(ref c.LastWsSeen, Environment.TickCount64);
                     ms.Write(buf, 0, r.Count);
                     if (ms.Length > (c.Authed ? 8 * 1024 * 1024 : 65536)) return;
                 } while (!r.EndOfMessage);
 
-                Volatile.Write(ref c.LastWsSeen, Environment.TickCount64);
                 if (r.MessageType != WebSocketMessageType.Text) continue;
                 try { await Dispatch(c, ms.GetBuffer().AsMemory(0, (int)ms.Length)); }
                 catch (JsonException) { }                       // pesan rusak: abaikan, jangan putus
                 catch (WebSocketException) { return; }
-                catch (ObjectDisposedException) { return; }
+                catch (ObjectDisposedException)
+                {
+                    if (Volatile.Read(ref c.Closed) != 0 || ws.State != WebSocketState.Open) return;
+                }
                 catch { }
             }
         }
@@ -443,11 +466,11 @@ sealed class RemoteServer : IDisposable
     {
         if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(msg);
-        if (!await c.SendLock.WaitAsync(4000)) { Kill(c); return; }
+        if (!await c.SendLock.WaitAsync(8000)) { Kill(c); return; }
         try
         {
             if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
-            using var to = new CancellationTokenSource(4000);
+            using var to = new CancellationTokenSource(8000);
             await c.Ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, to.Token);
         }
         catch { Kill(c); }
@@ -865,15 +888,37 @@ sealed class RemoteServer : IDisposable
                 break;
             }
             case "macro.run":
-                if (r.TryGetProperty("steps", out var steps))
+                if (r.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array)
                 {
                     var mid = J.Str(r, "id") ?? "";
                     var mname = J.Str(r, "name") ?? "Macro";
-                    macros.Run(
-                        mid, mname, steps, J.Int(r, "repeat", 1),
-                        st => Broadcast(MacroMsg(st)),
-                        msg => _ = SendAsync(c, new { t = "err", msg })
-                    );
+                    int mrep = J.Int(r, "repeat", 1);
+                    bool hasSound = false;
+                    foreach (var stEl in steps.EnumerateArray())
+                    {
+                        if (J.Str(stEl, "k") == "sound") { hasSound = true; break; }
+                    }
+                    if (hasSound)
+                    {
+                        var clonedSteps = steps.Clone();
+                        EnqueueSound(() =>
+                        {
+                            macros.Run(
+                                mid, mname, clonedSteps, mrep,
+                                st => Broadcast(MacroMsg(st)),
+                                msg => _ = SendAsync(c, new { t = "err", msg })
+                            );
+                            return Task.CompletedTask;
+                        });
+                    }
+                    else
+                    {
+                        macros.Run(
+                            mid, mname, steps, mrep,
+                            st => Broadcast(MacroMsg(st)),
+                            msg => _ = SendAsync(c, new { t = "err", msg })
+                        );
+                    }
                 }
                 break;
             case "macro.cancel":
@@ -881,15 +926,18 @@ sealed class RemoteServer : IDisposable
                 Broadcast(MacroMsg(new MacroState(false, "", "", 0, 0, 0, 0, "")));
                 break;
 
-            // ---- soundboard (klip audio macro)
+            // ---- soundboard (klip audio macro — diproses antrean FIFO background agar ReceiveAsync tidak pernah terhenti)
             case "sound.upload":
             {
                 var sid = J.Str(r, "id") ?? "";
                 var ext = J.Str(r, "ext") ?? "mp3";
                 var b64 = J.Str(r, "data") ?? "";
-                var (ok, err) = Soundboard.Save(sid, ext, b64);
-                if (ok) _ = SendAsync(c, new { t = "sound.saved", id = sid });
-                else if (err != null) _ = SendAsync(c, new { t = "err", msg = err });
+                EnqueueSound(async () =>
+                {
+                    var (ok, err) = Soundboard.Save(sid, ext, b64);
+                    if (ok) await SendAsync(c, new { t = "sound.saved", id = sid });
+                    else if (err != null) await SendAsync(c, new { t = "err", msg = err });
+                });
                 break;
             }
             case "sound.play":
@@ -897,10 +945,10 @@ sealed class RemoteServer : IDisposable
                 var sid = J.Str(r, "id") ?? "";
                 int vol = J.Int(r, "vol", 100);
                 var sname = J.Str(r, "name");
-                _ = Task.Run(() =>
+                EnqueueSound(async () =>
                 {
                     var (ok, err) = Soundboard.Play(sid, vol, sname);
-                    if (!ok && err != null) _ = SendAsync(c, new { t = "err", msg = err });
+                    if (!ok && err != null) await SendAsync(c, new { t = "err", msg = err });
                 });
                 break;
             }
@@ -1054,7 +1102,7 @@ sealed class RemoteServer : IDisposable
             {
                 long now = Environment.TickCount64;
                 foreach (var c in clients.Values)
-                    if (now - Volatile.Read(ref c.LastWsSeen) > ((c.Authed || c.IsScreen || c.IsAudio) ? 22000 : 7000))
+                    if (now - Volatile.Read(ref c.LastWsSeen) > ((c.Authed || c.IsScreen || c.IsAudio) ? 35000 : 10000))
                         Kill(c);
 
                 if (!clients.Values.Any(c => c.Authed)) { lastM = null; lastA = null; lastAct = null; continue; }

@@ -149,7 +149,7 @@ static class UiShape
     }
 }
 
-/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v17.2) + ikon system tray.</summary>
+/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v17.3) + ikon system tray.</summary>
 sealed class MainForm : Form
 {
     static readonly Color Bg = Color.FromArgb(19, 20, 23);
@@ -234,7 +234,7 @@ sealed class MainForm : Form
         };
         verBadge.Controls.Add(new Label
         {
-            Text = "v17.2", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+            Text = "v17.3", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI Semibold", 8.2f), ForeColor = Muted, BackColor = Panel,
         });
         status.AutoSize = false;
@@ -366,7 +366,7 @@ sealed class MainForm : Form
 
         // ---- System Tray
         tray.Icon = Icon;
-        tray.Text = "PC Remote v17.2";
+        tray.Text = "PC Remote v17.3";
         tray.Visible = true;
         var menu = new ContextMenuStrip();
         menu.Items.Add("Buka", null, (_, _) => ShowWindow());
@@ -498,7 +498,7 @@ sealed class MainForm : Form
         var names = server.ConnectedNames();
         status.Text = names.Count > 0 ? "●  " + string.Join(", ", names) : "●  Siap";
         status.ForeColor = names.Count > 0 ? Good : Muted;
-        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v17.2";
+        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v17.3";
         var p = pin.Pin;
         pinLabel.Text = p.Length == 6 ? p.Insert(3, " ") : p;
         UpdateAddr();

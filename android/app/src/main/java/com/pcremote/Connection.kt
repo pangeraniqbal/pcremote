@@ -83,10 +83,11 @@ class PinTrust(expected: String?) : X509TrustManager {
 
 class Opened(val res: Open, val ws: WebSocket, val trust: PinTrust)
 
-/** Mematikan Nagle's algorithm (TCP_NODELAY) + IPTOS_LOWDELAY agar input tidak tertahan 40-200 ms. */
+/** Mematikan Nagle's algorithm (TCP_NODELAY) + SO_KEEPALIVE + IPTOS_LOWDELAY agar input instan & tahan jeda Wi-Fi. */
 private class NoDelaySocketFactory(private val base: SocketFactory) : SocketFactory() {
     private fun tune(s: Socket): Socket = s.apply {
         runCatching { tcpNoDelay = true }
+        runCatching { keepAlive = true }
         runCatching { trafficClass = 0x10 }
     }
     override fun createSocket(): Socket = tune(base.createSocket())
@@ -130,9 +131,9 @@ class ConnectionManager(
 
     private fun buildBaseClient(): OkHttpClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 })
-        .pingInterval(10, TimeUnit.SECONDS)
-        .connectTimeout(3500, TimeUnit.MILLISECONDS)
-        .writeTimeout(4000, TimeUnit.MILLISECONDS)
+        .connectTimeout(4000, TimeUnit.MILLISECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(15000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
@@ -347,7 +348,7 @@ class ConnectionManager(
         }
     }
 
-    /** Verifikasi cepat (2.2 dtk) bahwa socket kontrol benar-benar hidup di sisi Windows; bila zombie langsung sambung ulang otomatis. */
+    /** Verifikasi cepat (3.5 dtk) bahwa socket kontrol benar-benar hidup di sisi Windows; bila zombie langsung sambung ulang otomatis. */
     private fun verifyControlAlive() {
         val w = ws
         if (w == null) {
@@ -362,23 +363,18 @@ class ConnectionManager(
         val myGen = sessionGen.get()
         pingCheckJob?.cancel()
         pingCheckJob = scope.launch {
-            delay(2200)
+            delay(3500)
             if (sessionGen.get() == myGen && state.value is Conn.Online && ws === w && lastWsRxAt < sentAt) {
                 reconnectNow(rediscoverFirst = true)
             }
         }
     }
 
-    /** Dipanggil saat aplikasi kembali ke foreground: pastikan WebSocket tidak setengah-mati (zombie) dengan verifikasi pong 2.2 dtk. */
+    /** Dipanggil saat aplikasi kembali ke foreground: uji socket dengan ping nyata (jangan langsung putus koneksi yang masih sehat). */
     fun pingNow() {
         val w = ws
         if (state.value !is Conn.Online) return
         if (w == null) {
-            reconnectNow(rediscoverFirst = true)
-            return
-        }
-        val idle = SystemClock.elapsedRealtime() - lastWsRxAt
-        if (lastWsRxAt > 0L && idle > 9500L) {
             reconnectNow(rediscoverFirst = true)
             return
         }
@@ -468,7 +464,7 @@ class ConnectionManager(
                     curUdpKey = r.udpKey
                     serverVer.value = r.ver
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v17.2")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v17.3")
                     }
                     startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
                     if (audioStream.value) {
@@ -506,24 +502,33 @@ class ConnectionManager(
                                 }
                             }
                             val pinger = launch {
+                                var lastPingSentAt = 0L
+                                var missedPings = 0
                                 var stuckAudioTicks = 0
                                 var audioRestarts = 0
                                 var stuckScreenTicks = 0
                                 while (sessionGen.get() == myGen) {
-                                    delay(3000)
-                                    val idle = SystemClock.elapsedRealtime() - lastWsRxAt
-                                    if (idle > 9500L) {
-                                        // WebSocket setengah-mati (tidak ada pong/pesan 9.5 dtk): paksa sambung ulang penuh!
-                                        sock.cancel()
-                                        closed.complete(Unit)
-                                        break
+                                    delay(4000)
+                                    // Cek jawaban ping sebelumnya (berbasis jumlah ping gagal, kebal terhadap timer coalescing HyperOS/Doze)
+                                    if (lastPingSentAt > 0L) {
+                                        if (lastWsRxAt >= lastPingSentAt) {
+                                            missedPings = 0
+                                        } else {
+                                            missedPings++
+                                            if (missedPings >= 4) {
+                                                sock.cancel()
+                                                closed.complete(Unit)
+                                                break
+                                            }
+                                        }
                                     }
+                                    lastPingSentAt = SystemClock.elapsedRealtime()
                                     if (!sock.send("{\"t\":\"ping\"}")) {
                                         sock.cancel()
                                         closed.complete(Unit)
                                         break
                                     }
-                                    // Watchdog Speaker HP: coba restart player di Dispatchers.IO; bila masih macet 2x -> sambung ulang sesi penuh!
+                                    // Watchdog Speaker HP: pulihkan player audio dulu tanpa memutus koneksi kontrol yang masih sehat
                                     if (audioStream.value && audioStreamMode.value.isEmpty()) {
                                         stuckAudioTicks++
                                         audioPlayer.nudgeRegister()
@@ -531,8 +536,8 @@ class ConnectionManager(
                                         if (stuckAudioTicks >= 2) {
                                             stuckAudioTicks = 0
                                             audioRestarts++
-                                            if (audioRestarts >= 2) {
-                                                // Sesi atau rute rusak: sambung ulang sesi penuh agar udpSid/udpKey & HTTP engine segar kembali
+                                            if (audioRestarts >= 4) {
+                                                // Sesi atau rute benar-benar macet (~32 dtk): sambung ulang sesi penuh agar udpSid/udpKey segar
                                                 sock.cancel()
                                                 closed.complete(Unit)
                                                 break
@@ -550,17 +555,17 @@ class ConnectionManager(
                                         stuckAudioTicks = 0
                                         audioRestarts = 0
                                     }
-                                    // Watchdog Layar PC: pastikan stream terhubung bila diaktifkan; bila macet lama -> restart / sambung ulang penuh
+                                    // Watchdog Layar PC: restart stream layar bila macet tanpa mengganggu tombol kontrol; eskalasi hanya jika gagal > 32 dtk
                                     if (screenStream.value && !screenClient.connected.value) {
                                         stuckScreenTicks++
-                                        if (stuckScreenTicks == 2 || !screenClient.isRunning()) {
+                                        if (stuckScreenTicks == 2 || stuckScreenTicks == 5 || !screenClient.isRunning()) {
                                             val hSnap = cur.host; val pSnap = cur.port; val fSnap = cur.fp; val tSnap = cur.token
                                             streamExec.execute {
                                                 if (sessionGen.get() == myGen && screenStream.value) {
                                                     screenClient.start(hSnap, pSnap, fSnap, id, tSnap, preferWifiBind = lastGoodWifiBind)
                                                 }
                                             }
-                                        } else if (stuckScreenTicks >= 4) {
+                                        } else if (stuckScreenTicks >= 8) {
                                             stuckScreenTicks = 0
                                             sock.cancel()
                                             closed.complete(Unit)
@@ -1092,7 +1097,11 @@ class ConnectionManager(
             .put("data", pair.second)
             .toString()
         val ok = w.send(payload)
-        if (ok) pcSounds.add(id)
+        if (ok) {
+            pcSounds.add(id)
+        } else if (state.value is Conn.Online) {
+            reconnectNow(rediscoverFirst = false)
+        }
         return ok
     }
 

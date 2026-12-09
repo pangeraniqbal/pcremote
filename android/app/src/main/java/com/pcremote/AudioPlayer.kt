@@ -36,6 +36,7 @@ import javax.net.ssl.TrustManager
 private class FastAudioSocketFactory(private val base: SocketFactory) : SocketFactory() {
     private fun tune(s: Socket): Socket = s.apply {
         runCatching { tcpNoDelay = true }
+        runCatching { keepAlive = true }
         runCatching { trafficClass = 0xB8 }
         runCatching { receiveBufferSize = 131072 }
     }
@@ -198,9 +199,9 @@ class PhoneAudioPlayer(private val ctx: Context) {
             .socketFactory(FastAudioSocketFactory(rawFactory))
             .sslSocketFactory(sc.socketFactory, trust)
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .writeTimeout(4000, TimeUnit.MILLISECONDS)
-            .pingInterval(10, TimeUnit.SECONDS)
+            .connectTimeout(4000, TimeUnit.MILLISECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(8000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -282,18 +283,28 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
             try {
                 var lastPingAt = SystemClock.elapsedRealtime()
+                var lastPingSentAt = 0L
+                var missedPings = 0
                 while (running && wsFallbackActive && gen.get() == myGen && !closed.get()) {
                     synchronized(done) {
                         if (!closed.get()) done.wait(1000)
                     }
                     if (!running || !wsFallbackActive || gen.get() != myGen || closed.get()) break
                     val now = SystemClock.elapsedRealtime()
-                    if (now - lastRxAt.get() > 10_000L) {
-                        sock.cancel()
-                        break
-                    }
                     if (now - lastPingAt >= 4000L) {
+                        if (lastPingSentAt > 0L) {
+                            if (lastRxAt.get() >= lastPingSentAt) {
+                                missedPings = 0
+                            } else {
+                                missedPings++
+                                if (missedPings >= 4) {
+                                    sock.cancel()
+                                    break
+                                }
+                            }
+                        }
                         lastPingAt = now
+                        lastPingSentAt = now
                         if (!sock.send("{\"t\":\"ping\"}")) {
                             sock.cancel()
                             break

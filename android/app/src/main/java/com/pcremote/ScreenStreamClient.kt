@@ -45,6 +45,7 @@ data class ScreenFrame(
 private class FastScreenSocketFactory(private val base: SocketFactory) : SocketFactory() {
     private fun tune(s: Socket): Socket = s.apply {
         runCatching { tcpNoDelay = true }
+        runCatching { keepAlive = true }
         runCatching { receiveBufferSize = 524288 }
     }
     override fun createSocket(): Socket = tune(base.createSocket())
@@ -91,9 +92,9 @@ class ScreenStreamClient(
             .socketFactory(FastScreenSocketFactory(rawFactory))
             .sslSocketFactory(sc.socketFactory, trust)
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .writeTimeout(4000, TimeUnit.MILLISECONDS)
-            .pingInterval(10, TimeUnit.SECONDS)
+            .connectTimeout(4000, TimeUnit.MILLISECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(8000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -294,13 +295,23 @@ class ScreenStreamClient(
 
                 coroutineScope {
                     val pinger = launch {
+                        var lastPingSentAt = 0L
+                        var missedPings = 0
                         while (true) {
                             delay(4000)
-                            if (SystemClock.elapsedRealtime() - lastRxAt > 10_000L) {
-                                sock.cancel()
-                                closed.complete(Unit)
-                                break
+                            if (lastPingSentAt > 0L) {
+                                if (lastRxAt >= lastPingSentAt) {
+                                    missedPings = 0
+                                } else {
+                                    missedPings++
+                                    if (missedPings >= 4) {
+                                        sock.cancel()
+                                        closed.complete(Unit)
+                                        break
+                                    }
+                                }
                             }
+                            lastPingSentAt = SystemClock.elapsedRealtime()
                             if (!sock.send("{\"t\":\"ping\"}")) {
                                 sock.cancel()
                                 closed.complete(Unit)

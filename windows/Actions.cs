@@ -263,7 +263,11 @@ sealed class MacroRunner
 
     public void Cancel()
     {
-        cts?.Cancel();
+        var prev = Interlocked.Exchange(ref cts, null);
+        if (prev != null)
+        {
+            try { prev.Cancel(); } catch { }
+        }
         Soundboard.StopAll();
     }
 
@@ -297,7 +301,11 @@ sealed class MacroRunner
         repeat = Math.Clamp(repeat, 1, 50);
 
         var local = new CancellationTokenSource();
-        Interlocked.Exchange(ref cts, local)?.Cancel();
+        var prev = Interlocked.Exchange(ref cts, local);
+        if (prev != null)
+        {
+            try { prev.Cancel(); } catch { }
+        }
         var ct = local.Token;
 
         _ = Task.Run(async () =>
@@ -345,7 +353,7 @@ sealed class MacroRunner
             catch (Exception ex) { onError("Macro gagal: " + ex.Message); }
             finally
             {
-                if (Volatile.Read(ref cts) == local)
+                if (Interlocked.CompareExchange(ref cts, null, local) == local)
                     onProgress(new MacroState(false, "", "", 0, 0, 0, 0, ""));
                 try { local.Dispose(); } catch { }
             }

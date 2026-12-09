@@ -214,16 +214,22 @@ fun SettingsPage(onBack: () -> Unit) {
     }
 
     val trackpadCard: @Composable () -> Unit = {
+        var sensDrag by remember { mutableStateOf<Float?>(null) }
+        val shownSens = sensDrag ?: sens
         SettingsCard(title = "Trackpad", icon = Icons.Default.TouchApp) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Kecepatan kursor", color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Text("${"%.1f".format(sens)}×", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("${"%.1f".format(shownSens)}×", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
                 CleanSlider(
-                    value = sens,
+                    value = shownSens,
                     valueRange = 0.5f..3.5f,
-                    onValueChange = { v -> scope.launch { Core.store.setPad(v, natural) } },
+                    onValueChange = { v -> sensDrag = v },
+                    onValueChangeFinished = {
+                        sensDrag?.let { v -> scope.launch { Core.store.setPad(v, natural) } }
+                        sensDrag = null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -291,7 +297,7 @@ fun SettingsPage(onBack: () -> Unit) {
         ) {
             Icon(Icons.Default.Info, null, tint = Muted, modifier = Modifier.size(18.dp))
             Text("Versi", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("PC Remote v17.2", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("PC Remote v17.3", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 
