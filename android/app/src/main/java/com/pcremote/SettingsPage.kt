@@ -77,6 +77,13 @@ fun SettingsPage(onBack: () -> Unit) {
     val st by Core.conn.state.collectAsStateWithLifecycle()
     val pcName by Core.conn.serverName.collectAsStateWithLifecycle()
     val pcVer by Core.conn.serverVer.collectAsStateWithLifecycle()
+    val udpMouse by Core.conn.udpMouseReady.collectAsStateWithLifecycle()
+    val spkOn by Core.conn.audioStream.collectAsStateWithLifecycle()
+    val spkMode by Core.conn.audioStreamMode.collectAsStateWithLifecycle()
+    val scrOn by Core.conn.screenStream.collectAsStateWithLifecycle()
+    val scrH264 by Core.conn.screenIsH264.collectAsStateWithLifecycle()
+    val scrMode by Core.conn.screenServerMode.collectAsStateWithLifecycle()
+    val scrFps by Core.conn.screenFps.collectAsStateWithLifecycle()
     val apps by Core.store.apps.collectAsStateWithLifecycle(initialValue = emptyList())
     val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
     val hotkeys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -182,6 +189,32 @@ fun SettingsPage(onBack: () -> Unit) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (st is Conn.Online) {
+                        val diag = buildString {
+                            append("Mouse: ")
+                            append(if (udpMouse) "UDP" else "TCP")
+                            if (scrOn) {
+                                val label = scrMode.ifBlank { if (scrH264) "H.264" else "JPEG" }
+                                append(" · Layar: $label")
+                                if (scrFps > 0) append(" ${scrFps}fps")
+                            }
+                            if (spkOn) {
+                                val am = when (spkMode) {
+                                    "udp" -> "Opus UDP"
+                                    "ws" -> "Opus WS"
+                                    else -> "Menghubungkan…"
+                                }
+                                append(" · Audio: $am")
+                            }
+                        }
+                        Text(
+                            diag,
+                            color = if (!udpMouse) Danger else Muted,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -297,7 +330,7 @@ fun SettingsPage(onBack: () -> Unit) {
         ) {
             Icon(Icons.Default.Info, null, tint = Muted, modifier = Modifier.size(18.dp))
             Text("Versi", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("PC Remote v18.0", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("PC Remote v18.1", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 

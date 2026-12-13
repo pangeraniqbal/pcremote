@@ -62,10 +62,10 @@ class PhoneAudioPlayer(private val ctx: Context) {
     companion object {
         private const val SLOTS = 128
         private const val SLOT_MASK = SLOTS - 1
-        private const val PCM_MIN_PREBUF = 6    // 6 x 5 ms = 30 ms
-        private const val PCM_MAX_PREBUF = 14   // 14 x 5 ms = 70 ms
-        private const val OPUS_MIN_PREBUF = 3   // 3 x 10 ms = 30 ms
-        private const val OPUS_MAX_PREBUF = 7   // 7 x 10 ms = 70 ms
+        private const val PCM_MIN_PREBUF = 8    // 8 x 5 ms = 40 ms
+        private const val PCM_MAX_PREBUF = 18   // 18 x 5 ms = 90 ms
+        private const val OPUS_MIN_PREBUF = 5   // 5 x 10 ms = 50 ms (tahan burst Wi-Fi & Bluetooth A2DP)
+        private const val OPUS_MAX_PREBUF = 12  // 12 x 10 ms = 120 ms (adaptif saat Wi-Fi padat)
     }
 
     private val lock = Object()
@@ -355,6 +355,14 @@ class PhoneAudioPlayer(private val ctx: Context) {
         if (isOpus) {
             if (field12 !in 120..1920 || len !in 1..1024) return false
             enqueue(seq = seq, sr = 48000, isOpus = true, frameSamples = field12, data = pkt, offset = 16, len = len)
+            // Ekstrak RED piggyback frame N-1 bila ada: pulihkan kehilangan 1 paket Wi-Fi secara 100% lossless!
+            val redOff = 16 + len
+            if (seq > 1L && redOff + 2 < totalLen) {
+                val prevLen = bb.getShort(redOff).toInt() and 0xFFFF
+                if (prevLen in 1..1024 && redOff + 2 + prevLen <= totalLen) {
+                    enqueueIfMissing(seq = seq - 1L, sr = 48000, isOpus = true, frameSamples = field12, data = pkt, offset = redOff + 2, len = prevLen)
+                }
+            }
             return true
         } else {
             val sr = field12 * 100
@@ -413,6 +421,22 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 }
             }
             val idx = (seq and SLOT_MASK.toLong()).toInt()
+            System.arraycopy(data, offset, slotBuf[idx], 0, len)
+            slotLen[idx] = len
+            slotRate[idx] = sr
+            slotIsOpus[idx] = isOpus
+            slotFrames[idx] = frameSamples
+            slotSeq[idx] = seq
+            lock.notify()
+        }
+    }
+
+    /** Memulihkan frame N-1 dari trailer RED hanya bila slot seq tersebut belum terisi dan belum lewat playSeq. */
+    private fun enqueueIfMissing(seq: Long, sr: Int, isOpus: Boolean, frameSamples: Int, data: ByteArray, offset: Int, len: Int) {
+        synchronized(lock) {
+            if (!haveSeq || curIsOpus != isOpus || seq < playSeq) return
+            val idx = (seq and SLOT_MASK.toLong()).toInt()
+            if (slotSeq[idx] == seq) return
             System.arraycopy(data, offset, slotBuf[idx], 0, len)
             slotLen[idx] = len
             slotRate[idx] = sr
@@ -573,7 +597,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
     private fun buildTrack(sr: Int): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        val targetBuf = maxOf(minBuf, sr * 4 * 60 / 1000) // ~60 ms FastMixer buffer
+        val targetBuf = maxOf(minBuf, sr * 4 * 80 / 1000) // ~80 ms FastMixer buffer tahan jitter Wi-Fi & burst BT
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -685,7 +709,6 @@ class PhoneAudioPlayer(private val ctx: Context) {
         var curRate = 0
         val opusDec = runCatching { OpusDecoder(48000, 2) }.getOrNull()
         val opusInBuf = ByteArray(1024)
-        val fecInBuf = ByteArray(1024)
         val opusShorts = ShortArray(1920 * 2)
         val outBuf = ByteArray(4096)
         var lastPcmLen = 1920
@@ -701,7 +724,6 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 var gotRate = curRate
                 var gotOpus = false
                 var gotFrames = 480
-                var fecLen = 0
                 var ahead = 0
                 var curTarget = OPUS_MIN_PREBUF
                 var waitOnly = false
@@ -719,7 +741,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     val pktMs = if (curIsOpus) 10L else 5L
                     if (!primed) {
                         val ready = (maxSeq - playSeq + 1).toInt()
-                        val maxWaitMs = (targetPrebuf * pktMs + 25L).coerceIn(45L, 110L)
+                        val maxWaitMs = (targetPrebuf * pktMs + 35L).coerceIn(60L, 160L)
                         if (ready < targetPrebuf && now - firstArrivalAt < maxWaitMs) {
                             lock.wait(5)
                             waitOnly = true
@@ -730,15 +752,15 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         lastPktAt = now
                     }
 
-                    // Jika lancar selama 20 detik tanpa glitch, turunkan target prebuffer perlahan kembali ke 30 ms
-                    if (targetPrebuf > minPre && now - lastGlitchAt > 20_000L) {
+                    // Jika lancar selama 25 detik tanpa glitch, turunkan target prebuffer perlahan kembali ke 50 ms
+                    if (targetPrebuf > minPre && now - lastGlitchAt > 25_000L) {
                         targetPrebuf--
                         lastGlitchAt = now
                     }
                     curTarget = targetPrebuf
 
                     ahead = (maxSeq - playSeq).toInt()
-                    val maxLead = if (curIsOpus) curTarget + 12 else curTarget + 24
+                    val maxLead = if (curIsOpus) curTarget + 14 else curTarget + 26
                     if (ahead > maxLead) {
                         playSeq = maxSeq - curTarget
                         ahead = curTarget
@@ -757,7 +779,8 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         ahead = (maxSeq - playSeq).toInt()
                         lastPktAt = now
                     } else if (ahead > 0) {
-                        val waitRetx = if (curIsOpus) (if (ahead <= 2) 16L else 10L) else (if (ahead <= 4) 18L else 10L)
+                        // Tunggu sebentar agar paket N+1 (berisi RED lossless N!) atau retransmisi Wi-Fi sempat masuk
+                        val waitRetx = if (curIsOpus) (if (ahead <= 3) 22L else 12L) else (if (ahead <= 4) 18L else 10L)
                         lock.wait(waitRetx)
                         if (slotSeq[idx] == playSeq) {
                             gotLen = slotLen[idx]
@@ -772,14 +795,6 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         } else if (maxSeq >= playSeq) {
                             playSeq++
                             lostPkt = true
-                            // Intip paket berikutnya untuk Opus In-Band FEC bila sudah tiba di jitter buffer!
-                            if (curIsOpus) {
-                                val nextIdx = (playSeq and SLOT_MASK.toLong()).toInt()
-                                if (slotSeq[nextIdx] == playSeq && slotIsOpus[nextIdx] && slotLen[nextIdx] in 1..1024) {
-                                    fecLen = slotLen[nextIdx]
-                                    System.arraycopy(slotBuf[nextIdx], 0, fecInBuf, 0, fecLen)
-                                }
-                            }
                             noteGlitchLocked(SystemClock.uptimeMillis())
                         } else {
                             waitOnly = true
@@ -799,9 +814,9 @@ class PhoneAudioPlayer(private val ctx: Context) {
                             lastPktAt = tNow
                         } else {
                             val silentMs = tNow - lastPktAt
-                            if (silentMs >= 220L) {
+                            if (silentMs >= 450L) {
                                 streamIdle = true
-                            } else if (silentMs >= 45L && track != null) {
+                            } else if (silentMs >= 75L && track != null) {
                                 lostPkt = true
                                 noteGlitchLocked(tNow)
                             } else {
@@ -866,18 +881,10 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     t.write(outBuf, 0, writeLen, AudioTrack.WRITE_BLOCKING)
                 } else if (lostPkt && track != null && curRate > 0) {
                     if (lastWasOpus && opusDec != null) {
-                        // Recovery kelas studio: Opus In-Band FEC bila paket berikutnya sudah tiba, fallback True Opus PLC!
-                        var recovered = 0
-                        if (fecLen > 0) {
-                            recovered = runCatching {
-                                opusDec.decode(fecInBuf, 0, fecLen, opusShorts, 0, lastOpusFrames, true)
-                            }.getOrDefault(0)
-                        }
-                        if (recovered <= 0) {
-                            recovered = runCatching {
-                                opusDec.decode(null, 0, 0, opusShorts, 0, lastOpusFrames, false)
-                            }.getOrDefault(0)
-                        }
+                        // True Opus PLC (untuk kasus jarang 2+ paket hilang beruntun di luar jangkauan RED)
+                        val recovered = runCatching {
+                            opusDec.decode(null, 0, 0, opusShorts, 0, lastOpusFrames, false)
+                        }.getOrDefault(0)
                         if (recovered > 0 && recovered * 4 <= outBuf.size - 8) {
                             val plcLen = shortsToLeBytes(opusShorts, recovered, outBuf)
                             lastPcmLen = plcLen

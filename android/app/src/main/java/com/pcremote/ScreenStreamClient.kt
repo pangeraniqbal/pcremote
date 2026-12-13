@@ -78,6 +78,8 @@ class ScreenStreamClient(
     val isH264 = MutableStateFlow(false)
     val hasVideoFrame = MutableStateFlow(false)
     val videoSize = MutableStateFlow(Pair(1920, 1080))
+    val fps = MutableStateFlow(0)
+    val serverMode = MutableStateFlow("")
 
     private class JpegPkt(val w: Int, val h: Int, val seq: Long, val data: ByteArray)
     private class H264Pkt(val w: Int, val h: Int, val seq: Long, val isIdr: Boolean, val data: ByteArray)
@@ -239,6 +241,8 @@ class ScreenStreamClient(
             frame.value = null
             isH264.value = false
             hasVideoFrame.value = false
+            fps.value = 0
+            serverMode.value = ""
             cachedSps = null
             cachedPps = null
         }
@@ -391,14 +395,71 @@ class ScreenStreamClient(
         val bufInfo = MediaCodec.BufferInfo()
         var ptsUs = 0L
         var consecErrors = 0
+        var fpsCount = 0
+        var fpsWindowStart = SystemClock.elapsedRealtime()
+        var ackCounter = 0
+
+        fun drainOutputs(mc: MediaCodec, pktW: Int, pktH: Int, firstTimeoutUs: Long): Boolean {
+            var latestOutIdx = -1
+            var timeoutUs = firstTimeoutUs
+            while (true) {
+                val outIdx = mc.dequeueOutputBuffer(bufInfo, timeoutUs)
+                timeoutUs = 0L
+                if (outIdx >= 0) {
+                    if (latestOutIdx >= 0) {
+                        mc.releaseOutputBuffer(latestOutIdx, false)
+                    }
+                    latestOutIdx = outIdx
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val of = runCatching { mc.outputFormat }.getOrNull()
+                    if (of != null) {
+                        val ow = if (of.containsKey("crop-right") && of.containsKey("crop-left")) {
+                            of.getInteger("crop-right") - of.getInteger("crop-left") + 1
+                        } else {
+                            pktW
+                        }
+                        val oh = if (of.containsKey("crop-bottom") && of.containsKey("crop-top")) {
+                            of.getInteger("crop-bottom") - of.getInteger("crop-top") + 1
+                        } else {
+                            pktH
+                        }
+                        if (ow in 64..4096 && oh in 64..4096) {
+                            videoSize.value = Pair(ow, oh)
+                        }
+                    }
+                } else {
+                    break
+                }
+            }
+            if (latestOutIdx >= 0) {
+                mc.releaseOutputBuffer(latestOutIdx, true)
+                if (!hasVideoFrame.value) hasVideoFrame.value = true
+                fpsCount++
+                val nowMs = SystemClock.elapsedRealtime()
+                val elapsed = nowMs - fpsWindowStart
+                if (elapsed >= 1000L) {
+                    fps.value = ((fpsCount * 1000L) / elapsed).toInt()
+                    fpsCount = 0
+                    fpsWindowStart = nowMs
+                }
+                return true
+            }
+            return false
+        }
 
         try {
             while (decoding) {
+                var moreQueued = false
                 val pkt = synchronized(h264QueueLock) {
                     while (decoding && h264Queue.isEmpty()) {
                         h264QueueLock.wait(250)
                     }
-                    if (!decoding || h264Queue.isEmpty()) null else h264Queue.removeFirst()
+                    if (!decoding || h264Queue.isEmpty()) null
+                    else {
+                        val p = h264Queue.removeFirst()
+                        moreQueued = h264Queue.isNotEmpty()
+                        p
+                    }
                 } ?: continue
 
                 if (h264SessionFailed) continue
@@ -439,7 +500,13 @@ class ScreenStreamClient(
                             }
                         }
 
-                        val inIdx = mc.dequeueInputBuffer(15_000L)
+                        // Kuras output siap secara non-blocking SEBELUM mengisi input baru (bebas stall 10 ms!)
+                        if (drainOutputs(mc, pkt.w, pkt.h, 0L)) {
+                            consecErrors = 0
+                            decodedOk = true
+                        }
+
+                        val inIdx = mc.dequeueInputBuffer(8_000L)
                         if (inIdx >= 0) {
                             val inBuf = mc.getInputBuffer(inIdx)
                             if (inBuf != null && inBuf.capacity() >= payloadLen) {
@@ -454,41 +521,8 @@ class ScreenStreamClient(
                             }
                         }
 
-                        // Kuras semua output buffer & render hanya frame paling segar langsung ke TextureView GPU!
-                        var latestOutIdx = -1
-                        var timeoutUs = 10_000L
-                        while (true) {
-                            val outIdx = mc.dequeueOutputBuffer(bufInfo, timeoutUs)
-                            timeoutUs = 0L
-                            if (outIdx >= 0) {
-                                if (latestOutIdx >= 0) {
-                                    mc.releaseOutputBuffer(latestOutIdx, false)
-                                }
-                                latestOutIdx = outIdx
-                            } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                                val of = runCatching { mc.outputFormat }.getOrNull()
-                                if (of != null) {
-                                    val ow = if (of.containsKey("crop-right") && of.containsKey("crop-left")) {
-                                        of.getInteger("crop-right") - of.getInteger("crop-left") + 1
-                                    } else {
-                                        pkt.w
-                                    }
-                                    val oh = if (of.containsKey("crop-bottom") && of.containsKey("crop-top")) {
-                                        of.getInteger("crop-bottom") - of.getInteger("crop-top") + 1
-                                    } else {
-                                        pkt.h
-                                    }
-                                    if (ow in 64..4096 && oh in 64..4096) {
-                                        videoSize.value = Pair(ow, oh)
-                                    }
-                                }
-                            } else {
-                                break
-                            }
-                        }
-                        if (latestOutIdx >= 0) {
-                            mc.releaseOutputBuffer(latestOutIdx, true)
-                            if (!hasVideoFrame.value) hasVideoFrame.value = true
+                        // Tunggu maks 2 ms hanya jika antrean kosong; bila paket berikut sudah tiba, lanjut 0 ms!
+                        if (drainOutputs(mc, pkt.w, pkt.h, if (moreQueued) 0L else 2_000L)) {
                             consecErrors = 0
                             decodedOk = true
                         }
@@ -507,7 +541,10 @@ class ScreenStreamClient(
                     requestIdrNow()
                 }
                 if (decoding && (decodedOk || !needFallback)) {
-                    activeWs?.send("{\"t\":\"s.ack\",\"s\":${pkt.seq}}")
+                    ackCounter++
+                    if (pkt.isIdr || (ackCounter and 1) == 0) {
+                        activeWs?.send("{\"t\":\"s.ack\",\"s\":${pkt.seq}}")
+                    }
                 }
             }
         } catch (_: InterruptedException) {
@@ -521,6 +558,8 @@ class ScreenStreamClient(
         val pool = arrayOfNulls<Bitmap>(3)
         var slot = 0
         var localSeq = 0L
+        var fpsCount = 0
+        var fpsWindowStart = SystemClock.elapsedRealtime()
 
         try {
             while (decoding) {
@@ -560,6 +599,14 @@ class ScreenStreamClient(
                     pool[slot] = bmp
                     slot = (slot + 1) % pool.size
                     frame.value = ScreenFrame(bmp.asImageBitmap(), bmp.width, bmp.height, ++localSeq)
+                    fpsCount++
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val elapsed = nowMs - fpsWindowStart
+                    if (elapsed >= 1000L) {
+                        fps.value = ((fpsCount * 1000L) / elapsed).toInt()
+                        fpsCount = 0
+                        fpsWindowStart = nowMs
+                    }
                 }
                 if (decoding) {
                     activeWs?.send("{\"t\":\"s.ack\",\"s\":${pkt.seq}}")
@@ -606,6 +653,8 @@ class ScreenStreamClient(
                     when (o.optString("t")) {
                         "screen.ok" -> {
                             val c = o.optString("codec", "jpeg")
+                            val m = o.optString("mode", "")
+                            if (m.isNotBlank()) serverMode.value = m
                             val useH = c == "h264" && !h264SessionFailed
                             isH264.value = useH
                             if (useH) {
@@ -615,6 +664,8 @@ class ScreenStreamClient(
                             ready.complete(true)
                         }
                         "screen.codec" -> {
+                            val m = o.optString("mode", "")
+                            if (m.isNotBlank()) serverMode.value = m
                             if (o.optString("codec") == "jpeg") {
                                 isH264.value = false
                                 hasVideoFrame.value = false

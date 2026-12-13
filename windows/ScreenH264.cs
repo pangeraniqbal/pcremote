@@ -23,9 +23,12 @@ sealed class H264ScreenEngine : IDisposable
     DxMf.IDXGIOutputDuplication? dup;
     DxMf.ID3D11Texture2D? cleanTex;
     DxMf.ID3D11Texture2D? bgraTex;
+    DxMf.ID3D11Texture2D? xvpInTex;
     DxMf.ID3D11Texture2D? stagingTex;
     DxMf.ID3D11Texture2D? xvpNv12Tex;
     bool canGdiCursor;
+    IntPtr hWaitTimer;
+    bool highResWait;
 
     DxMf.IMFTransform? xvpMft;
     bool xvpProvidesSamples;
@@ -61,6 +64,10 @@ sealed class H264ScreenEngine : IDisposable
     bool disposed;
 
     public bool IsHardware => encIsHardware;
+    public bool UsesGpuPipeline => encIsHardware && encUsesGpuInput && xvpMft != null;
+    public string ModeLabel => encIsHardware
+        ? (UsesGpuPipeline ? "H.264 GPU" : "H.264 HW")
+        : "H.264 SW";
     public int Width => outW;
     public int Height => outH;
 
@@ -68,6 +75,10 @@ sealed class H264ScreenEngine : IDisposable
     {
         try
         {
+            hWaitTimer = Native.CreateWaitableTimerExW(
+                IntPtr.Zero, null, Native.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Native.TIMER_ALL_ACCESS);
+            highResWait = hWaitTimer != IntPtr.Zero;
+
             if (DxMf.MFStartup(DxMf.MF_VERSION, DxMf.MFSTARTUP_NOSOCKET) < 0) return false;
             mfStarted = true;
 
@@ -209,6 +220,7 @@ sealed class H264ScreenEngine : IDisposable
         if (d3dDev == null) return false;
         DxMf.SafeFinalRelease(ref cleanTex);
         DxMf.SafeFinalRelease(ref bgraTex);
+        DxMf.SafeFinalRelease(ref xvpInTex);
         DxMf.SafeFinalRelease(ref stagingTex);
         hasValidClean = false;
 
@@ -226,6 +238,23 @@ sealed class H264ScreenEngine : IDisposable
             MiscFlags = 0,
         };
         if (d3dDev.CreateTexture2D(ref cleanDesc, IntPtr.Zero, out cleanTex) < 0 || cleanTex == null)
+            return false;
+
+        // Tekstur input bersih khusus VideoProcessorMFT (TANPA GDI_COMPATIBLE agar tidak ditolak E_INVALIDARG di Intel Iris Xe!)
+        var xvpDesc = new DxMf.D3D11_TEXTURE2D_DESC
+        {
+            Width = (uint)srcW,
+            Height = (uint)srcH,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DxMf.DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc = new DxMf.DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = DxMf.D3D11_USAGE_DEFAULT,
+            BindFlags = DxMf.D3D11_BIND_RENDER_TARGET | DxMf.D3D11_BIND_SHADER_RESOURCE,
+            CPUAccessFlags = 0,
+            MiscFlags = 0,
+        };
+        if (d3dDev.CreateTexture2D(ref xvpDesc, IntPtr.Zero, out xvpInTex) < 0 || xvpInTex == null)
             return false;
 
         var bgraDesc = new DxMf.D3D11_TEXTURE2D_DESC
@@ -295,6 +324,18 @@ sealed class H264ScreenEngine : IDisposable
 
         if (hr < 0 || count == 0 || ppAct == IntPtr.Zero)
         {
+            if (ppAct != IntPtr.Zero) { Marshal.FreeCoTaskMem(ppAct); ppAct = IntPtr.Zero; }
+            hr = DxMf.MFTEnumEx(
+                DxMf.MFT_CATEGORY_VIDEO_ENCODER,
+                DxMf.MFT_ENUM_FLAG_HARDWARE | DxMf.MFT_ENUM_FLAG_ASYNCMFT | DxMf.MFT_ENUM_FLAG_SORTANDFILTER,
+                IntPtr.Zero,
+                ref outTypeInfo,
+                out ppAct,
+                out count);
+        }
+
+        if (hr < 0 || count == 0 || ppAct == IntPtr.Zero)
+        {
             if (ppAct != IntPtr.Zero) Marshal.FreeCoTaskMem(ppAct);
             return false;
         }
@@ -319,7 +360,7 @@ sealed class H264ScreenEngine : IDisposable
                     if (act.ActivateObject(ref iidMft, out var obj) < 0 || obj is not DxMf.IMFTransform mft)
                         continue;
 
-                    if (ConfigureEncoderMft(mft, isHardware: true, bitrate: 5_000_000))
+                    if (ConfigureEncoderMft(mft, isHardware: true, bitrate: 4_200_000))
                     {
                         try { act.DetachObject(); } catch { }
                         initialized = true;
@@ -461,14 +502,17 @@ sealed class H264ScreenEngine : IDisposable
             if (!SetCodecUInt(DxMf.CODECAPI_AVEncCommonRateControlMode, DxMf.eAVEncCommonRateControlMode_LowDelayVBR))
                 SetCodecUInt(DxMf.CODECAPI_AVEncCommonRateControlMode, DxMf.eAVEncCommonRateControlMode_CBR);
             SetCodecUInt(DxMf.CODECAPI_AVEncCommonMeanBitRate, (uint)bitrate);
-            SetCodecUInt(DxMf.CODECAPI_AVEncMPVGOPSize, 120);
+            SetCodecUInt(DxMf.CODECAPI_AVEncMPVGOPSize, 300);
         }
 
         // 4. Set Output Type (H.264) terlebih dahulu (aturan resmi MF Video Encoder MFT)
         if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_Main, bitrate))
         {
             if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_Base, bitrate))
-                return false;
+            {
+                if (!TrySetH264OutputType(mft, 0, bitrate))
+                    return false;
+            }
         }
 
         // 5. Set Input Type (NV12)
@@ -481,7 +525,7 @@ sealed class H264ScreenEngine : IDisposable
             SetCodecBool(DxMf.CODECAPI_AVLowLatencyMode, true);
             SetCodecUInt(DxMf.CODECAPI_AVEncMPVDefaultBPictureCount, 0);
             SetCodecUInt(DxMf.CODECAPI_AVEncCommonMeanBitRate, (uint)bitrate);
-            SetCodecUInt(DxMf.CODECAPI_AVEncMPVGOPSize, 120);
+            SetCodecUInt(DxMf.CODECAPI_AVEncMPVGOPSize, 300);
         }
 
         // 7. Ambil info buffer output & ekstrak SPS/PPS awal (bila sudah tersedia di output type)
@@ -519,7 +563,7 @@ sealed class H264ScreenEngine : IDisposable
             mt.SetUINT64(ref kSz, DxMf.PackU64((uint)outW, (uint)outH));
             mt.SetUINT64(ref kFps, DxMf.PackU64(60, 1));
             mt.SetUINT64(ref kPar, DxMf.PackU64(1, 1));
-            mt.SetUINT32(ref kProf, profile);
+            if (profile != 0) mt.SetUINT32(ref kProf, profile);
 
             return mft.SetOutputType(encOutId, mt, 0) >= 0;
         }
@@ -747,8 +791,8 @@ sealed class H264ScreenEngine : IDisposable
         if (now - lastBitrateAdjustTick < 2200) return;
 
         int target = encIsHardware
-            ? (rttMs < 24 ? 6_000_000 : rttMs < 55 ? 4_200_000 : 2_600_000)
-            : (rttMs < 30 ? 3_200_000 : rttMs < 65 ? 2_200_000 : 1_400_000);
+            ? (rttMs < 45 ? 4_500_000 : rttMs < 90 ? 3_000_000 : 1_800_000)
+            : (rttMs < 45 ? 2_800_000 : rttMs < 90 ? 1_800_000 : 1_200_000);
 
         if (target == curBitrate) return;
         lastBitrateAdjustTick = now;
@@ -1021,7 +1065,17 @@ sealed class H264ScreenEngine : IDisposable
     {
         outSample = null;
         outSampleRaw = IntPtr.Zero;
-        if (xvpMft == null || bgraTex == null) return false;
+        if (xvpMft == null || d3dCtx == null || bgraTex == null || xvpInTex == null) return false;
+
+        // GPU-to-GPU blit (< 0.04 ms) ke xvpInTex (MiscFlags = 0) agar VideoProcessorMFT 100% bebas E_INVALIDARG!
+        IntPtr xvpDstPtr = Marshal.GetIUnknownForObject(xvpInTex);
+        IntPtr bgraSrcPtr = Marshal.GetIUnknownForObject(bgraTex);
+        try { d3dCtx.CopyResource(xvpDstPtr, bgraSrcPtr); }
+        finally
+        {
+            Marshal.Release(bgraSrcPtr);
+            Marshal.Release(xvpDstPtr);
+        }
 
         DxMf.IMFSample? inSample = null;
         DxMf.IMFMediaBuffer? inBuf = null;
@@ -1033,7 +1087,7 @@ sealed class H264ScreenEngine : IDisposable
 
         try
         {
-            bgraPtr = Marshal.GetIUnknownForObject(bgraTex);
+            bgraPtr = Marshal.GetIUnknownForObject(xvpInTex);
             var iidTex = DxMf.IID_ID3D11Texture2D;
             if (DxMf.MFCreateDXGISurfaceBuffer(ref iidTex, bgraPtr, 0, false, out inBuf) < 0 || inBuf == null)
                 return false;
@@ -1197,6 +1251,20 @@ sealed class H264ScreenEngine : IDisposable
         finally { Marshal.Release(mapPtr); }
     }
 
+    void WaitShortUs(long duration100ns)
+    {
+        if (highResWait && hWaitTimer != IntPtr.Zero)
+        {
+            long due = -duration100ns;
+            Native.SetWaitableTimer(hWaitTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
+            Native.WaitForSingleObject(hWaitTimer, 10);
+        }
+        else
+        {
+            Thread.SpinWait(2000);
+        }
+    }
+
     int EncodeSampleAsync(DxMf.IMFSample nv12Sample, bool forceIdr, Action<EncodedFrame> onFrame)
     {
         if (encMft == null || encEvents == null) return 0;
@@ -1207,8 +1275,8 @@ sealed class H264ScreenEngine : IDisposable
         // 1. Kuras event yang sudah tersedia tanpa menunggu (kirim semua frame berurutan, 0 dropped P-frames!)
         DrainAsyncEventsNoWait(forceIdr, onFrame, ref emitted);
 
-        // 2. Tunggu token METransformNeedInput (dengan batas 200 ms agar tidak pernah deadlock!)
-        while (needInputCount <= 0 && sw.ElapsedMilliseconds < 200)
+        // 2. Tunggu token METransformNeedInput dengan High-Res Timer 0.75 ms (BUKAN Thread.Sleep(1) yang tidur 15.6 ms!)
+        while (needInputCount <= 0 && sw.ElapsedMilliseconds < 150)
         {
             int hrEv = encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev);
             if (hrEv >= 0 && ev != null)
@@ -1218,7 +1286,7 @@ sealed class H264ScreenEngine : IDisposable
             }
             else if (hrEv == DxMf.MF_E_NO_EVENTS_AVAILABLE)
             {
-                Thread.Sleep(1);
+                WaitShortUs(7_500); // 0.75 ms presisi tinggi
             }
             else break;
         }
@@ -1229,10 +1297,10 @@ sealed class H264ScreenEngine : IDisposable
         needInputCount = Math.Max(0, needInputCount - 1);
         if (hrIn < 0) return emitted;
 
-        // 4. Ambil hasil H.264 segera (QuickSync low-latency biasanya keluar dalam 1–6 ms!)
+        // 4. Ambil hasil H.264 segera (QuickSync GPU biasanya selesai dalam 1.5–4 ms!)
         int before = emitted;
         long waitStart = sw.ElapsedMilliseconds;
-        while (sw.ElapsedMilliseconds - waitStart < 35)
+        while (sw.ElapsedMilliseconds - waitStart < 25)
         {
             int hrEv = encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev);
             if (hrEv >= 0 && ev != null)
@@ -1244,14 +1312,13 @@ sealed class H264ScreenEngine : IDisposable
                     DrainAsyncEventsNoWait(forceIdr, onFrame, ref emitted);
                     break;
                 }
-                // Jika encoder langsung minta input berikutnya saat frame perdana (priming), keluar tanpa hang!
-                if (needInputCount > 0 && emitted == before && sw.ElapsedMilliseconds - waitStart >= 4)
+                if (needInputCount > 0 && emitted == before && sw.ElapsedMilliseconds - waitStart >= 3)
                     break;
             }
             else if (hrEv == DxMf.MF_E_NO_EVENTS_AVAILABLE)
             {
                 if (emitted > before) break;
-                Thread.Sleep(1);
+                WaitShortUs(7_500); // 0.75 ms presisi tinggi (bebas stall 15.6 ms!)
             }
             else break;
         }
@@ -1562,11 +1629,18 @@ sealed class H264ScreenEngine : IDisposable
         ReleaseXvpOnly();
         DxMf.SafeFinalRelease(ref dup);
         DxMf.SafeFinalRelease(ref stagingTex);
+        DxMf.SafeFinalRelease(ref xvpInTex);
         DxMf.SafeFinalRelease(ref bgraTex);
         DxMf.SafeFinalRelease(ref cleanTex);
         DxMf.SafeFinalRelease(ref dxgiMgr);
         DxMf.SafeFinalRelease(ref d3dCtx);
         DxMf.SafeFinalRelease(ref d3dDev);
+        if (highResWait && hWaitTimer != IntPtr.Zero)
+        {
+            Native.CloseHandle(hWaitTimer);
+            hWaitTimer = IntPtr.Zero;
+            highResWait = false;
+        }
         if (mfStarted)
         {
             mfStarted = false;

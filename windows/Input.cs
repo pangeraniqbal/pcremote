@@ -255,9 +255,9 @@ static class Input
                             }
                             else
                             {
-                                // Exponential smoothing berbasis waktu nyata (tau = 9.5 ms):
-                                // responsif instan untuk sentuhan 120 Hz -> layar 60 Hz 1080p dengan interpolasi 250 Hz yang mulus.
-                                double alpha = 1.0 - Math.Exp(-dtMs / 9.5);
+                                // Exponential smoothing berbasis waktu nyata (tau = 5.0 ms):
+                                // responsif instan & tajam di monitor 60 Hz tanpa terasa kenyal/telat saat digerakkan cepat.
+                                double alpha = 1.0 - Math.Exp(-dtMs / 5.0);
                                 double mx = absX < 0.5 ? remX : remX * alpha;
                                 double my = absY < 0.5 ? remY : remY * alpha;
                                 remX -= mx;

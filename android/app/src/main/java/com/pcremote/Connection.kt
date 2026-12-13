@@ -131,6 +131,9 @@ class ConnectionManager(
     val screenIsH264 = screenClient.isH264
     val screenHasVideoFrame = screenClient.hasVideoFrame
     val screenVideoSize = screenClient.videoSize
+    val screenFps = screenClient.fps
+    val screenServerMode = screenClient.serverMode
+    val udpMouseReady = MutableStateFlow(false)
     fun attachScreenSurface(surface: Surface) = screenClient.attachSurface(surface)
     fun detachScreenSurface(surface: Surface) = screenClient.detachSurface(surface)
     private val pcSounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -180,6 +183,9 @@ class ConnectionManager(
         Thread(r, "pcremote-udp").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
     }
     @Volatile private var udpReady = false
+    @Volatile private var udpBindWifi = true
+    @Volatile private var udpHost = ""
+    @Volatile private var udpKeyBytes: ByteArray? = null
     @Volatile private var udpSock: DatagramSocket? = null
     @Volatile private var udpAddr: InetAddress? = null
     @Volatile private var udpPort = 0
@@ -193,10 +199,18 @@ class ConnectionManager(
         stopUdp()
         if (sid == 0 || keyB64.isBlank()) return
         val keyBytes = runCatching { Base64.decode(keyB64, Base64.DEFAULT) }.getOrNull() ?: return
+        udpHost = host
+        udpKeyBytes = keyBytes
+        udpBindWifi = preferWifiBind
+        openUdpSocketAndProbe(host, port, sid, keyBytes, preferWifiBind)
+    }
+
+    private fun openUdpSocketAndProbe(host: String, port: Int, sid: Int, keyBytes: ByteArray, bindWifi: Boolean) {
         udpExec.execute {
             runCatching {
+                runCatching { udpSock?.close() }
                 val s = DatagramSocket()
-                if (preferWifiBind) Net.wifi(ctx)?.let { runCatching { it.bindSocket(s) } }
+                if (bindWifi) Net.wifi(ctx)?.let { runCatching { it.bindSocket(s) } }
                 runCatching { s.trafficClass = 0x10 }
                 val addr = InetAddress.getByName(host)
                 val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(keyBytes, "HmacSHA256")) }
@@ -207,13 +221,26 @@ class ConnectionManager(
                 udpMac = mac
                 udpSeq.set(0)
                 udpReady = false
+                udpMouseReady.value = false
                 sendUdpRaw(0, 0, 0)
             }
         }
     }
 
+    private fun retryUdpAlternateRoute() {
+        val h = udpHost
+        val p = udpPort
+        val sid = udpSid
+        val kb = udpKeyBytes ?: return
+        if (udpReady || h.isBlank() || sid == 0 || p == 0) return
+        val nextBind = !udpBindWifi
+        udpBindWifi = nextBind
+        openUdpSocketAndProbe(h, p, sid, kb, nextBind)
+    }
+
     private fun stopUdp() {
         udpReady = false
+        udpMouseReady.value = false
         udpSid = 0
         val old = udpSock
         udpSock = null
@@ -470,7 +497,7 @@ class ConnectionManager(
                     curUdpKey = r.udpKey
                     serverVer.value = r.ver
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v18.0")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v18.1")
                     }
                     startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
                     if (audioStream.value) {
@@ -502,10 +529,13 @@ class ConnectionManager(
                     try {
                         coroutineScope {
                             val prober = launch {
-                                repeat(3) {
-                                    delay(250)
-                                    if (!udpReady && udpSid != 0) udpExec.execute { sendUdpRaw(0, 0, 0) }
-                                }
+                                delay(220)
+                                if (!udpReady && udpSid != 0) udpExec.execute { sendUdpRaw(0, 0, 0) }
+                                delay(350)
+                                // Jika rute bindWifi tidak dibalas udp.ok, otomatis pindah ke rute default (penting di HyperOS!)
+                                if (!udpReady && udpSid != 0) retryUdpAlternateRoute()
+                                delay(450)
+                                if (!udpReady && udpSid != 0) udpExec.execute { sendUdpRaw(0, 0, 0) }
                             }
                             val pinger = launch {
                                 var lastPingSentAt = 0L
@@ -533,6 +563,10 @@ class ConnectionManager(
                                         sock.cancel()
                                         closed.complete(Unit)
                                         break
+                                    }
+                                    // Bila mouse UDP belum aktif (mis. baru klik Firewall di PC), coba rute UDP alternatif berkala!
+                                    if (!udpReady && udpSid != 0) {
+                                        retryUdpAlternateRoute()
                                     }
                                     // Watchdog Speaker HP: pulihkan player audio dulu tanpa memutus koneksi kontrol yang masih sehat
                                     if (audioStream.value && audioStreamMode.value.isEmpty()) {
@@ -763,7 +797,10 @@ class ConnectionManager(
                 }
             }
             "unpaired" -> handleUnpaired("Perangkat dihapus dari PC. Pasangkan ulang dengan PIN.")
-            "udp.ok" -> udpReady = true
+            "udp.ok" -> {
+                udpReady = true
+                udpMouseReady.value = true
+            }
             "audio.stream" -> {
                 if (audioStream.value && o.optBoolean("on")) {
                     val m = o.optString("mode")
@@ -909,28 +946,32 @@ class ConnectionManager(
 
     fun supportsSubPixel(): Boolean = udpSid != 0
 
-    /** Kirim delta kursor (presisi 0.25 px) via UDP fast-path bila siap, fallback WebSocket TCP_NODELAY. */
+    /** Kirim delta kursor (presisi 0.25 px) via UDP fast-path bila siap, fallback WebSocket off-UI-thread. */
     fun mouseMove(dx4: Int, dy4: Int) {
         if (dx4 == 0 && dy4 == 0) return
         if (udpReady) {
             udpExec.execute { sendUdpRaw(1, dx4, dy4) }
         } else {
-            send("mouse.move") {
-                put("dx4", dx4)
-                put("dy4", dy4)
-                put("dx", dx4 / 4)
-                put("dy", dy4 / 4)
+            udpExec.execute {
+                send("mouse.move") {
+                    put("dx4", dx4)
+                    put("dy4", dy4)
+                    put("dx", dx4 / 4)
+                    put("dy", dy4 / 4)
+                }
             }
         }
     }
 
-    /** Kirim delta scroll via UDP fast-path bila siap, fallback WebSocket TCP_NODELAY. */
+    /** Kirim delta scroll via UDP fast-path bila siap, fallback WebSocket off-UI-thread. */
     fun mouseScroll(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
         if (udpReady) {
             udpExec.execute { sendUdpRaw(2, dx, dy) }
         } else {
-            send("mouse.scroll") { put("dx", dx); put("dy", dy) }
+            udpExec.execute {
+                send("mouse.scroll") { put("dx", dx); put("dy", dy) }
+            }
         }
     }
 

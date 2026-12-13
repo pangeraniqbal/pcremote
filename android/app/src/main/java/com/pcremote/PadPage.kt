@@ -88,10 +88,12 @@ class PadSender(private val c: ConnectionManager) {
     private var sy = 0f
     private var smoothVel = 0f
     private var lastMoveAt = 0L
+    private var lastFlushAt = 0L
 
     fun resetStroke() {
         smoothVel = 0f
         lastMoveAt = 0L
+        lastFlushAt = 0L
     }
 
     fun move(dx: Float, dy: Float) {
@@ -116,7 +118,12 @@ class PadSender(private val c: ConnectionManager) {
         sx -= dx * k
     }
 
-    fun flush() {
+    fun flush(force: Boolean = true) {
+        val now = SystemClock.uptimeMillis()
+        // Gabungkan event sentuh 120-480 Hz menjadi maks ~90 Hz (tiap 11 ms) agar tidak membanjiri kanal Wi-Fi!
+        if (!force && now - lastFlushAt < 11L) return
+        lastFlushAt = now
+
         if (c.supportsSubPixel()) {
             val ix4 = (mx * 4f).roundToInt()
             val iy4 = (my * 4f).roundToInt()
@@ -366,7 +373,7 @@ private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = t
                                 if (!scrolled && sTotal.getDistance() > slop) scrolled = true
                                 if (scrolled) {
                                     pad.scroll(dx, dy)
-                                    pad.flush()
+                                    pad.flush(force = false)
                                 }
                             } else if (maxPtr == 1) {
                                 val d = pressed[0].positionChange()
@@ -378,10 +385,10 @@ private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = t
                                         pad.down("left")
                                     }
                                     pad.move(total.x * 0.5f, total.y * 0.5f)
-                                    pad.flush()
+                                    pad.flush(force = true)
                                 } else if (moved && (d.x != 0f || d.y != 0f)) {
                                     pad.move(d.x, d.y)
-                                    pad.flush()
+                                    pad.flush(force = false)
                                 }
                             }
                             ev.changes.forEach { it.consume() }
@@ -429,7 +436,7 @@ private fun ScrollStrip(pad: PadSender, modifier: Modifier) {
                 ) { change, dy ->
                     change.consume()
                     pad.scroll(0f, dy)
-                    pad.flush()
+                    pad.flush(force = false)
                 }
             },
         verticalArrangement = Arrangement.Center,

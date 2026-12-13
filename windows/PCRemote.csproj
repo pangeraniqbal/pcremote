@@ -14,7 +14,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
-    <Version>18.0.0</Version>
+    <Version>18.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

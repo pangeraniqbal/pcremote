@@ -111,7 +111,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "18.0";
+    public const string AppVersion = "18.1";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -125,6 +125,9 @@ sealed class RemoteServer : IDisposable
     readonly ScreenStreamer screenStream = new();
     readonly object audioPktGate = new();
     readonly byte[] audioPkt = new byte[16 + 1024];
+    readonly byte[] prevOpusBuf = new byte[512];
+    int prevOpusLen;
+    long prevOpusTick;
     readonly ConcurrentDictionary<int, Client> clients = new();
     readonly ConcurrentDictionary<int, Client> udpClients = new();
     readonly SemaphoreSlim wake = new(0, 1);
@@ -152,6 +155,7 @@ sealed class RemoteServer : IDisposable
         try { NetworkChange.NetworkAddressChanged += OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged; } catch { }
         Soundboard.StateChanged += OnSoundState;
+        screenStream.ModeChanged += OnScreenModeChanged;
         _ = Task.Run(AcceptLoop);
         _ = Task.Run(DiscoveryLoop);
         _ = Task.Run(StateLoop);
@@ -160,6 +164,39 @@ sealed class RemoteServer : IDisposable
 
     void OnSoundState(bool playing, string id, string name, int durMs) =>
         Broadcast(new { t = "sound.state", playing, id, name, durMs });
+
+    void OnScreenModeChanged()
+    {
+        string mode = screenStream.ActiveMode;
+        if (!string.IsNullOrEmpty(mode))
+        {
+            foreach (var c in clients.Values)
+            {
+                if (c.IsScreen && c.ScreenSink != null)
+                {
+                    string codec = c.ScreenSink.UseH264 ? "h264" : "jpeg";
+                    _ = SendAsync(c, new { t = "screen.codec", codec, mode });
+                }
+            }
+        }
+        Raise();
+    }
+
+    public string StreamSummary()
+    {
+        var parts = new List<string>(2);
+        string sm = screenStream.ActiveMode;
+        if (!string.IsNullOrEmpty(sm)) parts.Add(sm);
+        long now = Environment.TickCount64;
+        bool udpAud = clients.Values.Any(x => x.Authed && x.AudioWant && x.AudioUdpEp != null && now - Volatile.Read(ref x.AudioUdpLastSeen) < 12000);
+        bool wsAud = clients.Values.Any(x => x.IsAudio);
+        if (udpAud || wsAud)
+        {
+            bool opus = clients.Values.Any(x => ((x.Authed && x.AudioWant) || x.IsAudio) && x.AudioOpus);
+            parts.Add((opus ? "Opus " : "PCM ") + (udpAud ? "UDP" : "WS"));
+        }
+        return string.Join(" · ", parts);
+    }
 
     void EnqueueSound(Func<Task> work)
     {
@@ -576,16 +613,16 @@ sealed class RemoteServer : IDisposable
         }
 
         bool tryH264 = screenStream.CanTryH264(wantH264);
-        await SendAsync(c, new { t = "screen.ok", codec = tryH264 ? "h264" : "jpeg" });
+        await SendAsync(c, new { t = "screen.ok", codec = tryH264 ? "h264" : "jpeg", mode = screenStream.ActiveMode });
         if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
 
         var (sink, actualH264) = screenStream.Register(
             c.Id,
             tryH264,
-            onSwitchedToJpeg: () => _ = SendAsync(c, new { t = "screen.codec", codec = "jpeg" }));
+            onSwitchedToJpeg: () => _ = SendAsync(c, new { t = "screen.codec", codec = "jpeg", mode = "JPEG" }));
         c.ScreenSink = sink;
         if (tryH264 && !actualH264)
-            _ = SendAsync(c, new { t = "screen.codec", codec = "jpeg" });
+            _ = SendAsync(c, new { t = "screen.codec", codec = "jpeg", mode = "JPEG" });
 
         var scts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
         c.ScreenCts = scts;
@@ -1174,12 +1211,16 @@ sealed class RemoteServer : IDisposable
     void OnAudioOpusPacket(byte[] opus, int len, int frameSamples)
     {
         if (len <= 0 || len > 1024) return;
-        int total = 16 + len;
         long now = Environment.TickCount64;
         var udp = activeUdp;
 
         lock (audioPktGate)
         {
+            // Paket PMA2 + RED (piggyback frame Opus sebelumnya N-1):
+            // Jika 1 paket UDP hilang di Wi-Fi, paket berikutnya langsung memulihkan frame N-1 secara 100% lossless!
+            bool attachRed = prevOpusLen > 0 && now - prevOpusTick < 80 && (len + 2 + prevOpusLen) <= 1024;
+            int total = 16 + len + (attachRed ? (2 + prevOpusLen) : 0);
+
             audioPkt[0] = (byte)'P';
             audioPkt[1] = (byte)'M';
             audioPkt[2] = (byte)'A';
@@ -1187,6 +1228,22 @@ sealed class RemoteServer : IDisposable
             BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(12, 2), (ushort)frameSamples);
             BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(14, 2), (ushort)len);
             Buffer.BlockCopy(opus, 0, audioPkt, 16, len);
+            if (attachRed)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(16 + len, 2), (ushort)prevOpusLen);
+                Buffer.BlockCopy(prevOpusBuf, 0, audioPkt, 16 + len + 2, prevOpusLen);
+            }
+
+            if (len <= prevOpusBuf.Length)
+            {
+                Buffer.BlockCopy(opus, 0, prevOpusBuf, 0, len);
+                prevOpusLen = len;
+                prevOpusTick = now;
+            }
+            else
+            {
+                prevOpusLen = 0;
+            }
 
             foreach (var c in clients.Values)
             {
@@ -1282,7 +1339,11 @@ sealed class RemoteServer : IDisposable
             Volatile.Write(ref c.AudioUdpLastSeen, Environment.TickCount64);
             c.AudioWant = true;
             SyncAudioStream();
-            if (notify) _ = SendAsync(c, new { t = "audio.stream", on = true, mode = "udp", codec = wantOpus ? "opus" : "pcm" });
+            if (notify)
+            {
+                _ = SendAsync(c, new { t = "audio.stream", on = true, mode = "udp", codec = wantOpus ? "opus" : "pcm" });
+                Raise();
+            }
         }
         else
         {
@@ -1389,6 +1450,7 @@ sealed class RemoteServer : IDisposable
         try { NetworkChange.NetworkAddressChanged -= OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
         Soundboard.StateChanged -= OnSoundState;
+        screenStream.ModeChanged -= OnScreenModeChanged;
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
         audioStream.Dispose();

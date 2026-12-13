@@ -363,11 +363,9 @@ sealed class AudioStreamer : IDisposable
         try
         {
             var enc = OpusEncoder.Create(48000, 2, OpusApplication.OPUS_APPLICATION_AUDIO);
-            enc.Bitrate = 160000;
+            enc.Bitrate = 128000; // 128 kbps stereo transparan (~160 B/10ms), cocok untuk RED 2x piggyback anti-dropout Wi-Fi
             enc.Complexity = 5;
             enc.UseVBR = true;
-            enc.UseInbandFEC = true;
-            enc.PacketLossPercent = 5;
             st.OpusEnc = enc;
         }
         catch { st.OpusEnc = null; }

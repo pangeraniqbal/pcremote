@@ -44,8 +44,7 @@ static class ScreenHelpers
 sealed class ScreenSink
 {
     const int MaxInFlightJpeg = 3;
-    const int MaxInFlightH264 = 5;
-    const int MaxH264Queue = 6;
+    const int MaxH264Queue = 18;
     const int AckTimeoutMs = 150;
 
     sealed record FramePacket(uint Seq, byte[] Data, bool IsIdr);
@@ -74,6 +73,11 @@ sealed class ScreenSink
         useH264 = h264;
         this.onNeedIdr = onNeedIdr;
         this.onSwitchedToJpeg = onSwitchedToJpeg;
+    }
+
+    public int QueuedH264Count
+    {
+        get { lock (gate) return useH264 ? h264Queue.Count : 0; }
     }
 
     void Wake()
@@ -196,21 +200,13 @@ sealed class ScreenSink
                 {
                     if (h264Queue.Count > 0)
                     {
-                        int inFlight = unchecked((int)(lastSentSeq - lastAckSeq));
-                        long sinceSend = lastSentAt == 0 ? AckTimeoutMs : now - lastSentAt;
-                        if (h264Queue.Peek().IsIdr || inFlight < MaxInFlightH264 || sinceSend >= AckTimeoutMs)
-                        {
-                            f = h264Queue.Dequeue();
-                            lastSentSeq = f.Seq;
-                            lastSentAt = now;
-                            ringSeq[ringPos] = f.Seq;
-                            ringTick[ringPos] = now;
-                            ringPos = (ringPos + 1) & 15;
-                        }
-                        else
-                        {
-                            waitMs = (int)Math.Max(2, AckTimeoutMs - sinceSend);
-                        }
+                        // H.264 dikirim langsung tanpa ditahan jeda ACK (TCP flow-control + backpressure di H264Loop mencegah badai IDR!)
+                        f = h264Queue.Dequeue();
+                        lastSentSeq = f.Seq;
+                        lastSentAt = now;
+                        ringSeq[ringPos] = f.Seq;
+                        ringTick[ringPos] = now;
+                        ringPos = (ringPos + 1) & 15;
                     }
                 }
                 else if (latestJpeg != null)
@@ -377,6 +373,16 @@ sealed class ScreenStreamer : IDisposable
     long lastRttAt;
     uint jpegFrameSeq;
     int jpegRegGen;
+    volatile string activeMode = "";
+    public string ActiveMode => sinks.IsEmpty ? "" : activeMode;
+    public event Action? ModeChanged;
+
+    void SetMode(string m)
+    {
+        if (activeMode == m) return;
+        activeMode = m;
+        try { ModeChanged?.Invoke(); } catch { }
+    }
 
     public bool CanTryH264(bool preferH264) =>
         preferH264 && Environment.TickCount64 >= Volatile.Read(ref h264BackoffUntil);
@@ -539,6 +545,7 @@ sealed class ScreenStreamer : IDisposable
 
         try
         {
+            SetMode("JPEG");
             while (!ct.IsCancellationRequested)
             {
                 if (!sinks.Values.Any(s => s.UseH264)) break;
@@ -549,6 +556,7 @@ sealed class ScreenStreamer : IDisposable
                     FallbackAllH264ToJpeg();
                     break;
                 }
+                SetMode(engine.ModeLabel);
 
                 // Klien baru wajib menerima IDR pertama
                 Volatile.Write(ref idrRequested, 1);
@@ -558,6 +566,16 @@ sealed class ScreenStreamer : IDisposable
 
                 while (!ct.IsCancellationRequested && sinks.Values.Any(s => s.UseH264))
                 {
+                    // Upstream backpressure: bila antrean kirim TCP sudah >= 2 frame, tunda encode 5 ms agar tidak memicu badai IDR & tidak membanjiri Wi-Fi!
+                    int maxQueued = 0;
+                    foreach (var s in sinks.Values)
+                        if (s.UseH264 && s.QueuedH264Count > maxQueued) maxQueued = s.QueuedH264Count;
+                    if (maxQueued >= 2 && Volatile.Read(ref idrRequested) == 0)
+                    {
+                        Wait100ns(hTimer, highRes, 50_000); // 5 ms
+                        continue;
+                    }
+
                     long rtt = Volatile.Read(ref smoothedRttMs);
                     engine.AdjustBitrate(rtt);
 
@@ -584,6 +602,7 @@ sealed class ScreenStreamer : IDisposable
                         out bool needRebuild);
 
                     if (wantIdr && !gotIdrThisCall && idrFlushLeft > 0) idrFlushLeft--;
+                    SetMode(engine.ModeLabel);
 
                     if (needRebuild)
                     {
@@ -606,22 +625,22 @@ sealed class ScreenStreamer : IDisposable
                     }
                     if (gotFrame) rebuildCount = 0;
 
-                    // Pacing pas 60 FPS (16.67 ms) agar sinkron dengan layar 60/120 Hz tanpa judder
-                    double periodMs = rtt < 50 ? 16.6667 : 33.3333;
-                    long periodTicks = (long)Math.Round(periodMs * ticksPerMs);
-                    long nowTs = Stopwatch.GetTimestamp();
-                    nextDueTs += periodTicks;
-                    if (nextDueTs < nowTs - periodTicks) nextDueTs = nowTs;
-                    long remTicks = nextDueTs - nowTs;
-                    if (remTicks > (long)(1.2 * ticksPerMs) && Volatile.Read(ref idrRequested) == 0)
+                    // Biarkan DXGI VSync 60 Hz menjadi pacing alami tanpa beat-frequency judder!
+                    // Hanya batasi 30 FPS bila Wi-Fi benar-benar macet (rtt > 120 ms), atau jeda ringan 6 ms saat layar diam.
+                    if (rtt > 120 && gotFrame && Volatile.Read(ref idrRequested) == 0)
                     {
-                        long wait100ns = (long)(remTicks * 10_000_000.0 / Stopwatch.Frequency);
-                        Wait100ns(hTimer, highRes, wait100ns);
+                        double periodMs = 33.3333;
+                        long periodTicks = (long)Math.Round(periodMs * ticksPerMs);
+                        long nowTs = Stopwatch.GetTimestamp();
+                        nextDueTs += periodTicks;
+                        if (nextDueTs < nowTs - periodTicks) nextDueTs = nowTs;
+                        long remTicks = nextDueTs - nowTs;
+                        if (remTicks > (long)(1.5 * ticksPerMs))
+                            Wait100ns(hTimer, highRes, (long)(remTicks * 10_000_000.0 / Stopwatch.Frequency));
                     }
                     else if (!gotFrame && Volatile.Read(ref idrRequested) == 0)
                     {
-                        // Layar benar-benar diam: jeda ringan 8 ms agar hemat CPU/GPU tanpa kehilangan respons kursor!
-                        Wait100ns(hTimer, highRes, 80_000);
+                        Wait100ns(hTimer, highRes, 60_000); // 6 ms saat layar diam
                     }
                 }
             }
@@ -632,6 +651,7 @@ sealed class ScreenStreamer : IDisposable
         }
         finally
         {
+            if (sinks.IsEmpty) SetMode("");
             if (highRes) Native.CloseHandle(hTimer);
             if (mmHandle != IntPtr.Zero) { try { Native.AvRevertMmThreadCharacteristics(mmHandle); } catch { } }
             try { ownCts.Dispose(); } catch { }
@@ -854,6 +874,7 @@ sealed class ScreenStreamer : IDisposable
 
         try
         {
+            SetMode("JPEG");
             while (!ct.IsCancellationRequested)
             {
                 if (!sinks.Values.Any(s => !s.UseH264)) break;
@@ -980,6 +1001,7 @@ sealed class ScreenStreamer : IDisposable
         }
         finally
         {
+            if (sinks.IsEmpty) SetMode("");
             lock (pipeGate) pipeDone = true;
             try { encodeSig.Release(); } catch { }
             try { encodeThread.Join(600); } catch { }
