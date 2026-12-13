@@ -15,7 +15,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import org.concentus.OpusDecoder
+import io.github.jaredmdobson.concentus.OpusDecoder
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
