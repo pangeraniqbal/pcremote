@@ -3,7 +3,10 @@ package com.pcremote
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.SurfaceTexture
 import android.os.SystemClock
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -19,6 +22,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,6 +40,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -97,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -165,10 +171,14 @@ private fun ScreenMonitorView(
     modifier: Modifier = Modifier,
 ) {
     val frame by Core.conn.screenFrame.collectAsStateWithLifecycle()
+    val isH264 by Core.conn.screenIsH264.collectAsStateWithLifecycle()
+    val hasVideoFrame by Core.conn.screenHasVideoFrame.collectAsStateWithLifecycle()
+    val videoSize by Core.conn.screenVideoSize.collectAsStateWithLifecycle()
     val connected by Core.conn.screenConnected.collectAsStateWithLifecycle()
     val connState by Core.conn.state.collectAsStateWithLifecycle()
     val hf = LocalHapticFeedback.current
     val landscape = isLandscape()
+    val hasContent = if (isH264) hasVideoFrame else frame != null
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -191,13 +201,11 @@ private fun ScreenMonitorView(
         }
     }
 
-    val aspect = remember(frame?.width, frame?.height) {
-        val f = frame
-        if (f != null && f.width > 0 && f.height > 0) {
-            (f.width.toFloat() / f.height.toFloat()).coerceIn(1.33f, 2.6f)
-        } else {
-            16f / 9f
-        }
+    val aspect = remember(isH264, videoSize, frame?.width, frame?.height) {
+        val w = if (isH264) videoSize.first else (frame?.width ?: 0)
+        val h = if (isH264) videoSize.second else (frame?.height ?: 0)
+        if (w > 0 && h > 0) (w.toFloat() / h.toFloat()).coerceIn(1.33f, 2.6f)
+        else 16f / 9f
     }
 
     val boxMod = when {
@@ -291,16 +299,62 @@ private fun ScreenMonitorView(
                 }
             }
 
-        Box(innerMod, contentAlignment = Alignment.Center) {
-            val f = frame
-            if (f != null) {
-                Image(
-                    bitmap = f.image,
-                    contentDescription = "Layar PC",
-                    contentScale = if (fullscreen && cropFill) ContentScale.Crop else ContentScale.Fit,
-                    filterQuality = if (scale > 1.02f || (fullscreen && cropFill)) FilterQuality.Medium else FilterQuality.Low,
+        BoxWithConstraints(innerMod, contentAlignment = Alignment.Center) {
+            if (isH264) {
+                val boxW = maxWidth
+                val boxH = maxHeight
+                val containerRatio = if (boxH.value > 0f) boxW.value / boxH.value else aspect
+                val (dispW, dispH) = if (fullscreen && cropFill) {
+                    if (containerRatio > aspect) boxW to (boxW / aspect)
+                    else (boxH * aspect) to boxH
+                } else {
+                    if (containerRatio > aspect) (boxH * aspect) to boxH
+                    else boxW to (boxW / aspect)
+                }
+
+                val surfHolder = remember { arrayOfNulls<Surface>(1) }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        surfHolder[0]?.let {
+                            Core.conn.detachScreenSurface(it)
+                            runCatching { it.release() }
+                        }
+                        surfHolder[0] = null
+                    }
+                }
+
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            isOpaque = true
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    surfHolder[0]?.let {
+                                        Core.conn.detachScreenSurface(it)
+                                        runCatching { it.release() }
+                                    }
+                                    val s = Surface(st)
+                                    surfHolder[0] = s
+                                    Core.conn.attachScreenSurface(s)
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    surfHolder[0]?.let {
+                                        Core.conn.detachScreenSurface(it)
+                                        runCatching { it.release() }
+                                    }
+                                    surfHolder[0] = null
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                            }
+                        }
+                    },
                     modifier = Modifier
-                        .fillMaxSize()
+                        .requiredSize(dispW, dispH)
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
@@ -308,22 +362,66 @@ private fun ScreenMonitorView(
                             translationY = offset.y
                         },
                 )
+
+                if (!hasVideoFrame) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(if (fullscreen) Color.Black else ScreenBackdrop),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = Ink,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                if (connState is Conn.Online) "Memuat layar…" else "Menunggu PC…",
+                                color = Muted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             } else {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CircularProgressIndicator(
-                        color = Ink,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(22.dp),
+                val f = frame
+                if (f != null) {
+                    Image(
+                        bitmap = f.image,
+                        contentDescription = "Layar PC",
+                        contentScale = if (fullscreen && cropFill) ContentScale.Crop else ContentScale.Fit,
+                        filterQuality = if (scale > 1.02f || (fullscreen && cropFill)) FilterQuality.Medium else FilterQuality.Low,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offset.x
+                                translationY = offset.y
+                            },
                     )
-                    Text(
-                        if (connState is Conn.Online) "Memuat layar…" else "Menunggu PC…",
-                        color = Muted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = Ink,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            if (connState is Conn.Online) "Memuat layar…" else "Menunggu PC…",
+                            color = Muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 
@@ -405,7 +503,7 @@ private fun ScreenMonitorView(
                         }
                     }
                 }
-                if (f != null && !connected) {
+                if (hasContent && !connected) {
                     Box(
                         Modifier
                             .align(Alignment.TopStart)
@@ -433,7 +531,7 @@ private fun ScreenMonitorView(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (f != null && scale > 1.02f) {
+                    if (hasContent && scale > 1.02f) {
                         Row(
                             Modifier
                                 .height(30.dp)
@@ -473,7 +571,7 @@ private fun ScreenMonitorView(
                         )
                     }
                 }
-                if (f != null && !connected) {
+                if (hasContent && !connected) {
                     Box(
                         Modifier
                             .align(Alignment.TopEnd)

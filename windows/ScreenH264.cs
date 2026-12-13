@@ -1,0 +1,1576 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace PCRemote;
+
+/// <summary>
+/// Mesin tangkap layar DXGI Desktop Duplication + konversi warna GPU (Video Processor MFT) +
+/// encoder H.264 akselerasi perangkat keras (Intel QuickSync / NVENC / AMF) dengan fallback bertingkat:
+/// 1) DXGI GPU -&gt; VideoProcessorMFT GPU NV12 -&gt; Hardware H.264 MFT (1080p 60 FPS, ~1-3% CPU)
+/// 2) DXGI/GDI -&gt; Fast CPU NV12 -&gt; Hardware H.264 MFT (1080p 60 FPS)
+/// 3) DXGI/GDI -&gt; Fast CPU NV12 -&gt; Software H.264 MFT (720p 30-60 FPS)
+/// Bila semua H.264 gagal diinisialisasi, ScreenStreamer otomatis turun ke JPEG (PSC1).
+/// </summary>
+sealed class H264ScreenEngine : IDisposable
+{
+    public readonly record struct EncodedFrame(byte[] Packet, int Width, int Height, bool IsIdr, uint Seq);
+
+    bool mfStarted;
+    DxMf.ID3D11Device? d3dDev;
+    DxMf.ID3D11DeviceContext? d3dCtx;
+    DxMf.IMFDXGIDeviceManager? dxgiMgr;
+    DxMf.IDXGIOutputDuplication? dup;
+    DxMf.ID3D11Texture2D? cleanTex;
+    DxMf.ID3D11Texture2D? bgraTex;
+    DxMf.ID3D11Texture2D? stagingTex;
+    DxMf.ID3D11Texture2D? xvpNv12Tex;
+    bool canGdiCursor;
+
+    DxMf.IMFTransform? xvpMft;
+    bool xvpProvidesSamples;
+    uint xvpOutBufSize;
+
+    DxMf.IMFTransform? encMft;
+    DxMf.IMFMediaEventGenerator? encEvents;
+    DxMf.ICodecAPI? encCodecApi;
+    bool encIsHardware;
+    bool encIsAsync;
+    bool encUsesGpuInput;
+    bool encProvidesSamples;
+    uint encOutBufSize;
+    uint encInId, encOutId;
+    int needInputCount;
+
+    byte[]? cachedSps;
+    byte[]? cachedPps;
+    byte[]? nv12CpuBuf;
+    byte[]? encScratch;
+
+    int monLeft, monTop, srcW, srcH, outW, outH;
+    int curBitrate = 5_000_000;
+    long lastBitrateAdjustTick;
+    long lastDupRetryTick;
+    long sampleTime100Ns;
+    bool hasValidClean;
+    bool resolutionChanged;
+    int lastCurX = int.MinValue, lastCurY = int.MinValue;
+    bool lastCurVis;
+    uint frameSeq;
+    int consecEncErrors;
+    bool disposed;
+
+    public bool IsHardware => encIsHardware;
+    public int Width => outW;
+    public int Height => outH;
+
+    public bool Init()
+    {
+        try
+        {
+            if (DxMf.MFStartup(DxMf.MF_VERSION, DxMf.MFSTARTUP_NOSOCKET) < 0) return false;
+            mfStarted = true;
+
+            if (!InitD3D11()) return false;
+            InitDuplication(); // boleh gagal sementara (mis. UAC/Lock Screen): fallback GDI tetap aktif
+
+            DetermineDimensions();
+            if (srcW < 64 || srcH < 64) return false;
+
+            if (!CreateCaptureTextures()) return false;
+
+            // Coba Tier 1 & 2: Hardware H.264 MFT (Intel QuickSync / NVENC / AMF)
+            bool ok = TryInitHardwarePipeline();
+            // Fallback Tier 3: Software H.264 MFT (CLSID_CMSH264EncoderMFT) pada 720p
+            if (!ok) ok = TryInitSoftwarePipeline();
+            if (!ok) return false;
+
+            lastBitrateAdjustTick = Environment.TickCount64;
+            return true;
+        }
+        catch
+        {
+            Dispose();
+            return false;
+        }
+    }
+
+    bool InitD3D11()
+    {
+        uint[] levels = { 0xb100, 0xb000, 0xa100, 0xa000 }; // 11_1, 11_0, 10_1, 10_0
+        int hr = DxMf.D3D11CreateDevice(
+            IntPtr.Zero,
+            DxMf.D3D_DRIVER_TYPE_HARDWARE,
+            IntPtr.Zero,
+            DxMf.D3D11_CREATE_DEVICE_BGRA_SUPPORT | DxMf.D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            levels, (uint)levels.Length, DxMf.D3D11_SDK_VERSION,
+            out d3dDev, out _, out d3dCtx);
+
+        if (hr < 0 || d3dDev == null || d3dCtx == null)
+        {
+            hr = DxMf.D3D11CreateDevice(
+                IntPtr.Zero,
+                DxMf.D3D_DRIVER_TYPE_HARDWARE,
+                IntPtr.Zero,
+                DxMf.D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                levels, (uint)levels.Length, DxMf.D3D11_SDK_VERSION,
+                out d3dDev, out _, out d3dCtx);
+        }
+        if (hr < 0 || d3dDev == null || d3dCtx == null) return false;
+
+        // Wajib aktifkan Multithread Protection untuk DXGI + Media Foundation GPU pipeline!
+        try
+        {
+            var mt = (DxMf.ID3D10Multithread)d3dDev;
+            mt.SetMultithreadProtected(true);
+        }
+        catch { }
+
+        if (DxMf.MFCreateDXGIDeviceManager(out uint resetToken, out dxgiMgr) >= 0 && dxgiMgr != null)
+        {
+            if (dxgiMgr.ResetDevice(d3dDev, resetToken) < 0)
+            {
+                DxMf.SafeFinalRelease(ref dxgiMgr);
+            }
+        }
+        return true;
+    }
+
+    bool InitDuplication()
+    {
+        DxMf.SafeFinalRelease(ref dup);
+        if (d3dDev == null) return false;
+        DxMf.IDXGIAdapter? adapter = null;
+        DxMf.IDXGIOutput1? output1 = null;
+        IntPtr outPtr = IntPtr.Zero;
+        IntPtr devPtr = IntPtr.Zero;
+        try
+        {
+            var dxgiDev = (DxMf.IDXGIDevice)d3dDev;
+            if (dxgiDev.GetAdapter(out adapter) < 0 || adapter == null) return false;
+            if (adapter.EnumOutputs(0, out outPtr) < 0 || outPtr == IntPtr.Zero) return false;
+            output1 = Marshal.GetObjectForIUnknown(outPtr) as DxMf.IDXGIOutput1;
+            if (output1 == null) return false;
+
+            if (output1.GetDesc(out var desc) >= 0)
+            {
+                monLeft = desc.Left;
+                monTop = desc.Top;
+                int w = desc.Right - desc.Left;
+                int h = desc.Bottom - desc.Top;
+                if (w >= 64 && h >= 64) { srcW = w; srcH = h; }
+            }
+
+            devPtr = Marshal.GetIUnknownForObject(d3dDev);
+            if (output1.DuplicateOutput(devPtr, out dup) < 0 || dup == null)
+            {
+                dup = null;
+                return false;
+            }
+            return true;
+        }
+        catch
+        {
+            DxMf.SafeFinalRelease(ref dup);
+            return false;
+        }
+        finally
+        {
+            if (devPtr != IntPtr.Zero) Marshal.Release(devPtr);
+            if (outPtr != IntPtr.Zero) Marshal.Release(outPtr);
+            DxMf.SafeRelease(ref output1);
+            DxMf.SafeRelease(ref adapter);
+        }
+    }
+
+    void DetermineDimensions()
+    {
+        if (srcW < 64 || srcH < 64)
+        {
+            var b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+            monLeft = b.Left;
+            monTop = b.Top;
+            srcW = b.Width;
+            srcH = b.Height;
+        }
+        // Pastikan dimensi genap untuk NV12/H.264 dan maks 1920x1080
+        ComputeOutputSize(srcW, srcH, 1920, 1080, out outW, out outH);
+    }
+
+    static void ComputeOutputSize(int w, int h, int maxW, int maxH, out int ow, out int oh)
+    {
+        double scale = Math.Min(1.0, Math.Min((double)maxW / Math.Max(1, w), (double)maxH / Math.Max(1, h)));
+        ow = Math.Max(64, ((int)Math.Round(w * scale)) & ~1);
+        oh = Math.Max(64, ((int)Math.Round(h * scale)) & ~1);
+    }
+
+    bool CreateCaptureTextures()
+    {
+        if (d3dDev == null) return false;
+        DxMf.SafeFinalRelease(ref cleanTex);
+        DxMf.SafeFinalRelease(ref bgraTex);
+        DxMf.SafeFinalRelease(ref stagingTex);
+        hasValidClean = false;
+
+        var cleanDesc = new DxMf.D3D11_TEXTURE2D_DESC
+        {
+            Width = (uint)srcW,
+            Height = (uint)srcH,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DxMf.DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc = new DxMf.DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = DxMf.D3D11_USAGE_DEFAULT,
+            BindFlags = DxMf.D3D11_BIND_SHADER_RESOURCE,
+            CPUAccessFlags = 0,
+            MiscFlags = 0,
+        };
+        if (d3dDev.CreateTexture2D(ref cleanDesc, IntPtr.Zero, out cleanTex) < 0 || cleanTex == null)
+            return false;
+
+        var bgraDesc = new DxMf.D3D11_TEXTURE2D_DESC
+        {
+            Width = (uint)srcW,
+            Height = (uint)srcH,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DxMf.DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc = new DxMf.DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = DxMf.D3D11_USAGE_DEFAULT,
+            BindFlags = DxMf.D3D11_BIND_RENDER_TARGET | DxMf.D3D11_BIND_SHADER_RESOURCE,
+            CPUAccessFlags = 0,
+            MiscFlags = DxMf.D3D11_RESOURCE_MISC_GDI_COMPATIBLE,
+        };
+        if (d3dDev.CreateTexture2D(ref bgraDesc, IntPtr.Zero, out bgraTex) >= 0 && bgraTex != null)
+        {
+            canGdiCursor = true;
+            return true;
+        }
+
+        // Fallback tanpa GDI_COMPATIBLE bila driver menolak
+        bgraDesc.MiscFlags = 0;
+        if (d3dDev.CreateTexture2D(ref bgraDesc, IntPtr.Zero, out bgraTex) < 0 || bgraTex == null)
+            return false;
+        canGdiCursor = false;
+        return true;
+    }
+
+    bool EnsureStagingTexture()
+    {
+        if (stagingTex != null) return true;
+        if (d3dDev == null) return false;
+        var desc = new DxMf.D3D11_TEXTURE2D_DESC
+        {
+            Width = (uint)srcW,
+            Height = (uint)srcH,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DxMf.DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc = new DxMf.DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = DxMf.D3D11_USAGE_STAGING,
+            BindFlags = 0,
+            CPUAccessFlags = DxMf.D3D11_CPU_ACCESS_READ,
+            MiscFlags = 0,
+        };
+        return d3dDev.CreateTexture2D(ref desc, IntPtr.Zero, out stagingTex) >= 0 && stagingTex != null;
+    }
+
+    bool TryInitHardwarePipeline()
+    {
+        var outTypeInfo = new DxMf.MFT_REGISTER_TYPE_INFO
+        {
+            guidMajorType = DxMf.MFMediaType_Video,
+            guidSubtype = DxMf.MFVideoFormat_H264,
+        };
+
+        IntPtr ppAct = IntPtr.Zero;
+        uint count = 0;
+        int hr = DxMf.MFTEnumEx(
+            DxMf.MFT_CATEGORY_VIDEO_ENCODER,
+            DxMf.MFT_ENUM_FLAG_HARDWARE | DxMf.MFT_ENUM_FLAG_SORTANDFILTER,
+            IntPtr.Zero,
+            ref outTypeInfo,
+            out ppAct,
+            out count);
+
+        if (hr < 0 || count == 0 || ppAct == IntPtr.Zero)
+        {
+            if (ppAct != IntPtr.Zero) Marshal.FreeCoTaskMem(ppAct);
+            return false;
+        }
+
+        var rawPtrs = new IntPtr[count];
+        for (int i = 0; i < count; i++)
+            rawPtrs[i] = Marshal.ReadIntPtr(ppAct, i * IntPtr.Size);
+        Marshal.FreeCoTaskMem(ppAct);
+
+        bool initialized = false;
+        try
+        {
+            for (int i = 0; i < rawPtrs.Length; i++)
+            {
+                if (rawPtrs[i] == IntPtr.Zero) continue;
+                DxMf.IMFActivate? act = null;
+                try
+                {
+                    act = Marshal.GetObjectForIUnknown(rawPtrs[i]) as DxMf.IMFActivate;
+                    if (act == null) continue;
+                    var iidMft = DxMf.IID_IMFTransform;
+                    if (act.ActivateObject(ref iidMft, out var obj) < 0 || obj is not DxMf.IMFTransform mft)
+                        continue;
+
+                    if (ConfigureEncoderMft(mft, isHardware: true, bitrate: 5_000_000))
+                    {
+                        try { act.DetachObject(); } catch { }
+                        initialized = true;
+                        break;
+                    }
+                    else
+                    {
+                        ReleaseEncoderOnly();
+                        try { act.ShutdownObject(); } catch { }
+                    }
+                }
+                catch
+                {
+                    ReleaseEncoderOnly();
+                }
+                finally
+                {
+                    DxMf.SafeRelease(ref act);
+                }
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < rawPtrs.Length; i++)
+                if (rawPtrs[i] != IntPtr.Zero) Marshal.Release(rawPtrs[i]);
+        }
+
+        if (!initialized) return false;
+
+        // Coba siapkan Video Processor MFT GPU (BGRA -> NV12 zero-copy) bila encoder menerima D3D11 GPU surface
+        if (encUsesGpuInput && dxgiMgr != null)
+        {
+            if (!TryInitGpuVideoProcessor())
+            {
+                // Fallback mulus: encoder HW tetap jalan dengan input CPU NV12 cepat!
+                ReleaseXvpOnly();
+                encUsesGpuInput = false;
+            }
+        }
+        if (!encUsesGpuInput)
+        {
+            if (!EnsureStagingTexture()) { ReleaseEncoderOnly(); return false; }
+        }
+        return true;
+    }
+
+    bool TryInitSoftwarePipeline()
+    {
+        ReleaseEncoderOnly();
+        ReleaseXvpOnly();
+        // Software H.264 pada maks 1280x720 agar CPU tetap ringan & 30-60 FPS mulus
+        ComputeOutputSize(srcW, srcH, 1280, 720, out outW, out outH);
+
+        var clsid = DxMf.CLSID_CMSH264EncoderMFT;
+        var iid = DxMf.IID_IMFTransform;
+        if (DxMf.CoCreateInstance(ref clsid, IntPtr.Zero, DxMf.CLSCTX_INPROC_SERVER, ref iid, out var obj) < 0 ||
+            obj is not DxMf.IMFTransform mft)
+            return false;
+
+        if (!ConfigureEncoderMft(mft, isHardware: false, bitrate: 3_000_000))
+        {
+            ReleaseEncoderOnly();
+            return false;
+        }
+        if (!EnsureStagingTexture())
+        {
+            ReleaseEncoderOnly();
+            return false;
+        }
+        return true;
+    }
+
+    bool ConfigureEncoderMft(DxMf.IMFTransform mft, bool isHardware, int bitrate)
+    {
+        encMft = mft;
+        encIsHardware = isHardware;
+        encIsAsync = false;
+        encUsesGpuInput = false;
+        encEvents = null;
+        encCodecApi = null;
+        needInputCount = 0;
+        cachedSps = null;
+        cachedPps = null;
+        curBitrate = bitrate;
+
+        // 1. Cek & buka kunci Asynchronous MFT (Intel QuickSync / NVENC / AMF)
+        DxMf.IMFAttributes? attrs = null;
+        try
+        {
+            if (mft.GetAttributes(out attrs) >= 0 && attrs != null)
+            {
+                var kAsync = DxMf.MF_TRANSFORM_ASYNC;
+                if (attrs.GetUINT32(ref kAsync, out uint isAsync) >= 0 && isAsync != 0)
+                {
+                    var kUnlock = DxMf.MF_TRANSFORM_ASYNC_UNLOCK;
+                    if (attrs.SetUINT32(ref kUnlock, 1) < 0) return false;
+                    encIsAsync = true;
+                }
+                if (isHardware && dxgiMgr != null)
+                {
+                    var kD3d = DxMf.MF_SA_D3D11_AWARE;
+                    if (attrs.GetUINT32(ref kD3d, out uint d3dAware) >= 0 && d3dAware != 0)
+                    {
+                        IntPtr mgrPtr = Marshal.GetIUnknownForObject(dxgiMgr);
+                        try
+                        {
+                            if (mft.ProcessMessage(DxMf.MFT_MESSAGE_SET_D3D_MANAGER, (UIntPtr)(ulong)mgrPtr.ToInt64()) >= 0)
+                                encUsesGpuInput = true;
+                        }
+                        finally { Marshal.Release(mgrPtr); }
+                    }
+                }
+            }
+        }
+        finally { DxMf.SafeRelease(ref attrs); }
+
+        if (encIsAsync)
+        {
+            encEvents = mft as DxMf.IMFMediaEventGenerator;
+            if (encEvents == null) return false;
+        }
+
+        // 2. Ambil stream ID (biasanya 0,0)
+        encInId = 0; encOutId = 0;
+        var inIds = new uint[1];
+        var outIds = new uint[1];
+        if (mft.GetStreamIDs(1, inIds, 1, outIds) >= 0)
+        {
+            encInId = inIds[0];
+            encOutId = outIds[0];
+        }
+
+        // 3. Konfigurasi ICodecAPI (Low-Latency, 0 B-Frames, Rate Control, GOP) sebelum SetOutputType
+        encCodecApi = mft as DxMf.ICodecAPI;
+        if (encCodecApi != null)
+        {
+            SetCodecBool(DxMf.CODECAPI_AVLowLatencyMode, true);
+            SetCodecUInt(DxMf.CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+            if (!SetCodecUInt(DxMf.CODECAPI_AVEncCommonRateControlMode, DxMf.eAVEncCommonRateControlMode_LowDelayVBR))
+                SetCodecUInt(DxMf.CODECAPI_AVEncCommonRateControlMode, DxMf.eAVEncCommonRateControlMode_CBR);
+            SetCodecUInt(DxMf.CODECAPI_AVEncCommonMeanBitRate, (uint)bitrate);
+            SetCodecUInt(DxMf.CODECAPI_AVEncMPVGOPSize, 120);
+        }
+
+        // 4. Set Output Type (H.264) terlebih dahulu (aturan resmi MF Video Encoder MFT)
+        if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_Main, bitrate))
+        {
+            if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_Base, bitrate))
+                return false;
+        }
+
+        // 5. Set Input Type (NV12)
+        if (!TrySetNv12InputType(mft))
+            return false;
+
+        // 6. Coba ulang properti ICodecAPI yang kadang hanya diterima setelah media type disetel
+        if (encCodecApi != null)
+        {
+            SetCodecBool(DxMf.CODECAPI_AVLowLatencyMode, true);
+            SetCodecUInt(DxMf.CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+            SetCodecUInt(DxMf.CODECAPI_AVEncCommonMeanBitRate, (uint)bitrate);
+            SetCodecUInt(DxMf.CODECAPI_AVEncMPVGOPSize, 120);
+        }
+
+        // 7. Ambil info buffer output & ekstrak SPS/PPS awal (bila sudah tersedia di output type)
+        RefreshEncoderOutputInfo();
+        ExtractSequenceHeaderFromMft();
+
+        // 8. Mulai streaming
+        int hr = mft.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, UIntPtr.Zero);
+        if (hr < 0 && hr != unchecked((int)0x80004001)) return false; // abaikan E_NOTIMPL
+        hr = mft.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_START_OF_STREAM, UIntPtr.Zero);
+        if (hr < 0 && hr != unchecked((int)0x80004001)) return false;
+
+        return true;
+    }
+
+    bool TrySetH264OutputType(DxMf.IMFTransform mft, uint profile, int bitrate)
+    {
+        DxMf.IMFMediaType? mt = null;
+        try
+        {
+            if (DxMf.MFCreateMediaType(out mt) < 0 || mt == null) return false;
+            var kMaj = DxMf.MF_MT_MAJOR_TYPE; var vVid = DxMf.MFMediaType_Video;
+            var kSub = DxMf.MF_MT_SUBTYPE; var vH264 = DxMf.MFVideoFormat_H264;
+            var kBr = DxMf.MF_MT_AVG_BITRATE;
+            var kInt = DxMf.MF_MT_INTERLACE_MODE;
+            var kSz = DxMf.MF_MT_FRAME_SIZE;
+            var kFps = DxMf.MF_MT_FRAME_RATE;
+            var kPar = DxMf.MF_MT_PIXEL_ASPECT_RATIO;
+            var kProf = DxMf.MF_MT_MPEG2_PROFILE;
+
+            mt.SetGUID(ref kMaj, ref vVid);
+            mt.SetGUID(ref kSub, ref vH264);
+            mt.SetUINT32(ref kBr, (uint)bitrate);
+            mt.SetUINT32(ref kInt, DxMf.MFVideoInterlace_Progressive);
+            mt.SetUINT64(ref kSz, DxMf.PackU64((uint)outW, (uint)outH));
+            mt.SetUINT64(ref kFps, DxMf.PackU64(60, 1));
+            mt.SetUINT64(ref kPar, DxMf.PackU64(1, 1));
+            mt.SetUINT32(ref kProf, profile);
+
+            return mft.SetOutputType(encOutId, mt, 0) >= 0;
+        }
+        finally { DxMf.SafeRelease(ref mt); }
+    }
+
+    bool TrySetNv12InputType(DxMf.IMFTransform mft)
+    {
+        DxMf.IMFMediaType? mt = null;
+        try
+        {
+            if (DxMf.MFCreateMediaType(out mt) < 0 || mt == null) return false;
+            var kMaj = DxMf.MF_MT_MAJOR_TYPE; var vVid = DxMf.MFMediaType_Video;
+            var kSub = DxMf.MF_MT_SUBTYPE; var vNv12 = DxMf.MFVideoFormat_NV12;
+            var kInt = DxMf.MF_MT_INTERLACE_MODE;
+            var kSz = DxMf.MF_MT_FRAME_SIZE;
+            var kFps = DxMf.MF_MT_FRAME_RATE;
+            var kPar = DxMf.MF_MT_PIXEL_ASPECT_RATIO;
+            var kInd = DxMf.MF_MT_ALL_SAMPLES_INDEPENDENT;
+
+            mt.SetGUID(ref kMaj, ref vVid);
+            mt.SetGUID(ref kSub, ref vNv12);
+            mt.SetUINT32(ref kInt, DxMf.MFVideoInterlace_Progressive);
+            mt.SetUINT64(ref kSz, DxMf.PackU64((uint)outW, (uint)outH));
+            mt.SetUINT64(ref kFps, DxMf.PackU64(60, 1));
+            mt.SetUINT64(ref kPar, DxMf.PackU64(1, 1));
+            mt.SetUINT32(ref kInd, 1);
+            if (!encUsesGpuInput)
+            {
+                var kStride = DxMf.MF_MT_DEFAULT_STRIDE;
+                mt.SetUINT32(ref kStride, (uint)outW);
+            }
+
+            if (mft.SetInputType(encInId, mt, 0) >= 0) return true;
+        }
+        finally { DxMf.SafeRelease(ref mt); }
+
+        // Beberapa driver Intel/AMD mengharuskan memodifikasi template dari GetInputAvailableType
+        for (uint idx = 0; idx < 16; idx++)
+        {
+            DxMf.IMFMediaType? avail = null;
+            try
+            {
+                if (mft.GetInputAvailableType(encInId, idx, out avail) < 0 || avail == null) break;
+                var kSub = DxMf.MF_MT_SUBTYPE;
+                if (avail.GetGUID(ref kSub, out var sub) >= 0 && sub == DxMf.MFVideoFormat_NV12)
+                {
+                    var kSz = DxMf.MF_MT_FRAME_SIZE;
+                    var kFps = DxMf.MF_MT_FRAME_RATE;
+                    var kInt = DxMf.MF_MT_INTERLACE_MODE;
+                    avail.SetUINT64(ref kSz, DxMf.PackU64((uint)outW, (uint)outH));
+                    avail.SetUINT64(ref kFps, DxMf.PackU64(60, 1));
+                    avail.SetUINT32(ref kInt, DxMf.MFVideoInterlace_Progressive);
+                    if (mft.SetInputType(encInId, avail, 0) >= 0) return true;
+                }
+            }
+            finally { DxMf.SafeRelease(ref avail); }
+        }
+        return false;
+    }
+
+    bool TryInitGpuVideoProcessor()
+    {
+        if (d3dDev == null || dxgiMgr == null) return false;
+        ReleaseXvpOnly();
+        var clsid = DxMf.CLSID_VideoProcessorMFT;
+        var iid = DxMf.IID_IMFTransform;
+        if (DxMf.CoCreateInstance(ref clsid, IntPtr.Zero, DxMf.CLSCTX_INPROC_SERVER, ref iid, out var obj) < 0 ||
+            obj is not DxMf.IMFTransform xvp)
+            return false;
+        xvpMft = xvp;
+
+        // Matikan frame-rate conversion agar 1 frame input = tepat 1 frame output (0 delay)
+        DxMf.IMFAttributes? attrs = null;
+        try
+        {
+            if (xvp.GetAttributes(out attrs) >= 0 && attrs != null)
+            {
+                var kNoFrc = DxMf.MF_XVP_DISABLE_FRC;
+                attrs.SetUINT32(ref kNoFrc, 1);
+            }
+        }
+        finally { DxMf.SafeRelease(ref attrs); }
+
+        IntPtr mgrPtr = Marshal.GetIUnknownForObject(dxgiMgr);
+        int hrMgr;
+        try { hrMgr = xvp.ProcessMessage(DxMf.MFT_MESSAGE_SET_D3D_MANAGER, (UIntPtr)(ulong)mgrPtr.ToInt64()); }
+        finally { Marshal.Release(mgrPtr); }
+        if (hrMgr < 0) return false;
+
+        DxMf.IMFMediaType? inMt = null;
+        DxMf.IMFMediaType? outMt = null;
+        try
+        {
+            if (DxMf.MFCreateMediaType(out inMt) < 0 || inMt == null) return false;
+            var kMaj = DxMf.MF_MT_MAJOR_TYPE; var vVid = DxMf.MFMediaType_Video;
+            var kSub = DxMf.MF_MT_SUBTYPE; var vArgb = DxMf.MFVideoFormat_ARGB32; var vNv12 = DxMf.MFVideoFormat_NV12;
+            var kInt = DxMf.MF_MT_INTERLACE_MODE;
+            var kSz = DxMf.MF_MT_FRAME_SIZE;
+            var kFps = DxMf.MF_MT_FRAME_RATE;
+            var kPar = DxMf.MF_MT_PIXEL_ASPECT_RATIO;
+            var kInd = DxMf.MF_MT_ALL_SAMPLES_INDEPENDENT;
+
+            inMt.SetGUID(ref kMaj, ref vVid);
+            inMt.SetGUID(ref kSub, ref vArgb);
+            inMt.SetUINT32(ref kInt, DxMf.MFVideoInterlace_Progressive);
+            inMt.SetUINT64(ref kSz, DxMf.PackU64((uint)srcW, (uint)srcH));
+            inMt.SetUINT64(ref kFps, DxMf.PackU64(60, 1));
+            inMt.SetUINT64(ref kPar, DxMf.PackU64(1, 1));
+            inMt.SetUINT32(ref kInd, 1);
+            if (xvp.SetInputType(0, inMt, 0) < 0)
+            {
+                var vRgb = DxMf.MFVideoFormat_RGB32;
+                inMt.SetGUID(ref kSub, ref vRgb);
+                if (xvp.SetInputType(0, inMt, 0) < 0) return false;
+            }
+
+            if (DxMf.MFCreateMediaType(out outMt) < 0 || outMt == null) return false;
+            outMt.SetGUID(ref kMaj, ref vVid);
+            outMt.SetGUID(ref kSub, ref vNv12);
+            outMt.SetUINT32(ref kInt, DxMf.MFVideoInterlace_Progressive);
+            outMt.SetUINT64(ref kSz, DxMf.PackU64((uint)outW, (uint)outH));
+            outMt.SetUINT64(ref kFps, DxMf.PackU64(60, 1));
+            outMt.SetUINT64(ref kPar, DxMf.PackU64(1, 1));
+            outMt.SetUINT32(ref kInd, 1);
+            if (xvp.SetOutputType(0, outMt, 0) < 0) return false;
+        }
+        finally
+        {
+            DxMf.SafeRelease(ref inMt);
+            DxMf.SafeRelease(ref outMt);
+        }
+
+        if (xvp.GetOutputStreamInfo(0, out var osi) >= 0)
+        {
+            xvpProvidesSamples = (osi.dwFlags & (DxMf.MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | DxMf.MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
+            xvpOutBufSize = osi.cbSize;
+        }
+
+        if (!xvpProvidesSamples)
+        {
+            // Buat tekstur GPU NV12 (BindFlags = 0 agar valid di semua driver D3D11 Intel/NVIDIA/AMD!)
+            var nvDesc = new DxMf.D3D11_TEXTURE2D_DESC
+            {
+                Width = (uint)outW,
+                Height = (uint)outH,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = DxMf.DXGI_FORMAT_NV12,
+                SampleDesc = new DxMf.DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+                Usage = DxMf.D3D11_USAGE_DEFAULT,
+                BindFlags = 0,
+                CPUAccessFlags = 0,
+                MiscFlags = 0,
+            };
+            if (d3dDev.CreateTexture2D(ref nvDesc, IntPtr.Zero, out xvpNv12Tex) < 0 || xvpNv12Tex == null)
+                return false;
+        }
+
+        xvp.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, UIntPtr.Zero);
+        xvp.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_START_OF_STREAM, UIntPtr.Zero);
+        return true;
+    }
+
+    void RefreshEncoderOutputInfo()
+    {
+        if (encMft == null) return;
+        if (encMft.GetOutputStreamInfo(encOutId, out var osi) >= 0)
+        {
+            encProvidesSamples = (osi.dwFlags & (DxMf.MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | DxMf.MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
+            encOutBufSize = Math.Max(osi.cbSize, 512 * 1024u);
+        }
+        else
+        {
+            encProvidesSamples = false;
+            encOutBufSize = 512 * 1024u;
+        }
+    }
+
+    void ExtractSequenceHeaderFromMft()
+    {
+        if (encMft == null) return;
+        DxMf.IMFMediaType? mt = null;
+        try
+        {
+            if (encMft.GetOutputCurrentType(encOutId, out mt) < 0 || mt == null) return;
+            var kHdr = DxMf.MF_MT_MPEG_SEQUENCE_HEADER;
+            if (mt.GetBlobSize(ref kHdr, out uint sz) >= 0 && sz > 4 && sz < 4096)
+            {
+                var blob = new byte[sz];
+                if (mt.GetBlob(ref kHdr, blob, sz, out uint got) >= 0 && got > 4)
+                    ScanAndCacheSpsPps(blob, (int)got, out _, out _, out _);
+            }
+        }
+        finally { DxMf.SafeRelease(ref mt); }
+    }
+
+    bool SetCodecBool(Guid api, bool val)
+    {
+        if (encCodecApi == null) return false;
+        try
+        {
+            object v = val;
+            return encCodecApi.SetValue(ref api, ref v) >= 0;
+        }
+        catch { return false; }
+    }
+
+    bool SetCodecUInt(Guid api, uint val)
+    {
+        if (encCodecApi == null) return false;
+        try
+        {
+            object v = val;
+            return encCodecApi.SetValue(ref api, ref v) >= 0;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Menyesuaikan bitrate encoder H.264 secara adaptif berdasarkan RTT ACK jaringan Wi-Fi.</summary>
+    public void AdjustBitrate(long rttMs)
+    {
+        if (encCodecApi == null || rttMs <= 0) return;
+        long now = Environment.TickCount64;
+        if (now - lastBitrateAdjustTick < 2200) return;
+
+        int target = encIsHardware
+            ? (rttMs < 24 ? 6_000_000 : rttMs < 55 ? 4_200_000 : 2_600_000)
+            : (rttMs < 30 ? 3_200_000 : rttMs < 65 ? 2_200_000 : 1_400_000);
+
+        if (target == curBitrate) return;
+        lastBitrateAdjustTick = now;
+        if (SetCodecUInt(DxMf.CODECAPI_AVEncCommonMeanBitRate, (uint)target))
+            curBitrate = target;
+    }
+
+    /// <summary>
+    /// Menangkap 1 frame layar (DXGI zero-copy, otomatis fallback GDI saat UAC/Lock Screen atau frame awal statis)
+    /// lalu encode ke H.264 PSH1. Memanggil onFrame untuk setiap Access Unit dalam urutan kronologis ketat (0 dropped P-frames).
+    /// </summary>
+    public bool CaptureAndEncode(
+        bool forceIdr,
+        int waitTimeoutMs,
+        Action<EncodedFrame> onFrame,
+        out bool fatalEncoderError,
+        out bool needRebuild)
+    {
+        fatalEncoderError = false;
+        needRebuild = false;
+        if (disposed || d3dCtx == null || bgraTex == null || cleanTex == null || encMft == null)
+        {
+            fatalEncoderError = true;
+            return false;
+        }
+
+        // 1. Tangkap layar terbaru ke bgraTex (+ kursor presisi)
+        bool dirty = CaptureFrameToBgraTex(waitTimeoutMs);
+        if (resolutionChanged)
+        {
+            needRebuild = true;
+            return false;
+        }
+        if (!dirty && !forceIdr) return false;
+        if (!hasValidClean) return false;
+
+        // 2. Paksa IDR Keyframe seketika bila diminta klien baru / rotasi / fullscreen / recovery
+        if (forceIdr)
+            SetCodecUInt(DxMf.CODECAPI_AVEncVideoForceKeyFrame, 1);
+
+        // 3. Konversi BGRA -> NV12 (GPU VideoProcessorMFT atau CPU fallback cepat) lalu encode ke H.264
+        try
+        {
+            int emitted = EncodeCurrentBgra(forceIdr, onFrame);
+            if (emitted > 0) consecEncErrors = 0;
+            return emitted > 0;
+        }
+        catch
+        {
+            consecEncErrors++;
+            if (consecEncErrors >= 5) fatalEncoderError = true;
+            return false;
+        }
+    }
+
+    bool CaptureFrameToBgraTex(int waitTimeoutMs)
+    {
+        if (d3dCtx == null || cleanTex == null || bgraTex == null) return false;
+
+        // Bila DXGI sebelumnya putus (UAC / Win+L / ganti resolusi), coba hidupkan lagi tiap 350 ms
+        long now = Environment.TickCount64;
+        if (dup == null && now - lastDupRetryTick >= 350)
+        {
+            lastDupRetryTick = now;
+            int prevW = srcW, prevH = srcH;
+            if (InitDuplication() && (srcW != prevW || srcH != prevH))
+            {
+                resolutionChanged = true;
+                return false;
+            }
+        }
+
+        bool desktopChanged = false;
+        if (dup != null)
+        {
+            IntPtr desktopRes = IntPtr.Zero;
+            int hr = dup.AcquireNextFrame((uint)Math.Clamp(waitTimeoutMs, 1, 33), out var info, out desktopRes);
+            if (hr >= 0)
+            {
+                try
+                {
+                    if (desktopRes != IntPtr.Zero)
+                    {
+                        var iidTex = DxMf.IID_ID3D11Texture2D;
+                        if (Marshal.QueryInterface(desktopRes, ref iidTex, out IntPtr texPtr) >= 0 && texPtr != IntPtr.Zero)
+                        {
+                            IntPtr cleanPtr = Marshal.GetIUnknownForObject(cleanTex);
+                            try
+                            {
+                                d3dCtx.CopyResource(cleanPtr, texPtr);
+                                hasValidClean = true;
+                                desktopChanged = info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
+                            }
+                            finally
+                            {
+                                Marshal.Release(cleanPtr);
+                                Marshal.Release(texPtr);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (desktopRes != IntPtr.Zero) Marshal.Release(desktopRes);
+                    try { dup.ReleaseFrame(); } catch { }
+                }
+            }
+            else if (hr == DxMf.DXGI_ERROR_WAIT_TIMEOUT)
+            {
+                // Layar statis — bila belum ada frame awal sama sekali, tangkap instan via GDI agar layar tidak hitam!
+            }
+            else if (hr == DxMf.DXGI_ERROR_ACCESS_LOST || hr == DxMf.E_ACCESSDENIED || hr == DxMf.DXGI_ERROR_INVALID_CALL)
+            {
+                DxMf.SafeFinalRelease(ref dup);
+                lastDupRetryTick = now;
+            }
+        }
+
+        // Jika DXGI sedang tidak tersedia (UAC / transisi layar) ATAU frame awal layar masih kosong (desktop 100% statis):
+        // tangkap bersih via GDI BitBlt ke cleanTex & bgraTex agar gambar langsung muncul (< 30 ms)!
+        if (dup == null || !hasValidClean)
+        {
+            if (CaptureGdiToCleanAndBgra())
+            {
+                hasValidClean = true;
+                CheckCursorMoved(); // sinkronkan posisi kursor awal
+                return true;
+            }
+            return false;
+        }
+
+        // Cek pergerakan kursor walaupun desktop statis (agar gerak trackpad tetap 60 FPS halus!)
+        bool cursorMoved = CheckCursorMoved();
+        if (!desktopChanged && !cursorMoved)
+            return false;
+
+        // Salin cleanTex -> bgraTex (GPU blit < 0.05 ms) lalu gambar kursor asli Windows tanpa jejak ganda!
+        IntPtr dstPtr = Marshal.GetIUnknownForObject(bgraTex);
+        IntPtr srcPtr = Marshal.GetIUnknownForObject(cleanTex);
+        try
+        {
+            d3dCtx.CopyResource(dstPtr, srcPtr);
+        }
+        finally
+        {
+            Marshal.Release(srcPtr);
+            Marshal.Release(dstPtr);
+        }
+
+        if (canGdiCursor)
+            DrawCursorOnBgraTex();
+
+        return true;
+    }
+
+    bool CheckCursorMoved()
+    {
+        var ci = new Native.CURSORINFO { cbSize = Marshal.SizeOf<Native.CURSORINFO>() };
+        bool vis = Native.GetCursorInfo(ref ci) && (ci.flags & Native.CURSOR_SHOWING) != 0;
+        int cx = vis ? ci.ptScreenPos.X : int.MinValue;
+        int cy = vis ? ci.ptScreenPos.Y : int.MinValue;
+        if (vis != lastCurVis || cx != lastCurX || cy != lastCurY)
+        {
+            lastCurVis = vis;
+            lastCurX = cx;
+            lastCurY = cy;
+            return true;
+        }
+        return false;
+    }
+
+    void DrawCursorOnBgraTex()
+    {
+        if (bgraTex == null) return;
+        try
+        {
+            var surf = (DxMf.IDXGISurface1)bgraTex;
+            if (surf.GetDC(false, out IntPtr hdc) >= 0 && hdc != IntPtr.Zero)
+            {
+                try { ScreenHelpers.DrawCursor(hdc, monLeft, monTop); }
+                finally { surf.ReleaseDC(IntPtr.Zero); }
+            }
+        }
+        catch { }
+    }
+
+    bool CaptureGdiToCleanAndBgra()
+    {
+        if (!canGdiCursor || d3dCtx == null || bgraTex == null || cleanTex == null) return false;
+        try
+        {
+            var surf = (DxMf.IDXGISurface1)bgraTex;
+            if (surf.GetDC(true, out IntPtr dstDc) < 0 || dstDc == IntPtr.Zero) return false;
+            bool ok = false;
+            try
+            {
+                IntPtr scrDc = Native.GetDC(IntPtr.Zero);
+                if (scrDc != IntPtr.Zero)
+                {
+                    try
+                    {
+                        ok = Native.BitBlt(dstDc, 0, 0, srcW, srcH, scrDc, monLeft, monTop, Native.SRCCOPY);
+                    }
+                    finally { Native.ReleaseDC(IntPtr.Zero, scrDc); }
+                }
+            }
+            finally { surf.ReleaseDC(IntPtr.Zero); }
+            if (!ok) return false;
+
+            // Simpan salinan bersih tanpa kursor ke cleanTex, lalu gambar kursor di bgraTex
+            IntPtr cPtr = Marshal.GetIUnknownForObject(cleanTex);
+            IntPtr bPtr = Marshal.GetIUnknownForObject(bgraTex);
+            try { d3dCtx.CopyResource(cPtr, bPtr); }
+            finally
+            {
+                Marshal.Release(bPtr);
+                Marshal.Release(cPtr);
+            }
+            DrawCursorOnBgraTex();
+            return true;
+        }
+        catch { return false; }
+    }
+
+    int EncodeCurrentBgra(bool forceIdr, Action<EncodedFrame> onFrame)
+    {
+        if (encMft == null) return 0;
+
+        DxMf.IMFSample? nv12Sample = null;
+        IntPtr nv12SampleRaw = IntPtr.Zero;
+        try
+        {
+            if (encUsesGpuInput && xvpMft != null)
+            {
+                if (!ConvertBgraToNv12Gpu(out nv12Sample, out nv12SampleRaw) || nv12Sample == null)
+                {
+                    // Bila XVP GPU bermasalah saat runtime, langsung jatuh ke jalur CPU NV12 tanpa memutus stream!
+                    ReleaseXvpOnly();
+                    encUsesGpuInput = false;
+                    if (!EnsureStagingTexture()) return 0;
+                    nv12Sample = ConvertBgraToNv12Cpu();
+                }
+            }
+            else
+            {
+                nv12Sample = ConvertBgraToNv12Cpu();
+            }
+
+            if (nv12Sample == null) return 0;
+
+            long ts = sampleTime100Ns;
+            const long dur = 166_667; // 60 FPS (16.67 ms dalam unit 100 ns)
+            sampleTime100Ns += dur;
+            nv12Sample.SetSampleTime(ts);
+            nv12Sample.SetSampleDuration(dur);
+
+            if (encIsAsync)
+                return EncodeSampleAsync(nv12Sample, forceIdr, onFrame);
+            else
+                return EncodeSampleSync(nv12Sample, forceIdr, onFrame);
+        }
+        finally
+        {
+            DxMf.SafeRelease(ref nv12Sample);
+            if (nv12SampleRaw != IntPtr.Zero) Marshal.Release(nv12SampleRaw);
+        }
+    }
+
+    bool ConvertBgraToNv12Gpu(out DxMf.IMFSample? outSample, out IntPtr outSampleRaw)
+    {
+        outSample = null;
+        outSampleRaw = IntPtr.Zero;
+        if (xvpMft == null || bgraTex == null) return false;
+
+        DxMf.IMFSample? inSample = null;
+        DxMf.IMFMediaBuffer? inBuf = null;
+        DxMf.IMFSample? preOutSample = null;
+        DxMf.IMFMediaBuffer? preOutBuf = null;
+        IntPtr bgraPtr = IntPtr.Zero;
+        IntPtr nv12Ptr = IntPtr.Zero;
+        IntPtr preOutRaw = IntPtr.Zero;
+
+        try
+        {
+            bgraPtr = Marshal.GetIUnknownForObject(bgraTex);
+            var iidTex = DxMf.IID_ID3D11Texture2D;
+            if (DxMf.MFCreateDXGISurfaceBuffer(ref iidTex, bgraPtr, 0, false, out inBuf) < 0 || inBuf == null)
+                return false;
+            var b2d = (DxMf.IMF2DBuffer)inBuf;
+            if (b2d.GetContiguousLength(out uint inLen) >= 0) inBuf.SetCurrentLength(inLen);
+
+            if (DxMf.MFCreateSample(out inSample) < 0 || inSample == null) return false;
+            inSample.AddBuffer(inBuf);
+            inSample.SetSampleTime(sampleTime100Ns);
+            inSample.SetSampleDuration(166_667);
+
+            if (xvpMft.ProcessInput(0, inSample, 0) < 0) return false;
+
+            var odb = new DxMf.MFT_OUTPUT_DATA_BUFFER { dwStreamID = 0, pSample = IntPtr.Zero, dwStatus = 0, pEvents = IntPtr.Zero };
+            if (!xvpProvidesSamples)
+            {
+                if (xvpNv12Tex == null) return false;
+                nv12Ptr = Marshal.GetIUnknownForObject(xvpNv12Tex);
+                if (DxMf.MFCreateDXGISurfaceBuffer(ref iidTex, nv12Ptr, 0, false, out preOutBuf) < 0 || preOutBuf == null)
+                    return false;
+                var ob2d = (DxMf.IMF2DBuffer)preOutBuf;
+                if (ob2d.GetContiguousLength(out uint oLen) >= 0) preOutBuf.SetCurrentLength(oLen);
+                if (DxMf.MFCreateSample(out preOutSample) < 0 || preOutSample == null) return false;
+                preOutSample.AddBuffer(preOutBuf);
+                preOutRaw = Marshal.GetIUnknownForObject(preOutSample);
+                odb.pSample = preOutRaw;
+            }
+
+            int hr = xvpMft.ProcessOutput(0, 1, ref odb, out _);
+            if (odb.pEvents != IntPtr.Zero) Marshal.Release(odb.pEvents);
+
+            if (hr == DxMf.MF_E_TRANSFORM_STREAM_CHANGE)
+            {
+                if (xvpProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
+                DxMf.IMFMediaType? xvpNewOut = null;
+                try
+                {
+                    if (xvpMft.GetOutputAvailableType(0, 0, out xvpNewOut) >= 0 && xvpNewOut != null)
+                        xvpMft.SetOutputType(0, xvpNewOut, 0);
+                }
+                finally { DxMf.SafeRelease(ref xvpNewOut); }
+                odb.pSample = xvpProvidesSamples ? IntPtr.Zero : preOutRaw;
+                odb.pEvents = IntPtr.Zero;
+                hr = xvpMft.ProcessOutput(0, 1, ref odb, out _);
+                if (odb.pEvents != IntPtr.Zero) Marshal.Release(odb.pEvents);
+            }
+
+            if (hr < 0)
+            {
+                if (xvpProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
+                return false;
+            }
+
+            if (xvpProvidesSamples)
+            {
+                if (odb.pSample == IntPtr.Zero) return false;
+                outSampleRaw = odb.pSample;
+                outSample = Marshal.GetObjectForIUnknown(odb.pSample) as DxMf.IMFSample;
+                return outSample != null;
+            }
+            else
+            {
+                outSample = preOutSample;
+                preOutSample = null; // kepemilikan dipindah ke pemanggil
+                return outSample != null;
+            }
+        }
+        finally
+        {
+            if (preOutRaw != IntPtr.Zero) Marshal.Release(preOutRaw);
+            if (nv12Ptr != IntPtr.Zero) Marshal.Release(nv12Ptr);
+            if (bgraPtr != IntPtr.Zero) Marshal.Release(bgraPtr);
+            DxMf.SafeRelease(ref preOutBuf);
+            DxMf.SafeRelease(ref preOutSample);
+            DxMf.SafeRelease(ref inBuf);
+            DxMf.SafeRelease(ref inSample);
+        }
+    }
+
+    unsafe DxMf.IMFSample? ConvertBgraToNv12Cpu()
+    {
+        if (d3dCtx == null || bgraTex == null || stagingTex == null) return null;
+
+        IntPtr stPtr = Marshal.GetIUnknownForObject(stagingTex);
+        IntPtr srcPtr = Marshal.GetIUnknownForObject(bgraTex);
+        try
+        {
+            d3dCtx.CopyResource(stPtr, srcPtr);
+        }
+        finally
+        {
+            Marshal.Release(srcPtr);
+            Marshal.Release(stPtr);
+        }
+
+        IntPtr mapPtr = Marshal.GetIUnknownForObject(stagingTex);
+        try
+        {
+            if (d3dCtx.Map(mapPtr, 0, DxMf.D3D11_MAP_READ, 0, out var mapped) < 0 || mapped.pData == IntPtr.Zero)
+                return null;
+            try
+            {
+                int nv12Size = outW * outH * 3 / 2;
+                if (nv12CpuBuf == null || nv12CpuBuf.Length < nv12Size)
+                    nv12CpuBuf = new byte[nv12Size];
+
+                byte* pSrcBase = (byte*)mapped.pData;
+                int srcStride = (int)mapped.RowPitch;
+                int sW = srcW, sH = srcH, dW = outW, dH = outH;
+                bool sameSize = sW == dW && sH == dH;
+
+                fixed (byte* pDst = nv12CpuBuf)
+                {
+                    byte* yPlane = pDst;
+                    byte* uvPlane = pDst + dW * dH;
+
+                    for (int y = 0; y < dH; y++)
+                    {
+                        int sy = sameSize ? y : (y * sH) / dH;
+                        byte* row = pSrcBase + sy * srcStride;
+                        byte* yRow = yPlane + y * dW;
+                        bool writeUv = (y & 1) == 0;
+                        byte* uvRow = writeUv ? (uvPlane + (y >> 1) * dW) : null;
+
+                        for (int x = 0; x < dW; x++)
+                        {
+                            int sx = sameSize ? x : (x * sW) / dW;
+                            byte* px = row + (sx << 2);
+                            int b = px[0], g = px[1], r = px[2];
+                            // BT.601 studio range cepat (integer shift)
+                            int yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                            yRow[x] = (byte)Math.Clamp(yv, 16, 235);
+
+                            if (writeUv && (x & 1) == 0)
+                            {
+                                int uv = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                                int vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                                uvRow[x] = (byte)Math.Clamp(uv, 16, 240);
+                                uvRow[x + 1] = (byte)Math.Clamp(vv, 16, 240);
+                            }
+                        }
+                    }
+                }
+
+                if (DxMf.MFCreateMemoryBuffer((uint)nv12Size, out var buf) < 0 || buf == null) return null;
+                try
+                {
+                    if (buf.Lock(out IntPtr dstMem, out _, out _) < 0) return null;
+                    try { Marshal.Copy(nv12CpuBuf, 0, dstMem, nv12Size); }
+                    finally { buf.Unlock(); }
+                    buf.SetCurrentLength((uint)nv12Size);
+
+                    if (DxMf.MFCreateSample(out var samp) < 0 || samp == null) return null;
+                    samp.AddBuffer(buf);
+                    return samp;
+                }
+                finally { DxMf.SafeRelease(ref buf); }
+            }
+            finally { d3dCtx.Unmap(mapPtr, 0); }
+        }
+        finally { Marshal.Release(mapPtr); }
+    }
+
+    int EncodeSampleAsync(DxMf.IMFSample nv12Sample, bool forceIdr, Action<EncodedFrame> onFrame)
+    {
+        if (encMft == null || encEvents == null) return 0;
+
+        int emitted = 0;
+        var sw = Stopwatch.StartNew();
+
+        // 1. Kuras event yang sudah tersedia tanpa menunggu (kirim semua frame berurutan, 0 dropped P-frames!)
+        DrainAsyncEventsNoWait(forceIdr, onFrame, ref emitted);
+
+        // 2. Tunggu token METransformNeedInput (dengan batas 200 ms agar tidak pernah deadlock!)
+        while (needInputCount <= 0 && sw.ElapsedMilliseconds < 200)
+        {
+            int hrEv = encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev);
+            if (hrEv >= 0 && ev != null)
+            {
+                HandleAsyncEvent(ev, forceIdr, onFrame, ref emitted);
+                DxMf.SafeRelease(ref ev);
+            }
+            else if (hrEv == DxMf.MF_E_NO_EVENTS_AVAILABLE)
+            {
+                Thread.Sleep(1);
+            }
+            else break;
+        }
+        if (needInputCount <= 0) return emitted;
+
+        // 3. Kirim 1 frame NV12 ke Hardware H.264 MFT
+        int hrIn = encMft.ProcessInput(encInId, nv12Sample, 0);
+        needInputCount = Math.Max(0, needInputCount - 1);
+        if (hrIn < 0) return emitted;
+
+        // 4. Ambil hasil H.264 segera (QuickSync low-latency biasanya keluar dalam 1–6 ms!)
+        int before = emitted;
+        long waitStart = sw.ElapsedMilliseconds;
+        while (sw.ElapsedMilliseconds - waitStart < 35)
+        {
+            int hrEv = encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev);
+            if (hrEv >= 0 && ev != null)
+            {
+                bool gotOut = HandleAsyncEvent(ev, forceIdr, onFrame, ref emitted);
+                DxMf.SafeRelease(ref ev);
+                if (gotOut)
+                {
+                    DrainAsyncEventsNoWait(forceIdr, onFrame, ref emitted);
+                    break;
+                }
+                // Jika encoder langsung minta input berikutnya saat frame perdana (priming), keluar tanpa hang!
+                if (needInputCount > 0 && emitted == before && sw.ElapsedMilliseconds - waitStart >= 4)
+                    break;
+            }
+            else if (hrEv == DxMf.MF_E_NO_EVENTS_AVAILABLE)
+            {
+                if (emitted > before) break;
+                Thread.Sleep(1);
+            }
+            else break;
+        }
+        return emitted;
+    }
+
+    void DrainAsyncEventsNoWait(bool forceIdr, Action<EncodedFrame> onFrame, ref int emitted)
+    {
+        if (encEvents == null) return;
+        for (int i = 0; i < 16; i++)
+        {
+            int hr = encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev);
+            if (hr < 0 || ev == null) break;
+            try { HandleAsyncEvent(ev, forceIdr, onFrame, ref emitted); }
+            finally { DxMf.SafeRelease(ref ev); }
+        }
+    }
+
+    bool HandleAsyncEvent(DxMf.IMFMediaEvent ev, bool forceIdr, Action<EncodedFrame> onFrame, ref int emitted)
+    {
+        if (ev.GetType(out uint met) < 0) return false;
+        if (met == DxMf.METransformNeedInput)
+        {
+            needInputCount++;
+            return false;
+        }
+        if (met == DxMf.METransformHaveOutput)
+        {
+            var f = PullEncodedOutput();
+            if (f != null)
+            {
+                emitted++;
+                onFrame(f.Value);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    int EncodeSampleSync(DxMf.IMFSample nv12Sample, bool forceIdr, Action<EncodedFrame> onFrame)
+    {
+        if (encMft == null) return 0;
+        int emitted = 0;
+        int hr = encMft.ProcessInput(encInId, nv12Sample, 0);
+        if (hr == DxMf.MF_E_NOTACCEPTING)
+        {
+            var drained = PullEncodedOutput();
+            if (drained != null)
+            {
+                emitted++;
+                onFrame(drained.Value);
+            }
+            hr = encMft.ProcessInput(encInId, nv12Sample, 0);
+        }
+        if (hr < 0) return emitted;
+
+        for (int i = 0; i < 4; i++)
+        {
+            var f = PullEncodedOutput();
+            if (f == null) break;
+            emitted++;
+            onFrame(f.Value);
+        }
+        return emitted;
+    }
+
+    EncodedFrame? PullEncodedOutput()
+    {
+        if (encMft == null) return null;
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            DxMf.IMFSample? preSample = null;
+            DxMf.IMFMediaBuffer? preBuf = null;
+            IntPtr preRaw = IntPtr.Zero;
+            var odb = new DxMf.MFT_OUTPUT_DATA_BUFFER
+            {
+                dwStreamID = encOutId,
+                pSample = IntPtr.Zero,
+                dwStatus = 0,
+                pEvents = IntPtr.Zero,
+            };
+
+            try
+            {
+                if (!encProvidesSamples)
+                {
+                    if (DxMf.MFCreateMemoryBuffer(encOutBufSize, out preBuf) < 0 || preBuf == null) return null;
+                    if (DxMf.MFCreateSample(out preSample) < 0 || preSample == null) return null;
+                    preSample.AddBuffer(preBuf);
+                    preRaw = Marshal.GetIUnknownForObject(preSample);
+                    odb.pSample = preRaw;
+                }
+
+                int hr = encMft.ProcessOutput(0, 1, ref odb, out _);
+                if (odb.pEvents != IntPtr.Zero) Marshal.Release(odb.pEvents);
+
+                if (hr == DxMf.MF_E_TRANSFORM_STREAM_CHANGE)
+                {
+                    if (encProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
+                    HandleEncoderStreamChange();
+                    continue;
+                }
+                if (hr == DxMf.MF_E_TRANSFORM_NEED_MORE_INPUT || hr < 0)
+                {
+                    if (encProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
+                    return null;
+                }
+
+                DxMf.IMFSample? outSamp = null;
+                bool releaseRaw = false;
+                try
+                {
+                    if (encProvidesSamples)
+                    {
+                        if (odb.pSample == IntPtr.Zero) return null;
+                        releaseRaw = true;
+                        outSamp = Marshal.GetObjectForIUnknown(odb.pSample) as DxMf.IMFSample;
+                    }
+                    else
+                    {
+                        outSamp = preSample;
+                    }
+                    if (outSamp == null) return null;
+                    return BuildPsh1Packet(outSamp);
+                }
+                finally
+                {
+                    if (encProvidesSamples)
+                    {
+                        DxMf.SafeRelease(ref outSamp);
+                        if (releaseRaw && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
+                    }
+                }
+            }
+            finally
+            {
+                if (preRaw != IntPtr.Zero) Marshal.Release(preRaw);
+                DxMf.SafeRelease(ref preBuf);
+                DxMf.SafeRelease(ref preSample);
+            }
+        }
+        return null;
+    }
+
+    void HandleEncoderStreamChange()
+    {
+        if (encMft == null) return;
+        DxMf.IMFMediaType? newMt = null;
+        try
+        {
+            if (encMft.GetOutputAvailableType(encOutId, 0, out newMt) >= 0 && newMt != null)
+            {
+                encMft.SetOutputType(encOutId, newMt, 0);
+            }
+        }
+        finally { DxMf.SafeRelease(ref newMt); }
+        RefreshEncoderOutputInfo();
+        ExtractSequenceHeaderFromMft();
+    }
+
+    EncodedFrame? BuildPsh1Packet(DxMf.IMFSample sample)
+    {
+        bool cleanPoint = false;
+        var kClean = DxMf.MFSampleExtension_CleanPoint;
+        if (sample.GetUINT32(ref kClean, out uint cp) >= 0 && cp != 0) cleanPoint = true;
+
+        DxMf.IMFMediaBuffer? buf = null;
+        try
+        {
+            if (sample.ConvertToContiguousBuffer(out buf) < 0 || buf == null) return null;
+            if (buf.Lock(out IntPtr ptr, out _, out uint curLen) < 0 || curLen == 0) return null;
+            int len = (int)curLen;
+            try
+            {
+                if (encScratch == null || encScratch.Length < len)
+                    encScratch = new byte[Math.Max(len, 262144)];
+                Marshal.Copy(ptr, encScratch, 0, len);
+            }
+            finally { buf.Unlock(); }
+
+            ScanAndCacheSpsPps(encScratch, len, out bool hasSps, out bool hasPps, out bool hasIdrNal);
+            bool isIdr = hasIdrNal || cleanPoint;
+            bool needPrepend = isIdr && (!hasSps || !hasPps) && cachedSps != null && cachedPps != null;
+
+            int extra = needPrepend ? (cachedSps!.Length + cachedPps!.Length) : 0;
+            byte[] pkt = new byte[16 + extra + len];
+            uint seq = ++frameSeq;
+            byte flags = (byte)((isIdr ? 1 : 0) | ((hasSps && hasPps) || needPrepend ? 2 : 0));
+
+            pkt[0] = (byte)'P';
+            pkt[1] = (byte)'S';
+            pkt[2] = (byte)'H';
+            pkt[3] = (byte)'1';
+            BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(4, 2), (ushort)outW);
+            BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(6, 2), (ushort)outH);
+            BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(8, 4), seq);
+            pkt[12] = flags;
+            pkt[13] = 0; pkt[14] = 0; pkt[15] = 0;
+
+            int off = 16;
+            if (needPrepend)
+            {
+                Buffer.BlockCopy(cachedSps!, 0, pkt, off, cachedSps!.Length);
+                off += cachedSps!.Length;
+                Buffer.BlockCopy(cachedPps!, 0, pkt, off, cachedPps!.Length);
+                off += cachedPps!.Length;
+            }
+            Buffer.BlockCopy(encScratch, 0, pkt, off, len);
+            return new EncodedFrame(pkt, outW, outH, isIdr, seq);
+        }
+        finally { DxMf.SafeRelease(ref buf); }
+    }
+
+    /// <summary>Memindai NAL Annex-B (00 00 01 / 00 00 00 01) untuk mendeteksi IDR, SPS (7), dan PPS (8).</summary>
+    void ScanAndCacheSpsPps(byte[] data, int len, out bool hasSps, out bool hasPps, out bool hasIdr)
+    {
+        hasSps = false;
+        hasPps = false;
+        hasIdr = false;
+
+        int i = 0;
+        while (i + 3 < len)
+        {
+            int scLen = 0;
+            if (data[i] == 0 && data[i + 1] == 0)
+            {
+                if (data[i + 2] == 1) scLen = 3;
+                else if (i + 3 < len && data[i + 2] == 0 && data[i + 3] == 1) scLen = 4;
+            }
+            if (scLen == 0) { i++; continue; }
+
+            int nalStart = i + scLen;
+            if (nalStart >= len) break;
+            int nalType = data[nalStart] & 0x1F;
+
+            // Cari start code berikutnya untuk mengetahui panjang NAL ini
+            int next = nalStart + 1;
+            while (next + 2 < len)
+            {
+                if (data[next] == 0 && data[next + 1] == 0 &&
+                    (data[next + 2] == 1 || (next + 3 < len && data[next + 2] == 0 && data[next + 3] == 1)))
+                    break;
+                next++;
+            }
+            if (next + 2 >= len) next = len;
+            int nalLen = next - nalStart;
+
+            if (nalType == 7 && nalLen > 0)
+            {
+                hasSps = true;
+                cachedSps = MakeAnnexBNal(data, nalStart, nalLen);
+            }
+            else if (nalType == 8 && nalLen > 0)
+            {
+                hasPps = true;
+                cachedPps = MakeAnnexBNal(data, nalStart, nalLen);
+            }
+            else if (nalType == 5)
+            {
+                hasIdr = true;
+            }
+
+            i = next;
+        }
+    }
+
+    static byte[] MakeAnnexBNal(byte[] src, int start, int len)
+    {
+        var dst = new byte[4 + len];
+        dst[0] = 0; dst[1] = 0; dst[2] = 0; dst[3] = 1;
+        Buffer.BlockCopy(src, start, dst, 4, len);
+        return dst;
+    }
+
+    void ReleaseEncoderOnly()
+    {
+        if (encMft != null)
+        {
+            try { encMft.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_END_OF_STREAM, UIntPtr.Zero); } catch { }
+            try { encMft.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_END_STREAMING, UIntPtr.Zero); } catch { }
+        }
+        encEvents = null;   // RCW sama dengan encMft — jangan release terpisah!
+        encCodecApi = null; // RCW sama dengan encMft — jangan release terpisah!
+        DxMf.SafeFinalRelease(ref encMft);
+        encIsHardware = false;
+        encIsAsync = false;
+        encUsesGpuInput = false;
+        needInputCount = 0;
+    }
+
+    void ReleaseXvpOnly()
+    {
+        if (xvpMft != null)
+        {
+            try { xvpMft.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_END_STREAMING, UIntPtr.Zero); } catch { }
+        }
+        DxMf.SafeFinalRelease(ref xvpMft);
+        DxMf.SafeFinalRelease(ref xvpNv12Tex);
+        xvpProvidesSamples = false;
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        ReleaseEncoderOnly();
+        ReleaseXvpOnly();
+        DxMf.SafeFinalRelease(ref dup);
+        DxMf.SafeFinalRelease(ref stagingTex);
+        DxMf.SafeFinalRelease(ref bgraTex);
+        DxMf.SafeFinalRelease(ref cleanTex);
+        DxMf.SafeFinalRelease(ref dxgiMgr);
+        DxMf.SafeFinalRelease(ref d3dCtx);
+        DxMf.SafeFinalRelease(ref d3dDev);
+        if (mfStarted)
+        {
+            mfStarted = false;
+            try { DxMf.MFShutdown(); } catch { }
+        }
+    }
+}

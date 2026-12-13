@@ -6,40 +6,159 @@ using System.Runtime.InteropServices;
 
 namespace PCRemote;
 
+static class ScreenHelpers
+{
+    public static ulong DrawCursor(IntPtr hdc, int originX, int originY)
+    {
+        var ci = new Native.CURSORINFO { cbSize = Marshal.SizeOf<Native.CURSORINFO>() };
+        if (!Native.GetCursorInfo(ref ci) || (ci.flags & Native.CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
+            return 0;
+
+        int x = ci.ptScreenPos.X - originX;
+        int y = ci.ptScreenPos.Y - originY;
+        if (Native.GetIconInfo(ci.hCursor, out var ii))
+        {
+            try
+            {
+                x -= ii.xHotspot;
+                y -= ii.yHotspot;
+            }
+            finally
+            {
+                if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
+                if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
+            }
+        }
+        Native.DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, Native.DI_NORMAL);
+        return ((ulong)(uint)x << 32) ^ (uint)y ^ (ulong)ci.hCursor.ToInt64();
+    }
+}
+
 /// <summary>
-/// Kotak surat 1-slot (latest-frame-only) ber-pacing ACK per klien layar.
-/// Menjaga maks 3 frame in-flight agar tetap tahan jitter Wi-Fi kecil tanpa menumpuk buffer TCP,
-/// dengan timeout pengaman 150 ms agar tidak pernah macet meski ACK tertunda.
+/// Antrean frame per klien layar yang mendukung 2 mode codec secara mulus:
+/// - Mode H.264 (PSH1): antrean FIFO terbatas (maks 6 frame = ~100 ms) ber-gerbang IDR.
+///   TIDAK PERNAH membuang P-frame di tengah jalan (anti korup/artefak hijau). Bila Wi-Fi macet &gt; 6 frame,
+///   antrean dibersihkan total dan langsung meminta IDR baru dari Intel QuickSync (&lt; 16 ms pulih bersih).
+/// - Mode JPEG (PSC1): kotak surat 1-slot (latest-frame-only) ber-pacing ACK.
 /// </summary>
 sealed class ScreenSink
 {
-    const int MaxInFlight = 3;
+    const int MaxInFlightJpeg = 3;
+    const int MaxInFlightH264 = 5;
+    const int MaxH264Queue = 6;
     const int AckTimeoutMs = 150;
 
-    sealed record FramePacket(uint Seq, byte[] Data);
+    sealed record FramePacket(uint Seq, byte[] Data, bool IsIdr);
 
     public int Id { get; }
+    volatile bool useH264;
+    public bool UseH264 => useH264;
+
+    readonly Action onNeedIdr;
+    readonly Action? onSwitchedToJpeg;
     readonly object gate = new();
-    FramePacket? latest;
+    FramePacket? latestJpeg;
+    readonly Queue<FramePacket> h264Queue = new(MaxH264Queue + 1);
+    bool awaitingIdr = true;
     uint lastSentSeq;
     uint lastAckSeq;
     long lastSentAt;
-    readonly uint[] ringSeq = new uint[8];
-    readonly long[] ringTick = new long[8];
+    readonly uint[] ringSeq = new uint[16];
+    readonly long[] ringTick = new long[16];
     int ringPos;
     readonly SemaphoreSlim signal = new(0, 1);
 
-    public ScreenSink(int id) => Id = id;
+    public ScreenSink(int id, bool h264, Action onNeedIdr, Action? onSwitchedToJpeg = null)
+    {
+        Id = id;
+        useH264 = h264;
+        this.onNeedIdr = onNeedIdr;
+        this.onSwitchedToJpeg = onSwitchedToJpeg;
+    }
 
     void Wake()
     {
         try { signal.Release(); } catch { }
     }
 
-    public void Publish(uint seq, byte[] frame)
+    public void MarkAwaitingIdr()
     {
-        lock (gate) latest = new FramePacket(seq, frame);
+        lock (gate)
+        {
+            if (!useH264) return;
+            h264Queue.Clear();
+            awaitingIdr = true;
+        }
+    }
+
+    public void SwitchToJpeg()
+    {
+        bool changed = false;
+        lock (gate)
+        {
+            if (useH264)
+            {
+                useH264 = false;
+                h264Queue.Clear();
+                latestJpeg = null;
+                lastSentSeq = 0;
+                lastAckSeq = 0;
+                lastSentAt = 0;
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            Wake();
+            try { onSwitchedToJpeg?.Invoke(); } catch { }
+        }
+    }
+
+    public void PublishJpeg(uint seq, byte[] frame)
+    {
+        if (useH264) return;
+        lock (gate)
+        {
+            if (useH264) return;
+            latestJpeg = new FramePacket(seq, frame, true);
+        }
         Wake();
+    }
+
+    public void PublishH264(uint seq, byte[] frame, bool isIdr)
+    {
+        if (!useH264) return;
+        bool needNewIdr = false;
+        lock (gate)
+        {
+            if (!useH264) return;
+            if (awaitingIdr)
+            {
+                if (!isIdr) return;
+                awaitingIdr = false;
+                h264Queue.Clear();
+                h264Queue.Enqueue(new FramePacket(seq, frame, true));
+            }
+            else if (isIdr)
+            {
+                // Keyframe segar tiba: langsung buang frame lama yang belum terkirim agar latensi nol!
+                h264Queue.Clear();
+                h264Queue.Enqueue(new FramePacket(seq, frame, true));
+            }
+            else if (h264Queue.Count >= MaxH264Queue)
+            {
+                // Wi-Fi macet > 100 ms: jangan buang 1 P-frame (bikin korup!), tapi reset bersih & minta IDR segar!
+                h264Queue.Clear();
+                awaitingIdr = true;
+                needNewIdr = true;
+            }
+            else
+            {
+                h264Queue.Enqueue(new FramePacket(seq, frame, false));
+            }
+        }
+        if (needNewIdr) onNeedIdr();
+        else Wake();
     }
 
     /// <summary>Catat ACK dari Android dan kembalikan RTT end-to-end (ms), atau -1 jika tidak cocok.</summary>
@@ -72,20 +191,41 @@ sealed class ScreenSink
             int waitMs = -1;
             lock (gate)
             {
-                if (latest != null)
+                long now = Environment.TickCount64;
+                if (useH264)
                 {
-                    long now = Environment.TickCount64;
+                    if (h264Queue.Count > 0)
+                    {
+                        int inFlight = unchecked((int)(lastSentSeq - lastAckSeq));
+                        long sinceSend = lastSentAt == 0 ? AckTimeoutMs : now - lastSentAt;
+                        if (h264Queue.Peek().IsIdr || inFlight < MaxInFlightH264 || sinceSend >= AckTimeoutMs)
+                        {
+                            f = h264Queue.Dequeue();
+                            lastSentSeq = f.Seq;
+                            lastSentAt = now;
+                            ringSeq[ringPos] = f.Seq;
+                            ringTick[ringPos] = now;
+                            ringPos = (ringPos + 1) & 15;
+                        }
+                        else
+                        {
+                            waitMs = (int)Math.Max(2, AckTimeoutMs - sinceSend);
+                        }
+                    }
+                }
+                else if (latestJpeg != null)
+                {
                     int inFlight = unchecked((int)(lastSentSeq - lastAckSeq));
                     long sinceSend = lastSentAt == 0 ? AckTimeoutMs : now - lastSentAt;
-                    if (inFlight < MaxInFlight || sinceSend >= AckTimeoutMs)
+                    if (inFlight < MaxInFlightJpeg || sinceSend >= AckTimeoutMs)
                     {
-                        f = latest;
-                        latest = null;
+                        f = latestJpeg;
+                        latestJpeg = null;
                         lastSentSeq = f.Seq;
                         lastSentAt = now;
                         ringSeq[ringPos] = f.Seq;
                         ringTick[ringPos] = now;
-                        ringPos = (ringPos + 1) & 7;
+                        ringPos = (ringPos + 1) & 15;
                     }
                     else
                     {
@@ -107,12 +247,11 @@ sealed class ScreenSink
 }
 
 /// <summary>
-/// Penangkap layar monitor Windows 11 ultra-halus (dioptimalkan untuk i5-1135G7 / Intel Iris Xe 1920x1080 60Hz -> layar 60/120Hz):
-/// - Fast 1:1 BitBlt ke DIBSection 32bpp persisten (melepas DWM desktop lock seketika tanpa stall StretchBlt).
-/// - Kursor Windows digambar 1:1 native sebelum downscale sehingga tetap halus dan akurat.
-/// - Exact 2x2 Box Anti-Aliased Downsample (1920x1080 -> 960x540) + hash perubahan dalam 1 pass SWAR (~1.2 ms, bebas shimmer teks).
-/// - Pipeline paralel 2-tahap (Capture Thread || Encode Thread) dengan swapchain 3-slot &amp; pacing sinkron 60/30 FPS bebas judder.
-/// - Auto-tajam Q=88 saat layar diam > 180 ms tanpa perlu capture ulang.
+/// Pengelola streaming layar Windows v18.0:
+/// - Jalur Utama: DXGI Desktop Duplication + Intel QuickSync H.264 Hardware MFT (1080p 60 FPS, PSH1).
+/// - Jalur Cadangan Otomatis: 2x2 Box Anti-Aliased JPEG (PSC1) bila klien versi lama, H.264 tidak tersedia,
+///   atau Android mengirim sinyal fallback ("s.fallback").
+/// Kedua jalur hanya berjalan bila ada klien aktif di mode tersebut (0% CPU/GPU saat idle!).
 /// </summary>
 sealed class ScreenStreamer : IDisposable
 {
@@ -140,7 +279,7 @@ sealed class ScreenStreamer : IDisposable
                 {
                     biSize = (uint)Marshal.SizeOf<Native.BITMAPINFOHEADER>(),
                     biWidth = w,
-                    biHeight = -h, // top-down DIB: baris 0 = atas, stride tepat w * 4
+                    biHeight = -h,
                     biPlanes = 1,
                     biBitCount = 32,
                     biCompression = Native.BI_RGB,
@@ -228,30 +367,57 @@ sealed class ScreenStreamer : IDisposable
 
     readonly object gate = new();
     readonly ConcurrentDictionary<int, ScreenSink> sinks = new();
-    CancellationTokenSource? runCts;
-    Thread? worker;
+    CancellationTokenSource? h264Cts;
+    Thread? h264Worker;
+    CancellationTokenSource? jpegCts;
+    Thread? jpegWorker;
+    long h264BackoffUntil;
+    int idrRequested;
     long smoothedRttMs = 14;
     long lastRttAt;
-    uint frameSeq;
-    int registerGen;
+    uint jpegFrameSeq;
+    int jpegRegGen;
 
-    public ScreenSink Register(int id)
+    public bool CanTryH264(bool preferH264) =>
+        preferH264 && Environment.TickCount64 >= Volatile.Read(ref h264BackoffUntil);
+
+    public (ScreenSink Sink, bool ActualH264) Register(int id, bool preferH264, Action? onSwitchedToJpeg = null)
     {
-        var sink = new ScreenSink(id);
+        bool useH264 = CanTryH264(preferH264);
+        var sink = new ScreenSink(id, useH264, () => RequestKeyFrame(), onSwitchedToJpeg);
         sinks[id] = sink;
-        Interlocked.Increment(ref registerGen);
-        EnsureRunning();
-        return sink;
+        if (useH264)
+            Volatile.Write(ref idrRequested, 1);
+        else
+            Interlocked.Increment(ref jpegRegGen);
+        SyncLoops();
+        return (sink, useH264);
     }
 
     public void Unregister(int id)
     {
         if (sinks.TryRemove(id, out var sink))
             sink.Dispose();
-        if (sinks.IsEmpty) Stop();
+        SyncLoops();
     }
 
-    /// <summary>Laporkan durasi kirim socket sebagai sinyal cadangan bila klien belum mengirim s.ack.</summary>
+    public void RequestKeyFrame(int? sinkId = null)
+    {
+        if (sinkId.HasValue && sinks.TryGetValue(sinkId.Value, out var s))
+            s.MarkAwaitingIdr();
+        Volatile.Write(ref idrRequested, 1);
+    }
+
+    public void SwitchSinkToJpeg(int id)
+    {
+        if (sinks.TryGetValue(id, out var s))
+        {
+            s.SwitchToJpeg();
+            Interlocked.Increment(ref jpegRegGen);
+            SyncLoops();
+        }
+    }
+
     public void ReportSendTime(long ms)
     {
         long now = Environment.TickCount64;
@@ -261,7 +427,6 @@ sealed class ScreenStreamer : IDisposable
         Volatile.Write(ref smoothedRttMs, (prev * 3 + ms) / 4);
     }
 
-    /// <summary>Laporkan RTT end-to-end aktual (kirim PC -> terima &amp; decode Android -> ACK) untuk pacing adaptif akurat.</summary>
     public void ReportAckRtt(long rttMs)
     {
         if (rttMs <= 0) return;
@@ -271,76 +436,226 @@ sealed class ScreenStreamer : IDisposable
         Volatile.Write(ref smoothedRttMs, (prev * 3 + rttMs) / 4);
     }
 
-    void EnsureRunning()
+    void SyncLoops()
     {
+        bool needH264 = false;
+        bool needJpeg = false;
+        foreach (var s in sinks.Values)
+        {
+            if (s.UseH264) needH264 = true;
+            else needJpeg = true;
+        }
+
+        CancellationTokenSource? cancelH264 = null;
+        CancellationTokenSource? cancelJpeg = null;
+
         lock (gate)
         {
-            if (sinks.IsEmpty) return;
-            if (runCts != null && !runCts.IsCancellationRequested && worker != null && worker.IsAlive) return;
-            try { runCts?.Cancel(); } catch { }
-            var cts = new CancellationTokenSource();
-            runCts = cts;
-            var th = new Thread(() => CaptureLoop(cts))
+            if (needH264)
             {
-                Name = "PCRemote.ScreenCapture",
-                IsBackground = true,
-                Priority = ThreadPriority.AboveNormal,
-            };
-            worker = th;
-            th.Start();
+                if (h264Cts == null || h264Cts.IsCancellationRequested || h264Worker == null || !h264Worker.IsAlive)
+                {
+                    cancelH264 = h264Cts;
+                    var cts = new CancellationTokenSource();
+                    h264Cts = cts;
+                    var th = new Thread(() => H264Loop(cts))
+                    {
+                        Name = "PCRemote.ScreenH264",
+                        IsBackground = true,
+                        Priority = ThreadPriority.AboveNormal,
+                    };
+                    try { th.SetApartmentState(ApartmentState.MTA); } catch { }
+                    h264Worker = th;
+                    th.Start();
+                }
+            }
+            else if (h264Cts != null)
+            {
+                cancelH264 = h264Cts;
+                h264Cts = null;
+            }
+
+            if (needJpeg)
+            {
+                if (jpegCts == null || jpegCts.IsCancellationRequested || jpegWorker == null || !jpegWorker.IsAlive)
+                {
+                    cancelJpeg = jpegCts;
+                    var cts = new CancellationTokenSource();
+                    jpegCts = cts;
+                    var th = new Thread(() => JpegCaptureLoop(cts))
+                    {
+                        Name = "PCRemote.ScreenJpeg",
+                        IsBackground = true,
+                        Priority = ThreadPriority.AboveNormal,
+                    };
+                    jpegWorker = th;
+                    th.Start();
+                }
+            }
+            else if (jpegCts != null)
+            {
+                cancelJpeg = jpegCts;
+                jpegCts = null;
+            }
+        }
+
+        if (cancelH264 != null) { try { cancelH264.Cancel(); } catch { } }
+        if (cancelJpeg != null) { try { cancelJpeg.Cancel(); } catch { } }
+    }
+
+    void FallbackAllH264ToJpeg()
+    {
+        Volatile.Write(ref h264BackoffUntil, Environment.TickCount64 + 30_000);
+        bool any = false;
+        foreach (var s in sinks.Values)
+        {
+            if (s.UseH264)
+            {
+                s.SwitchToJpeg();
+                any = true;
+            }
+        }
+        if (any)
+        {
+            Interlocked.Increment(ref jpegRegGen);
+            SyncLoops();
+        }
+    }
+
+    void H264Loop(CancellationTokenSource ownCts)
+    {
+        var ct = ownCts.Token;
+        uint mmTask = 0;
+        IntPtr mmHandle = IntPtr.Zero;
+        try { mmHandle = Native.AvSetMmThreadCharacteristicsW("Playback", ref mmTask); } catch { }
+
+        IntPtr hTimer = Native.CreateWaitableTimerExW(
+            IntPtr.Zero, null, Native.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Native.TIMER_ALL_ACCESS);
+        bool highRes = hTimer != IntPtr.Zero;
+
+        double ticksPerMs = Stopwatch.Frequency / 1000.0;
+        long nextDueTs = Stopwatch.GetTimestamp();
+        int rebuildCount = 0;
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                if (!sinks.Values.Any(s => s.UseH264)) break;
+
+                using var engine = new H264ScreenEngine();
+                if (!engine.Init())
+                {
+                    FallbackAllH264ToJpeg();
+                    break;
+                }
+
+                // Klien baru wajib menerima IDR pertama
+                Volatile.Write(ref idrRequested, 1);
+                nextDueTs = Stopwatch.GetTimestamp();
+                long lastIdrTick = 0;
+                int idrFlushLeft = 0;
+
+                while (!ct.IsCancellationRequested && sinks.Values.Any(s => s.UseH264))
+                {
+                    long rtt = Volatile.Read(ref smoothedRttMs);
+                    engine.AdjustBitrate(rtt);
+
+                    bool freshIdrReq = Interlocked.Exchange(ref idrRequested, 0) != 0;
+                    if (freshIdrReq) idrFlushLeft = 3;
+                    bool wantIdr = freshIdrReq || lastIdrTick == 0 || idrFlushLeft > 0;
+                    bool gotIdrThisCall = false;
+
+                    bool gotFrame = engine.CaptureAndEncode(
+                        forceIdr: wantIdr,
+                        waitTimeoutMs: 14,
+                        onFrame: f =>
+                        {
+                            if (f.IsIdr)
+                            {
+                                lastIdrTick = Environment.TickCount64;
+                                gotIdrThisCall = true;
+                                idrFlushLeft = 0;
+                            }
+                            foreach (var s in sinks.Values)
+                                if (s.UseH264) s.PublishH264(f.Seq, f.Packet, f.IsIdr);
+                        },
+                        out bool fatalErr,
+                        out bool needRebuild);
+
+                    if (wantIdr && !gotIdrThisCall && idrFlushLeft > 0) idrFlushLeft--;
+
+                    if (needRebuild)
+                    {
+                        foreach (var s in sinks.Values)
+                            if (s.UseH264) s.MarkAwaitingIdr();
+                        break; // keluar loop dalam -> bangun ulang H264ScreenEngine untuk resolusi baru!
+                    }
+                    if (fatalErr)
+                    {
+                        rebuildCount++;
+                        if (rebuildCount >= 2)
+                        {
+                            FallbackAllH264ToJpeg();
+                            return;
+                        }
+                        foreach (var s in sinks.Values)
+                            if (s.UseH264) s.MarkAwaitingIdr();
+                        try { ct.WaitHandle.WaitOne(200); } catch { return; }
+                        break;
+                    }
+                    if (gotFrame) rebuildCount = 0;
+
+                    // Pacing pas 60 FPS (16.67 ms) agar sinkron dengan layar 60/120 Hz tanpa judder
+                    double periodMs = rtt < 50 ? 16.6667 : 33.3333;
+                    long periodTicks = (long)Math.Round(periodMs * ticksPerMs);
+                    long nowTs = Stopwatch.GetTimestamp();
+                    nextDueTs += periodTicks;
+                    if (nextDueTs < nowTs - periodTicks) nextDueTs = nowTs;
+                    long remTicks = nextDueTs - nowTs;
+                    if (remTicks > (long)(1.2 * ticksPerMs) && Volatile.Read(ref idrRequested) == 0)
+                    {
+                        long wait100ns = (long)(remTicks * 10_000_000.0 / Stopwatch.Frequency);
+                        Wait100ns(hTimer, highRes, wait100ns);
+                    }
+                    else if (!gotFrame && Volatile.Read(ref idrRequested) == 0)
+                    {
+                        // Layar benar-benar diam: jeda ringan 8 ms agar hemat CPU/GPU tanpa kehilangan respons kursor!
+                        Wait100ns(hTimer, highRes, 80_000);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            FallbackAllH264ToJpeg();
+        }
+        finally
+        {
+            if (highRes) Native.CloseHandle(hTimer);
+            if (mmHandle != IntPtr.Zero) { try { Native.AvRevertMmThreadCharacteristics(mmHandle); } catch { } }
+            try { ownCts.Dispose(); } catch { }
         }
     }
 
     public void Stop()
     {
-        CancellationTokenSource? old;
+        CancellationTokenSource? oldH, oldJ;
         lock (gate)
         {
-            old = runCts;
-            runCts = null;
+            oldH = h264Cts; h264Cts = null;
+            oldJ = jpegCts; jpegCts = null;
         }
-        if (old != null)
-        {
-            try { old.Cancel(); } catch { }
-        }
+        if (oldH != null) { try { oldH.Cancel(); } catch { } }
+        if (oldJ != null) { try { oldJ.Cancel(); } catch { } }
     }
 
     static ImageCodecInfo? GetJpegCodec() =>
         ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
 
-    static ulong DrawCursorNative(IntPtr hdc, int originX, int originY)
-    {
-        var ci = new Native.CURSORINFO { cbSize = Marshal.SizeOf<Native.CURSORINFO>() };
-        if (!Native.GetCursorInfo(ref ci) || (ci.flags & Native.CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
-            return 0;
-
-        int x = ci.ptScreenPos.X - originX;
-        int y = ci.ptScreenPos.Y - originY;
-        if (Native.GetIconInfo(ci.hCursor, out var ii))
-        {
-            try
-            {
-                x -= ii.xHotspot;
-                y -= ii.yHotspot;
-            }
-            finally
-            {
-                if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
-                if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
-            }
-        }
-        Native.DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, Native.DI_NORMAL);
-        return ((ulong)(uint)x << 32) ^ (uint)y ^ (ulong)ci.hCursor.ToInt64();
-    }
-
-    /// <summary>Rata-rata dua piksel 32bpp RGB (SWAR bebas overflow &amp; tanpa float).</summary>
     static uint Avg2(uint a, uint b) =>
         ((a & b) & 0x00FFFFFFu) + (((a ^ b) & 0x00FEFEFEu) >> 1);
 
-    /// <summary>
-    /// Exact 2x2 Box Anti-Aliased Downsample (mis. 1920x1080 -> 960x540) sekaligus menghitung hash perubahan FNV-1a 64-bit.
-    /// Menghasilkan teks yang sangat bersih tanpa artefak shimmer dan selesai dalam ~1.2 ms pada i5-1135G7.
-    /// </summary>
     static ulong Downscale2xBoxAndHash(int[] src, int srcW, int[] dst, int outW, int outH)
     {
         ulong hash = 14695981039346656037UL;
@@ -371,7 +686,6 @@ sealed class ScreenStreamer : IDisposable
         return hash;
     }
 
-    /// <summary>Fallback downscale cepat untuk resolusi non-1080p atau monitor berukuran kecil.</summary>
     static ulong ScaleGeneralAndHash(int[] src, int srcW, int srcH, int[] dst, int outW, int outH)
     {
         ulong hash = 14695981039346656037UL;
@@ -412,7 +726,7 @@ sealed class ScreenStreamer : IDisposable
         return hash;
     }
 
-    void CaptureLoop(CancellationTokenSource ownCts)
+    void JpegCaptureLoop(CancellationTokenSource ownCts)
     {
         var ct = ownCts.Token;
         var jpegCodec = GetJpegCodec();
@@ -434,7 +748,6 @@ sealed class ScreenStreamer : IDisposable
         int[] srcPixels = Array.Empty<int>();
         int[] dstPixels = Array.Empty<int>();
 
-        // Swapchain 3-slot bebas race & bebas blocking antara Capture Thread dan Encode Thread
         var allSlots = new[] { new CaptureSlot(), new CaptureSlot(), new CaptureSlot() };
         var pipeGate = new object();
         var freeStack = new Stack<CaptureSlot>(2);
@@ -476,7 +789,7 @@ sealed class ScreenStreamer : IDisposable
 
                     try
                     {
-                        if (slot.Bmp != null && !sinks.IsEmpty)
+                        if (slot.Bmp != null && sinks.Values.Any(s => !s.UseH264))
                         {
                             long rtt = Volatile.Read(ref smoothedRttMs);
                             long targetQual = slot.Refine
@@ -495,7 +808,7 @@ sealed class ScreenStreamer : IDisposable
                             int jpegLen = (int)ms.Length;
                             if (jpegLen > 0)
                             {
-                                uint seq = Interlocked.Increment(ref frameSeq);
+                                uint seq = Interlocked.Increment(ref jpegFrameSeq);
                                 var pkt = new byte[12 + jpegLen];
                                 pkt[0] = (byte)'P';
                                 pkt[1] = (byte)'S';
@@ -507,7 +820,7 @@ sealed class ScreenStreamer : IDisposable
                                 Buffer.BlockCopy(ms.GetBuffer(), 0, pkt, 12, jpegLen);
 
                                 foreach (var s in sinks.Values)
-                                    s.Publish(seq, pkt);
+                                    if (!s.UseH264) s.PublishJpeg(seq, pkt);
                             }
                         }
                     }
@@ -524,7 +837,7 @@ sealed class ScreenStreamer : IDisposable
             }
         })
         {
-            Name = "PCRemote.ScreenEncode",
+            Name = "PCRemote.ScreenJpegEncode",
             IsBackground = true,
             Priority = ThreadPriority.AboveNormal,
         };
@@ -543,7 +856,7 @@ sealed class ScreenStreamer : IDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                if (sinks.IsEmpty) break;
+                if (!sinks.Values.Any(s => !s.UseH264)) break;
 
                 try
                 {
@@ -552,7 +865,6 @@ sealed class ScreenStreamer : IDisposable
                     int srcW = Math.Max(320, bounds.Width);
                     int srcH = Math.Max(200, bounds.Height);
 
-                    // Exact 2:1 box anti-aliased downsample pada 1920x1080 (960x540) atau layar >= 1600px genap
                     bool use2xBox = srcW >= 1600 && (srcW & 1) == 0 && (srcH & 1) == 0 && srcW / 2 <= 1280;
                     int outW, outH;
                     if (use2xBox)
@@ -578,7 +890,7 @@ sealed class ScreenStreamer : IDisposable
                             if (dib.Ensure(srcDc, srcW, srcH))
                             {
                                 captured = Native.BitBlt(dib.MemDc, 0, 0, srcW, srcH, srcDc, srcX, srcY, Native.SRCCOPY);
-                                if (captured) cursorHash = DrawCursorNative(dib.MemDc, srcX, srcY);
+                                if (captured) cursorHash = ScreenHelpers.DrawCursor(dib.MemDc, srcX, srcY);
                             }
                         }
                         finally
@@ -602,7 +914,7 @@ sealed class ScreenStreamer : IDisposable
                         hash ^= cursorHash * 1099511628211UL;
 
                         long now = Environment.TickCount64;
-                        int gen = Volatile.Read(ref registerGen);
+                        int gen = Volatile.Read(ref jpegRegGen);
                         bool sizeChanged = outW != lastOutW || outH != lastOutH;
                         bool forceSend = sizeChanged || gen != lastGen || now - lastSentAt >= 2500;
                         lastGen = gen;
@@ -629,7 +941,6 @@ sealed class ScreenStreamer : IDisposable
                         }
                         else if (needsRefine && now - lastChangeAt >= 180 && lastOutW == outW && lastOutH == outH)
                         {
-                            // Layar berhenti bergerak: kirim 1 frame tajam Q=88 dari hasil 2x2 anti-aliasing terakhir
                             needsRefine = false;
                             lastSentAt = now;
                             captureSlot.LoadPixels(dstPixels, outW, outH);
@@ -653,7 +964,6 @@ sealed class ScreenStreamer : IDisposable
                     continue;
                 }
 
-                // Pacing kelipatan pas 60Hz/120Hz (60 FPS = 16.67 ms, 30 FPS = 33.33 ms, 20 FPS = 50 ms) -> bebas judder 3:2!
                 long rtt = Volatile.Read(ref smoothedRttMs);
                 double periodMs = rtt < 26 ? 16.6667 : rtt < 55 ? 33.3333 : 50.0;
                 long periodTicks = (long)Math.Round(periodMs * ticksPerMs);

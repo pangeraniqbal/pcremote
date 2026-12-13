@@ -297,7 +297,7 @@ fun SettingsPage(onBack: () -> Unit) {
         ) {
             Icon(Icons.Default.Info, null, tint = Muted, modifier = Modifier.size(18.dp))
             Text("Versi", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("PC Remote v17.3", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("PC Remote v18.0", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 

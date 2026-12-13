@@ -94,6 +94,7 @@ sealed class Client
     public byte[]? UdpKey;
     public uint LastUdpSeq;
     public volatile bool AudioWant;
+    public volatile bool AudioOpus;
     public long AudioWantAt;
     public volatile bool AudioUdpEverOk;
     public volatile bool MixerWatch;
@@ -110,7 +111,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "17.3";
+    public const string AppVersion = "18.0";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -260,6 +261,7 @@ sealed class RemoteServer : IDisposable
         c.IsScreen = false;
         c.IsAudio = false;
         c.AudioWant = false;
+        c.AudioOpus = false;
         c.AudioUdpEverOk = false;
         c.MixerWatch = false;
         c.AudioUdpEp = null;
@@ -557,12 +559,34 @@ sealed class RemoteServer : IDisposable
         c.DeviceId = dev.Id;
         c.Name = dev.Name;
         c.IsScreen = true;
-        try { if (c.Tcp != null) c.Tcp.SendBufferSize = 262144; } catch { }
-        await SendAsync(c, new { t = "screen.ok" });
+        try { if (c.Tcp != null) c.Tcp.SendBufferSize = 524288; } catch { }
+
+        bool wantH264 = false;
+        if (r.TryGetProperty("codecs", out var codecsEl) && codecsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in codecsEl.EnumerateArray())
+            {
+                if (el.ValueKind == JsonValueKind.String &&
+                    string.Equals(el.GetString(), "h264", StringComparison.OrdinalIgnoreCase))
+                {
+                    wantH264 = true;
+                    break;
+                }
+            }
+        }
+
+        bool tryH264 = screenStream.CanTryH264(wantH264);
+        await SendAsync(c, new { t = "screen.ok", codec = tryH264 ? "h264" : "jpeg" });
         if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
 
-        var sink = screenStream.Register(c.Id);
+        var (sink, actualH264) = screenStream.Register(
+            c.Id,
+            tryH264,
+            onSwitchedToJpeg: () => _ = SendAsync(c, new { t = "screen.codec", codec = "jpeg" }));
         c.ScreenSink = sink;
+        if (tryH264 && !actualH264)
+            _ = SendAsync(c, new { t = "screen.codec", codec = "jpeg" });
+
         var scts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
         c.ScreenCts = scts;
         if (Volatile.Read(ref c.Closed) != 0)
@@ -624,8 +648,9 @@ sealed class RemoteServer : IDisposable
         c.DeviceId = dev.Id;
         c.Name = dev.Name;
         c.AudioSid = J.Int(r, "sid");
+        c.AudioOpus = string.Equals(J.Str(r, "codec"), "opus", StringComparison.OrdinalIgnoreCase);
         c.IsAudio = true;
-        await SendAsync(c, new { t = "audio.ok" });
+        await SendAsync(c, new { t = "audio.ok", codec = c.AudioOpus ? "opus" : "pcm" });
         if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
 
         var sink = new AudioSink();
@@ -695,6 +720,17 @@ sealed class RemoteServer : IDisposable
                     uint seq = sv.TryGetUInt32(out var u) ? u : (uint)Math.Max(0L, sv.GetInt64());
                     long rtt = sink.Ack(seq);
                     if (rtt > 0) screenStream.ReportAckRtt(rtt);
+                }
+            }
+            else if (t == "s.idr" && c.IsScreen)
+            {
+                screenStream.RequestKeyFrame(c.Id);
+            }
+            else if (t == "s.fallback" && c.IsScreen)
+            {
+                if (string.Equals(J.Str(r, "codec"), "jpeg", StringComparison.OrdinalIgnoreCase))
+                {
+                    screenStream.SwitchSinkToJpeg(c.Id);
                 }
             }
             return;
@@ -785,6 +821,8 @@ sealed class RemoteServer : IDisposable
             {
                 bool on = J.Bool(r, "on");
                 long now = Environment.TickCount64;
+                if (r.TryGetProperty("codec", out _))
+                    c.AudioOpus = string.Equals(J.Str(r, "codec"), "opus", StringComparison.OrdinalIgnoreCase);
                 c.AudioWant = on;
                 if (on)
                 {
@@ -1120,16 +1158,64 @@ sealed class RemoteServer : IDisposable
     }
 
     // ------------------------------------------------------------ Audio streaming (PC -> HP)
-    // Jalur utama = UDP (PMA1). Jalur cadangan = koneksi WebSocket TERPISAH (audio.sub / IsAudio).
+    // Jalur utama = UDP (PMA2 Opus 160 kbps / PMA1 PCM fallback).
+    // Jalur cadangan = koneksi WebSocket TERPISAH (audio.sub / IsAudio).
     // Kanal kontrol WebSocket TIDAK PERNAH dibanjiri paket audio sehingga tombol & trackpad 100% bebas beku!
+    bool HasPcmAudioClient() => clients.Values.Any(x => ((x.Authed && x.AudioWant) || x.IsAudio) && !x.AudioOpus);
+    bool HasOpusAudioClient() => clients.Values.Any(x => ((x.Authed && x.AudioWant) || x.IsAudio) && x.AudioOpus);
+
     void SyncAudioStream()
     {
         bool any = clients.Values.Any(x => (x.Authed && x.AudioWant) || x.IsAudio);
-        if (any) audioStream.Start(OnAudioPacket);
+        if (any) audioStream.Start(OnAudioPcmPacket, OnAudioOpusPacket, HasPcmAudioClient, HasOpusAudioClient);
         else audioStream.Stop();
     }
 
-    void OnAudioPacket(byte[] pcm, int len, int sampleRate)
+    void OnAudioOpusPacket(byte[] opus, int len, int frameSamples)
+    {
+        if (len <= 0 || len > 1024) return;
+        int total = 16 + len;
+        long now = Environment.TickCount64;
+        var udp = activeUdp;
+
+        lock (audioPktGate)
+        {
+            audioPkt[0] = (byte)'P';
+            audioPkt[1] = (byte)'M';
+            audioPkt[2] = (byte)'A';
+            audioPkt[3] = (byte)'2';
+            BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(12, 2), (ushort)frameSamples);
+            BinaryPrimitives.WriteUInt16LittleEndian(audioPkt.AsSpan(14, 2), (ushort)len);
+            Buffer.BlockCopy(opus, 0, audioPkt, 16, len);
+
+            foreach (var c in clients.Values)
+            {
+                if (!c.AudioOpus) continue;
+                if (c.Authed && c.AudioWant)
+                {
+                    var ep = c.AudioUdpEp;
+                    if (ep != null && udp != null && now - Volatile.Read(ref c.AudioUdpLastSeen) < 12000)
+                    {
+                        BinaryPrimitives.WriteInt32LittleEndian(audioPkt.AsSpan(4, 4), c.UdpSid);
+                        BinaryPrimitives.WriteUInt32LittleEndian(audioPkt.AsSpan(8, 4), ++c.AudioSeq);
+                        try { udp.Client.SendTo(audioPkt, 0, total, SocketFlags.None, ep); } catch { }
+                    }
+                }
+                else if (c.IsAudio)
+                {
+                    var sink = c.AudioSink;
+                    if (sink != null)
+                    {
+                        BinaryPrimitives.WriteInt32LittleEndian(audioPkt.AsSpan(4, 4), c.AudioSid);
+                        BinaryPrimitives.WriteUInt32LittleEndian(audioPkt.AsSpan(8, 4), ++c.AudioSeq);
+                        sink.Enqueue(audioPkt, total);
+                    }
+                }
+            }
+        }
+    }
+
+    void OnAudioPcmPacket(byte[] pcm, int len, int sampleRate)
     {
         if (len <= 0 || len > 1024) return;
         int total = 16 + len;
@@ -1148,6 +1234,7 @@ sealed class RemoteServer : IDisposable
 
             foreach (var c in clients.Values)
             {
+                if (c.AudioOpus) continue;
                 if (c.Authed && c.AudioWant)
                 {
                     var ep = c.AudioUdpEp;
@@ -1183,17 +1270,19 @@ sealed class RemoteServer : IDisposable
 
         uint seq = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(8, 4));
         byte cmd = buf[12];
+        bool wantOpus = (buf[13] & 1) != 0;
         // JANGAN perbarui c.LastWsSeen dari UDP agar WebSocket yang setengah-mati tetap terdeteksi & segera ditutup!
         if (cmd == 1)
         {
             var prevEp = c.AudioUdpEp;
             bool notify = seq == 1 || !c.AudioWant || prevEp == null || !ep.Equals(prevEp);
+            c.AudioOpus = wantOpus;
             c.AudioUdpEp = ep;
             c.AudioUdpEverOk = true;
             Volatile.Write(ref c.AudioUdpLastSeen, Environment.TickCount64);
             c.AudioWant = true;
             SyncAudioStream();
-            if (notify) _ = SendAsync(c, new { t = "audio.stream", on = true, mode = "udp" });
+            if (notify) _ = SendAsync(c, new { t = "audio.stream", on = true, mode = "udp", codec = wantOpus ? "opus" : "pcm" });
         }
         else
         {

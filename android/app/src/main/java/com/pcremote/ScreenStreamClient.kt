@@ -3,8 +3,12 @@ package com.pcremote
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.view.Surface
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CancellationException
@@ -25,9 +29,11 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
 import java.net.Socket
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
@@ -46,7 +52,7 @@ private class FastScreenSocketFactory(private val base: SocketFactory) : SocketF
     private fun tune(s: Socket): Socket = s.apply {
         runCatching { tcpNoDelay = true }
         runCatching { keepAlive = true }
-        runCatching { receiveBufferSize = 524288 }
+        runCatching { receiveBufferSize = 1048576 }
     }
     override fun createSocket(): Socket = tune(base.createSocket())
     override fun createSocket(host: String, port: Int): Socket = tune(base.createSocket(host, port))
@@ -58,10 +64,10 @@ private class FastScreenSocketFactory(private val base: SocketFactory) : SocketF
 }
 
 /**
- * Klien streaming layar Windows -> Android berlatensi rendah (hingga 50 FPS adaptif + ACK pacing):
+ * Klien streaming layar Windows -> Android v18.0:
+ * - Jalur utama: Hardware H.264 (PSH1) via MediaCodec Low-Latency langsung ke TextureView Surface (1080p 60 FPS).
+ * - Jalur cadangan otomatis: JPEG (PSC1) triple-buffered RGB_565 Bitmap bila PC versi lama atau MediaCodec gagal.
  * - Berjalan di koneksi TLS WebSocket TERPISAH agar tidak pernah mengganggu trackpad, tombol, atau Speaker HP.
- * - Mailbox 1-slot (latest-frame-only) + frame ACK agar buffer TCP tidak pernah menumpuk delay.
- * - Triple-buffered Bitmap reuse (inBitmap RGB_565: 2x lebih ringan memori & upload GPU, bebas jeda GC).
  */
 class ScreenStreamClient(
     private val ctx: Context,
@@ -69,13 +75,34 @@ class ScreenStreamClient(
 ) {
     val frame = MutableStateFlow<ScreenFrame?>(null)
     val connected = MutableStateFlow(false)
+    val isH264 = MutableStateFlow(false)
+    val hasVideoFrame = MutableStateFlow(false)
+    val videoSize = MutableStateFlow(Pair(1920, 1080))
 
-    private class PendingPkt(val w: Int, val h: Int, val seq: Long, val data: ByteArray)
+    private class JpegPkt(val w: Int, val h: Int, val seq: Long, val data: ByteArray)
+    private class H264Pkt(val w: Int, val h: Int, val seq: Long, val isIdr: Boolean, val data: ByteArray)
 
-    private val lock = Object()
-    private var pending: PendingPkt? = null
+    // ---- JPEG fallback state ----
+    private val jpegLock = Object()
+    private var pendingJpeg: JpegPkt? = null
+
+    // ---- Hardware H.264 MediaCodec state ----
+    private val h264QueueLock = Object()
+    private val h264Queue = ArrayDeque<H264Pkt>(8)
+    private val codecLock = Object()
+    private var activeSurface: Surface? = null
+    private var mediaCodec: MediaCodec? = null
+    private var codecW = 0
+    private var codecH = 0
+    private var cachedSps: ByteArray? = null
+    private var cachedPps: ByteArray? = null
+    @Volatile private var h264NeedIdr = true
+    @Volatile private var h264SessionFailed = false
+    @Volatile private var lastIdrReqAt = 0L
+
     @Volatile private var decoding = false
-    private var decodeThread: Thread? = null
+    private var jpegThread: Thread? = null
+    private var h264Thread: Thread? = null
 
     private val gen = AtomicInteger(0)
     private var job: Job? = null
@@ -101,18 +128,79 @@ class ScreenStreamClient(
 
     fun isRunning(): Boolean = job?.isActive == true
 
+    /** Dipanggil saat TextureView Surface tersedia (termasuk setelah rotasi atau masuk/keluar layar penuh). */
+    fun attachSurface(surface: Surface) {
+        synchronized(codecLock) {
+            if (activeSurface === surface) return
+            releaseCodecLocked()
+            activeSurface = surface
+            h264NeedIdr = true
+            hasVideoFrame.value = false
+        }
+        synchronized(h264QueueLock) {
+            h264Queue.clear()
+            h264QueueLock.notifyAll()
+        }
+        if (isH264.value) requestIdrNow(force = true)
+    }
+
+    /** Dipanggil sinkron dari onSurfaceTextureDestroyed SEBELUM Surface dihancurkan agar MediaCodec bebas crash. */
+    fun detachSurface(surface: Surface) {
+        synchronized(codecLock) {
+            if (activeSurface !== surface) return
+            releaseCodecLocked()
+            activeSurface = null
+            hasVideoFrame.value = false
+        }
+    }
+
+    private fun releaseCodecLocked() {
+        val mc = mediaCodec
+        mediaCodec = null
+        codecW = 0
+        codecH = 0
+        if (mc != null) {
+            runCatching { mc.stop() }
+            runCatching { mc.release() }
+        }
+    }
+
+    private fun requestIdrNow(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastIdrReqAt < 350L) return
+        lastIdrReqAt = now
+        activeWs?.send("{\"t\":\"s.idr\"}")
+    }
+
+    private fun triggerJpegFallback() {
+        h264SessionFailed = true
+        isH264.value = false
+        hasVideoFrame.value = false
+        synchronized(codecLock) { releaseCodecLocked() }
+        synchronized(h264QueueLock) { h264Queue.clear() }
+        activeWs?.send("{\"t\":\"s.fallback\",\"codec\":\"jpeg\"}")
+    }
+
     @Synchronized
     fun start(host: String, port: Int, fp: String, deviceId: String, token: String, preferWifiBind: Boolean = true) {
         stop(clearFrame = false)
         if (host.isBlank() || deviceId.isBlank() || token.isBlank()) return
 
         val myGen = gen.incrementAndGet()
+        h264SessionFailed = false
+        h264NeedIdr = true
         decoding = true
-        val dt = Thread({ decodeLoop() }, "pcremote-screen-decode").apply {
+
+        val jt = Thread({ jpegDecodeLoop() }, "pcremote-screen-jpeg").apply {
             isDaemon = true
             start()
         }
-        decodeThread = dt
+        val ht = Thread({ h264DecodeLoop() }, "pcremote-screen-h264").apply {
+            isDaemon = true
+            start()
+        }
+        jpegThread = jt
+        h264Thread = ht
 
         job = scope.launch {
             runLoop(myGen, host, port, fp, deviceId, token, preferWifiBind)
@@ -129,37 +217,306 @@ class ScreenStreamClient(
         connected.value = false
 
         decoding = false
-        synchronized(lock) {
-            pending = null
-            lock.notifyAll()
+        synchronized(jpegLock) {
+            pendingJpeg = null
+            jpegLock.notifyAll()
         }
-        val dt = decodeThread; decodeThread = null
-        dt?.interrupt()
-        if (dt != null && dt !== Thread.currentThread()) runCatching { dt.join(150) }
+        synchronized(h264QueueLock) {
+            h264Queue.clear()
+            h264QueueLock.notifyAll()
+        }
 
-        if (clearFrame) frame.value = null
+        val jt = jpegThread; jpegThread = null
+        val ht = h264Thread; h264Thread = null
+        jt?.interrupt()
+        ht?.interrupt()
+        if (jt != null && jt !== Thread.currentThread()) runCatching { jt.join(150) }
+        if (ht != null && ht !== Thread.currentThread()) runCatching { ht.join(250) }
+
+        synchronized(codecLock) { releaseCodecLocked() }
+
+        if (clearFrame) {
+            frame.value = null
+            isH264.value = false
+            hasVideoFrame.value = false
+            cachedSps = null
+            cachedPps = null
+        }
     }
 
     private fun enqueueBinary(bytes: ByteArray) {
         if (!decoding || bytes.size <= 12) return
-        if (bytes[0] != 'P'.code.toByte() || bytes[1] != 'S'.code.toByte() ||
-            bytes[2] != 'C'.code.toByte() || bytes[3] != '1'.code.toByte()
-        ) return
-        val w = (bytes[4].toInt() and 0xFF) or ((bytes[5].toInt() and 0xFF) shl 8)
-        val h = (bytes[6].toInt() and 0xFF) or ((bytes[7].toInt() and 0xFF) shl 8)
-        val seq = ((bytes[8].toLong() and 0xFFL)) or
-            ((bytes[9].toLong() and 0xFFL) shl 8) or
-            ((bytes[10].toLong() and 0xFFL) shl 16) or
-            ((bytes[11].toLong() and 0xFFL) shl 24)
-        if (w !in 64..4096 || h !in 64..4096) return
+        val b0 = bytes[0].toInt()
+        val b1 = bytes[1].toInt()
+        val b2 = bytes[2].toInt()
+        val b3 = bytes[3].toInt()
 
-        synchronized(lock) {
-            pending = PendingPkt(w, h, seq, bytes)
-            lock.notify()
+        // ---- Paket H.264 (PSH1, header 16 byte) ----
+        if (b0 == 'P'.code && b1 == 'S'.code && b2 == 'H'.code && b3 == '1'.code && bytes.size > 16) {
+            if (h264SessionFailed) return
+            val w = (bytes[4].toInt() and 0xFF) or ((bytes[5].toInt() and 0xFF) shl 8)
+            val h = (bytes[6].toInt() and 0xFF) or ((bytes[7].toInt() and 0xFF) shl 8)
+            val seq = ((bytes[8].toLong() and 0xFFL)) or
+                ((bytes[9].toLong() and 0xFFL) shl 8) or
+                ((bytes[10].toLong() and 0xFFL) shl 16) or
+                ((bytes[11].toLong() and 0xFFL) shl 24)
+            val flags = bytes[12].toInt() and 0xFF
+            val isIdr = (flags and 1) != 0
+            if (w !in 64..4096 || h !in 64..4096) return
+
+            if (!isH264.value) isH264.value = true
+            var needIdr = false
+            synchronized(h264QueueLock) {
+                if (isIdr) {
+                    // Keyframe baru tiba: buang antrean usang agar langsung real-time tanpa lag
+                    h264Queue.clear()
+                    h264Queue.addLast(H264Pkt(w, h, seq, true, bytes))
+                } else if (h264Queue.size >= 8) {
+                    // Antrean penuh: bersihkan semua & minta IDR baru (jangan buang 1 P-frame di tengah!)
+                    h264Queue.clear()
+                    h264NeedIdr = true
+                    needIdr = true
+                } else {
+                    h264Queue.addLast(H264Pkt(w, h, seq, false, bytes))
+                }
+                h264QueueLock.notify()
+            }
+            if (needIdr) requestIdrNow()
+            return
+        }
+
+        // ---- Paket JPEG fallback (PSC1, header 12 byte) ----
+        if (b0 == 'P'.code && b1 == 'S'.code && b2 == 'C'.code && b3 == '1'.code) {
+            val w = (bytes[4].toInt() and 0xFF) or ((bytes[5].toInt() and 0xFF) shl 8)
+            val h = (bytes[6].toInt() and 0xFF) or ((bytes[7].toInt() and 0xFF) shl 8)
+            val seq = ((bytes[8].toLong() and 0xFFL)) or
+                ((bytes[9].toLong() and 0xFFL) shl 8) or
+                ((bytes[10].toLong() and 0xFFL) shl 16) or
+                ((bytes[11].toLong() and 0xFFL) shl 24)
+            if (w !in 64..4096 || h !in 64..4096) return
+
+            if (isH264.value) {
+                isH264.value = false
+                hasVideoFrame.value = false
+                synchronized(codecLock) { releaseCodecLocked() }
+            }
+            synchronized(jpegLock) {
+                pendingJpeg = JpegPkt(w, h, seq, bytes)
+                jpegLock.notify()
+            }
         }
     }
 
-    private fun decodeLoop() {
+    /** Memindai SPS (NAL 7) dan PPS (NAL 8) pada aliran Annex-B untuk konfigurasi csd-0/csd-1 MediaCodec. */
+    private fun extractSpsPps(data: ByteArray, offset: Int, length: Int) {
+        val end = offset + length
+        var i = offset
+        while (i + 3 < end) {
+            val scLen = when {
+                data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1 -> 3
+                i + 3 < end && data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1 -> 4
+                else -> 0
+            }
+            if (scLen == 0) {
+                i++
+                continue
+            }
+            val nalStart = i + scLen
+            if (nalStart >= end) break
+            val nalType = data[nalStart].toInt() and 0x1F
+
+            var next = nalStart + 1
+            while (next + 2 < end) {
+                if (data[next].toInt() == 0 && data[next + 1].toInt() == 0 &&
+                    (data[next + 2].toInt() == 1 || (next + 3 < end && data[next + 2].toInt() == 0 && data[next + 3].toInt() == 1))
+                ) break
+                next++
+            }
+            if (next + 2 >= end) next = end
+            val nalLen = next - nalStart
+
+            if (nalType == 7 && nalLen > 0) {
+                cachedSps = ByteArray(4 + nalLen).also {
+                    it[3] = 1
+                    System.arraycopy(data, nalStart, it, 4, nalLen)
+                }
+            } else if (nalType == 8 && nalLen > 0) {
+                cachedPps = ByteArray(4 + nalLen).also {
+                    it[3] = 1
+                    System.arraycopy(data, nalStart, it, 4, nalLen)
+                }
+            }
+            i = next
+        }
+    }
+
+    private fun configureCodecLocked(w: Int, h: Int, surface: Surface): MediaCodec? {
+        releaseCodecLocked()
+        val sps = cachedSps
+        val pps = cachedPps
+
+        fun tryBuild(lowLatency: Boolean): MediaCodec? {
+            var mc: MediaCodec? = null
+            return try {
+                mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                    if (sps != null) setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+                    if (pps != null) setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+                    if (lowLatency) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                        }
+                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    }
+                }
+                mc.configure(fmt, surface, null, 0)
+                mc.start()
+                mc
+            } catch (_: Throwable) {
+                runCatching { mc?.release() }
+                null
+            }
+        }
+
+        val mc = tryBuild(lowLatency = true) ?: tryBuild(lowLatency = false) ?: return null
+        mediaCodec = mc
+        codecW = w
+        codecH = h
+        videoSize.value = Pair(w, h)
+        return mc
+    }
+
+    private fun h264DecodeLoop() {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+        val bufInfo = MediaCodec.BufferInfo()
+        var ptsUs = 0L
+        var consecErrors = 0
+
+        try {
+            while (decoding) {
+                val pkt = synchronized(h264QueueLock) {
+                    while (decoding && h264Queue.isEmpty()) {
+                        h264QueueLock.wait(250)
+                    }
+                    if (!decoding || h264Queue.isEmpty()) null else h264Queue.removeFirst()
+                } ?: continue
+
+                if (h264SessionFailed) continue
+                val payloadLen = pkt.data.size - 16
+                if (payloadLen <= 4) continue
+
+                if (pkt.isIdr) extractSpsPps(pkt.data, 16, payloadLen)
+
+                var needFallback = false
+                var wantIdr = false
+                var decodedOk = false
+
+                synchronized(codecLock) {
+                    val surf = activeSurface
+                    if (surf == null || !surf.isValid) {
+                        h264NeedIdr = true
+                        return@synchronized
+                    }
+                    if (h264NeedIdr && !pkt.isIdr) {
+                        wantIdr = true
+                        return@synchronized
+                    }
+
+                    try {
+                        var mc = mediaCodec
+                        if (mc == null || codecW != pkt.w || codecH != pkt.h) {
+                            if (!pkt.isIdr) {
+                                h264NeedIdr = true
+                                wantIdr = true
+                                return@synchronized
+                            }
+                            mc = configureCodecLocked(pkt.w, pkt.h, surf)
+                            if (mc == null) {
+                                consecErrors++
+                                if (consecErrors >= 3) needFallback = true
+                                else wantIdr = true
+                                return@synchronized
+                            }
+                        }
+
+                        val inIdx = mc.dequeueInputBuffer(15_000L)
+                        if (inIdx >= 0) {
+                            val inBuf = mc.getInputBuffer(inIdx)
+                            if (inBuf != null && inBuf.capacity() >= payloadLen) {
+                                inBuf.clear()
+                                inBuf.put(pkt.data, 16, payloadLen)
+                                ptsUs += 16_667L
+                                val flags = if (pkt.isIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                                mc.queueInputBuffer(inIdx, 0, payloadLen, ptsUs, flags)
+                                h264NeedIdr = false
+                            } else {
+                                mc.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                            }
+                        }
+
+                        // Kuras semua output buffer & render hanya frame paling segar langsung ke TextureView GPU!
+                        var latestOutIdx = -1
+                        var timeoutUs = 10_000L
+                        while (true) {
+                            val outIdx = mc.dequeueOutputBuffer(bufInfo, timeoutUs)
+                            timeoutUs = 0L
+                            if (outIdx >= 0) {
+                                if (latestOutIdx >= 0) {
+                                    mc.releaseOutputBuffer(latestOutIdx, false)
+                                }
+                                latestOutIdx = outIdx
+                            } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                val of = runCatching { mc.outputFormat }.getOrNull()
+                                if (of != null) {
+                                    val ow = if (of.containsKey("crop-right") && of.containsKey("crop-left")) {
+                                        of.getInteger("crop-right") - of.getInteger("crop-left") + 1
+                                    } else {
+                                        pkt.w
+                                    }
+                                    val oh = if (of.containsKey("crop-bottom") && of.containsKey("crop-top")) {
+                                        of.getInteger("crop-bottom") - of.getInteger("crop-top") + 1
+                                    } else {
+                                        pkt.h
+                                    }
+                                    if (ow in 64..4096 && oh in 64..4096) {
+                                        videoSize.value = Pair(ow, oh)
+                                    }
+                                }
+                            } else {
+                                break
+                            }
+                        }
+                        if (latestOutIdx >= 0) {
+                            mc.releaseOutputBuffer(latestOutIdx, true)
+                            if (!hasVideoFrame.value) hasVideoFrame.value = true
+                            consecErrors = 0
+                            decodedOk = true
+                        }
+                    } catch (_: Throwable) {
+                        releaseCodecLocked()
+                        h264NeedIdr = true
+                        consecErrors++
+                        if (consecErrors >= 3) needFallback = true
+                        else wantIdr = true
+                    }
+                }
+
+                if (needFallback) {
+                    triggerJpegFallback()
+                } else if (wantIdr) {
+                    requestIdrNow()
+                }
+                if (decoding && (decodedOk || !needFallback)) {
+                    activeWs?.send("{\"t\":\"s.ack\",\"s\":${pkt.seq}}")
+                }
+            }
+        } catch (_: InterruptedException) {
+        } finally {
+            synchronized(codecLock) { releaseCodecLocked() }
+        }
+    }
+
+    private fun jpegDecodeLoop() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         val pool = arrayOfNulls<Bitmap>(3)
         var slot = 0
@@ -167,12 +524,12 @@ class ScreenStreamClient(
 
         try {
             while (decoding) {
-                val pkt = synchronized(lock) {
-                    while (decoding && pending == null) {
-                        lock.wait(250)
+                val pkt = synchronized(jpegLock) {
+                    while (decoding && pendingJpeg == null) {
+                        jpegLock.wait(250)
                     }
-                    val p = pending
-                    pending = null
+                    val p = pendingJpeg
+                    pendingJpeg = null
                     p
                 } ?: continue
 
@@ -204,7 +561,6 @@ class ScreenStreamClient(
                     slot = (slot + 1) % pool.size
                     frame.value = ScreenFrame(bmp.asImageBitmap(), bmp.width, bmp.height, ++localSeq)
                 }
-                // Kirim ACK ringan segera setelah frame selesai didekode agar pacing PC tepat real-time tanpa bufferbloat
                 if (decoding) {
                     activeWs?.send("{\"t\":\"s.ack\",\"s\":${pkt.seq}}")
                 }
@@ -229,10 +585,12 @@ class ScreenStreamClient(
                 continue
             }
 
+            val codecsArr = if (h264SessionFailed) JSONArray(listOf("jpeg")) else JSONArray(listOf("h264", "jpeg"))
             val subMsg = JSONObject()
                 .put("t", "screen.sub")
                 .put("id", deviceId)
                 .put("token", token)
+                .put("codecs", codecsArr)
                 .toString()
 
             val req = Request.Builder().url("https://$host:$port/").build()
@@ -246,7 +604,23 @@ class ScreenStreamClient(
                     lastRxAt = SystemClock.elapsedRealtime()
                     val o = runCatching { JSONObject(text) }.getOrNull() ?: return
                     when (o.optString("t")) {
-                        "screen.ok" -> ready.complete(true)
+                        "screen.ok" -> {
+                            val c = o.optString("codec", "jpeg")
+                            val useH = c == "h264" && !h264SessionFailed
+                            isH264.value = useH
+                            if (useH) {
+                                h264NeedIdr = true
+                                webSocket.send("{\"t\":\"s.idr\"}")
+                            }
+                            ready.complete(true)
+                        }
+                        "screen.codec" -> {
+                            if (o.optString("codec") == "jpeg") {
+                                isH264.value = false
+                                hasVideoFrame.value = false
+                                synchronized(codecLock) { releaseCodecLocked() }
+                            }
+                        }
                         "auth" -> if (!o.optBoolean("ok")) ready.complete(false)
                     }
                 }

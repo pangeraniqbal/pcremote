@@ -10,6 +10,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
+import android.view.Surface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -127,6 +128,11 @@ class ConnectionManager(
     private val screenClient = ScreenStreamClient(ctx, scope)
     val screenFrame = screenClient.frame
     val screenConnected = screenClient.connected
+    val screenIsH264 = screenClient.isH264
+    val screenHasVideoFrame = screenClient.hasVideoFrame
+    val screenVideoSize = screenClient.videoSize
+    fun attachScreenSurface(surface: Surface) = screenClient.attachSurface(surface)
+    fun detachScreenSurface(surface: Surface) = screenClient.detachSurface(surface)
     private val pcSounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun buildBaseClient(): OkHttpClient = OkHttpClient.Builder()
@@ -381,7 +387,7 @@ class ConnectionManager(
         verifyControlAlive()
         if (audioStream.value && audioStreamMode.value.isEmpty()) {
             audioPlayer.nudgeRegister()
-            send("audio.stream") { put("on", true) }
+            send("audio.stream") { put("on", true); put("codec", "opus") }
         }
     }
 
@@ -464,7 +470,7 @@ class ConnectionManager(
                     curUdpKey = r.udpKey
                     serverVer.value = r.ver
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v17.3")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v18.0")
                     }
                     startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
                     if (audioStream.value) {
@@ -480,7 +486,7 @@ class ConnectionManager(
                                 }
                             }
                         }
-                        send("audio.stream") { put("on", true) }
+                        send("audio.stream") { put("on", true); put("codec", "opus") }
                     }
                     if (screenStream.value) {
                         val hostSnap = cur.host
@@ -532,7 +538,7 @@ class ConnectionManager(
                                     if (audioStream.value && audioStreamMode.value.isEmpty()) {
                                         stuckAudioTicks++
                                         audioPlayer.nudgeRegister()
-                                        sock.send("{\"t\":\"audio.stream\",\"on\":true}")
+                                        sock.send("{\"t\":\"audio.stream\",\"on\":true,\"codec\":\"opus\"}")
                                         if (stuckAudioTicks >= 2) {
                                             stuckAudioTicks = 0
                                             audioRestarts++
@@ -981,7 +987,7 @@ class ConnectionManager(
             val wifiBind = lastGoodWifiBind
             val online = state.value is Conn.Online && ws != null
             if (online && host.isNotBlank() && sid != 0 && key.isNotBlank()) {
-                send("audio.stream") { put("on", true) }
+                send("audio.stream") { put("on", true); put("codec", "opus") }
                 verifyControlAlive()
                 streamExec.execute {
                     if (audioToggleGen.get() != myToggle || !audioStream.value) return@execute
@@ -1028,6 +1034,8 @@ class ConnectionManager(
             }
         } else {
             screenClient.frame.value = null
+            screenClient.hasVideoFrame.value = false
+            screenClient.isH264.value = false
             screenClient.connected.value = false
             streamExec.execute {
                 if (!screenStream.value) screenClient.stop(clearFrame = true)

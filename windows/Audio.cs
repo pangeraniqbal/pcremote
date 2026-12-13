@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Concentus.Enums;
+using Concentus.Structs;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
@@ -261,17 +263,21 @@ static class AudioController
 }
 
 /// <summary>
-/// Penangkap audio sistem Windows berlatensi rendah (direct WASAPI AudioClient + AudioCaptureClient).
-/// - Buffer WASAPI 40 ms + polling timer presisi 4 ms (bebas buffer overflow &amp; bebas deadlock saat Stop/Restart).
-/// - Otomatis mengikuti perpindahan output audio default Windows (Speaker &lt;-&gt; Headset).
-/// - Menghasilkan paket 5 ms Stereo 16-bit PCM (48 kHz / 44.1 kHz, &lt; 1000 byte tanpa fragmentasi UDP).
+/// Penangkap audio sistem Windows berlatensi rendah (direct WASAPI AudioClient + AudioCaptureClient):
+/// - Jalur utama v18.0: Opus 48 kHz Stereo 10 ms (480 sample/ch, 160 kbps VBR + In-Band FEC, ~200 B/paket, 8x lebih hemat Wi-Fi).
+/// - Jalur cadangan: PCM 48 kHz Stereo 5 ms (PMA1) untuk kompatibilitas mundur penuh.
+/// - Otomatis mengikuti perpindahan output audio default Windows (Earphone kabel &lt;-&gt; Speaker Bluetooth).
 /// </summary>
 sealed class AudioStreamer : IDisposable
 {
     static readonly Guid SubtypeIeeeFloat = new("00000003-0000-0010-8000-00aa00389b71");
+    public const int OpusFrameSamples = 480; // 10.0 ms pada 48 kHz
 
     readonly object gate = new();
-    volatile Action<byte[], int, int>? onPacket;
+    volatile Action<byte[], int, int>? onPcmPacket;
+    volatile Action<byte[], int, int>? onOpusPacket;
+    volatile Func<bool>? needPcmCheck;
+    volatile Func<bool>? needOpusCheck;
     CancellationTokenSource? runCts;
     Thread? worker;
     int runGen;
@@ -287,15 +293,28 @@ sealed class AudioStreamer : IDisposable
         public int OutRate = 48000;
         public double RsPhase;
         public float PrevL, PrevR;
+
+        // Buffer Opus 10 ms (480 frame stereo = 960 short)
+        public readonly short[] OpusPcm = new short[OpusFrameSamples * 2];
+        public int OpusPos;
+        public readonly byte[] OpusOut = new byte[1024];
+        public OpusEncoder? OpusEnc;
     }
 
     public bool IsRunning { get { lock (gate) return runCts != null && !runCts.IsCancellationRequested; } }
 
-    public void Start(Action<byte[], int, int> packetCallback)
+    public void Start(
+        Action<byte[], int, int> pcmCallback,
+        Action<byte[], int, int>? opusCallback = null,
+        Func<bool>? needPcm = null,
+        Func<bool>? needOpus = null)
     {
         lock (gate)
         {
-            onPacket = packetCallback;
+            onPcmPacket = pcmCallback;
+            onOpusPacket = opusCallback;
+            needPcmCheck = needPcm;
+            needOpusCheck = needOpus;
             if (runCts != null && !runCts.IsCancellationRequested && worker != null && worker.IsAlive) return;
             try { runCts?.Cancel(); } catch { }
             int myGen = Interlocked.Increment(ref runGen);
@@ -341,6 +360,17 @@ sealed class AudioStreamer : IDisposable
         bool periodSet = false;
         if (!highRes) { try { Native.timeBeginPeriod(1); periodSet = true; } catch { } }
         var st = new Packetizer();
+        try
+        {
+            var enc = OpusEncoder.Create(48000, 2, OpusApplication.OPUS_APPLICATION_AUDIO);
+            enc.Bitrate = 160000;
+            enc.Complexity = 5;
+            enc.UseVBR = true;
+            enc.UseInbandFEC = true;
+            enc.PacketLossPercent = 5;
+            st.OpusEnc = enc;
+        }
+        catch { st.OpusEnc = null; }
 
         // Pantau perubahan perangkat audio default di task terpisah agar thread penangkap audio TIDAK PERNAH
         // terhambat 5-25 ms oleh panggilan COM IPC ke Windows AudioSrv.
@@ -387,6 +417,7 @@ sealed class AudioStreamer : IDisposable
                     st.PktBytes = pktFrames * 4;
                     if (st.PktBuf.Length < st.PktBytes) st.PktBuf = new byte[st.PktBytes];
                     st.PktPos = 0;
+                    st.OpusPos = 0;
                     st.RsPhase = 0;
                     st.PrevL = 0; st.PrevR = 0;
 
@@ -491,15 +522,36 @@ sealed class AudioStreamer : IDisposable
     {
         short sl = (short)Math.Clamp((int)MathF.Round(l * 32767f), short.MinValue, short.MaxValue);
         short sr = (short)Math.Clamp((int)MathF.Round(r * 32767f), short.MinValue, short.MaxValue);
+
         st.PktBuf[st.PktPos++] = (byte)(sl & 0xFF);
         st.PktBuf[st.PktPos++] = (byte)((sl >> 8) & 0xFF);
         st.PktBuf[st.PktPos++] = (byte)(sr & 0xFF);
         st.PktBuf[st.PktPos++] = (byte)((sr >> 8) & 0xFF);
 
+        st.OpusPcm[st.OpusPos++] = sl;
+        st.OpusPcm[st.OpusPos++] = sr;
+
         if (st.PktPos >= st.PktBytes)
         {
-            if (Volatile.Read(ref runGen) == myGen) onPacket?.Invoke(st.PktBuf, st.PktBytes, st.OutRate);
+            if (Volatile.Read(ref runGen) == myGen && (needPcmCheck == null || needPcmCheck()))
+                onPcmPacket?.Invoke(st.PktBuf, st.PktBytes, st.OutRate);
             st.PktPos = 0;
+        }
+
+        if (st.OpusPos >= OpusFrameSamples * 2)
+        {
+            st.OpusPos = 0;
+            var enc = st.OpusEnc;
+            var cb = onOpusPacket;
+            if (enc != null && cb != null && Volatile.Read(ref runGen) == myGen && (needOpusCheck == null || needOpusCheck()))
+            {
+                try
+                {
+                    int encoded = enc.Encode(st.OpusPcm, 0, OpusFrameSamples, st.OpusOut, 0, st.OpusOut.Length);
+                    if (encoded > 0) cb(st.OpusOut, encoded, OpusFrameSamples);
+                }
+                catch { }
+            }
         }
     }
 
