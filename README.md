@@ -42,39 +42,3 @@ WebSocket (teks JSON) di TCP **45820** (TLS); penemuan PC lewat UDP broadcast ke
 Pesan pertama: `hello` (token) atau `pair` (PIN). Perintah: `media.cmd/seek`, `vol.set/step/mute`, `mic.toggle`,
 `mixer.get/set`, `apps.list`, `app.launch`, `key.combo`, `key.text`, `mouse.move/btn/scroll`, `pc.power`, `macro.run`.
 PC mengirim `media` & `audio` hanya saat berubah (posisi lagu dihitung lokal di HP) → hemat baterai & jaringan.
-
-## 6. Checklist uji manual (±15 menit) — **wajib dijalankan sebelum dipakai rutin**
-Kode ini belum bisa dikompilasi/diuji di lingkungan pembuatnya (tanpa SDK .NET/Android & tanpa perangkat).
-Beri tanda ✔ setiap item; laporkan yang gagal beserta pesan error/Logcat.
-
-**Koneksi**
-- [ ] Build Windows & Android tanpa error
-- [ ] HP menemukan PC otomatis (atau lewat IP manual), PIN salah ditolak, PIN benar tersambung
-- [ ] Tutup & buka ulang aplikasi HP → tersambung otomatis tanpa PIN
-- [ ] Restart PC Remote di PC → HP tersambung lagi sendiri (status "Terputus…" lalu "Terhubung")
-- [ ] Matikan Wi-Fi HP 10 dtk lalu nyalakan → tersambung lagi
-
-**Musik** (putar lagu di Spotify/YouTube Chrome/VLC)
-- [ ] Judul tampil · Play/Pause · Next · Previous · geser durasi · slider volume · mute · tombol volume fisik HP
-
-**Aplikasi**
-- [ ] Tombol + menampilkan daftar aplikasi PC, tambah 3 aplikasi, tekan → terbuka di PC, tekan lama → hapus
-- [ ] Tutup & buka aplikasi HP → daftar masih ada
-
-**Tools**
-- [ ] Work: Copy, Paste, Undo, Redo, Desktop, Switch tab, All windows, Screenshot, Close window
-- [ ] Movie (YouTube/VLC): Pause/Resume, Backward, Forward, Mute, Full screen
-- [ ] Present (PowerPoint): Start, Next, Back, Black screen, End
-- [ ] Util: Mic on/off (cek di Pengaturan Windows → Suara → Input), Record, Screenshot, Snip, Switch tab
-- [ ] Other → App Mixer: ubah volume Chrome tanpa mengubah aplikasi lain; mute per-aplikasi
-- [ ] Other → Macro: buat macro (buka VS Code → jeda 2000 → buka URL → buka Spotify), jalankan
-- [ ] Other → Hotkey: buat `Ctrl+Shift+S` & `Win+E`, jalankan
-
-**Pad**
-- [ ] Gerak kursor mulus, ketuk = klik kiri, 2 jari ketuk = klik kanan, 2 jari geser = scroll, strip scroll
-- [ ] Ketuk-tahan-geser = seret jendela, tombol Klik kiri/kanan
-- [ ] Keyboard: ketik huruf, spasi, hapus (termasuk saat field kosong), Enter, panah, Ctrl+C lewat chip Ctrl, teks Indonesia/emoji
-
-**PC**
-- [ ] Lock · Sleep · Restart · Shutdown (muncul konfirmasi)
-
