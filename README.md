@@ -78,21 +78,3 @@ Beri tanda ✔ setiap item; laporkan yang gagal beserta pesan error/Logcat.
 **PC**
 - [ ] Lock · Sleep · Restart · Shutdown (muncul konfirmasi)
 
-## 7. Keterbatasan yang perlu diketahui
-- Aplikasi Windows yang berjalan **sebagai Administrator** (atau layar UAC) tidak menerima input dari PC Remote
-  biasa. Solusi: jalankan PC Remote juga sebagai Administrator (klik kanan → Run as administrator).
-- *Record* memakai Win+Alt+R (Xbox Game Bar harus aktif). *Screenshot* = Win+PrtSc (tersimpan di Gambar\Screenshots).
-- Tombol Movie memakai pintasan umum (Space, ←/→, F). Pemutar yang berbeda (mis. MPC-HC memakai Alt+Enter untuk layar penuh)
-  bisa diatasi lewat Hotkey Mapper.
-- *Other* diletakkan sebagai tab ke-5 di halaman **Tools** (agar bottom bar tetap 5 item). Mudah dipindah jadi halaman sendiri.
-- Saat PC sleep, koneksi putus; PC tidak bisa dibangunkan dari HP (Wake-on-LAN belum ada).
-- Jaringan dengan *AP isolation* / VPN aktif dapat memblokir penemuan otomatis → pakai IP manual.
-- Android 16+ dapat meminta izin "akses jaringan lokal" bila aplikasi ditargetkan ke API lebih baru; izinkan jika muncul.
-
-## 8. Tanpa install apa pun: biarkan GitHub yang build (.exe + .apk)
-1. Buat akun di github.com → **New repository** (Private) → unggah seluruh isi folder ini (termasuk folder `.github`).
-   Bila `.github` tidak ikut terunggah: *Add file → Create new file*, nama `.github/workflows/build.yml`, tempel isi `build.yml`.
-2. Buka tab **Actions** → tunggu ±5–8 menit sampai kedua job hijau.
-3. Klik run terbaru → bagian **Artifacts** → unduh `PCRemote-Windows-EXE` (PCRemote.exe) dan `PCRemote-Android-APK` (app-release.apk).
-4. EXE bisa langsung dijalankan di Windows 10/11. APK dikirim ke HP dan dipasang (izinkan "pasang dari sumber tidak dikenal").
-Bila build gagal, salin log merah dari Actions dan kirim ke saya untuk diperbaiki.
