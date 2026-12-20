@@ -101,3 +101,22 @@ sealed interface PairResult {
     data object Ok : PairResult
     data class Err(val msg: String) : PairResult
 }
+
+/**
+ * Profil kelancaran streaming layar & audio (v19.0):
+ * - AUTO: mengukur jitter jaringan nyata & memilih profil optimal otomatis (cepat naik, lambat turun).
+ * - SMOOTH: buffer besar — mengorbankan sedikit realtime demi 60fps & audio bebas putus di Wi-Fi padat.
+ * - BALANCED: seimbang antara responsivitas dan ketahanan jitter.
+ * - REALTIME: latensi serendah mungkin — ideal untuk Wi-Fi 5 GHz sepi atau koneksi kabel USB/ADB.
+ */
+enum class StreamMode(val key: String, val label: String) {
+    AUTO("auto", "Otomatis"),
+    SMOOTH("smooth", "Mulus"),
+    BALANCED("balanced", "Seimbang"),
+    REALTIME("realtime", "Realtime");
+
+    companion object {
+        fun fromKey(raw: String?): StreamMode =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}

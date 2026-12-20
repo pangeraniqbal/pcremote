@@ -36,9 +36,11 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
 import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
+import kotlin.math.abs
 
 data class ScreenFrame(
     val image: ImageBitmap,
@@ -110,12 +112,34 @@ class ScreenStreamClient(
     private var job: Job? = null
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var lastRxAt = 0L
+    @Volatile private var streamMode: StreamMode = StreamMode.BALANCED
+    @Volatile private var lastH264RxMs = 0L
+    private val rxAckCounter = AtomicInteger(0)
+    var onJitterSample: ((Int) -> Unit)? = null
 
-    private fun buildClient(fp: String?, useWifiBind: Boolean): OkHttpClient {
+    fun setStreamMode(mode: StreamMode) {
+        val eff = if (mode == StreamMode.AUTO) StreamMode.BALANCED else mode
+        streamMode = eff
+        activeWs?.send("{\"t\":\"stream.mode\",\"mode\":\"${eff.key}\"}")
+    }
+
+    private fun targetBufferFrames(): Int = when (streamMode) {
+        StreamMode.REALTIME -> 0
+        StreamMode.BALANCED, StreamMode.AUTO -> 4   // ~67 ms bantalan pacing halus
+        StreamMode.SMOOTH -> 9                      // ~150 ms bantalan pacing ultra-halus
+    }
+
+    private fun maxQueueFrames(): Int = when (streamMode) {
+        StreamMode.REALTIME -> 8
+        StreamMode.BALANCED, StreamMode.AUTO -> 18
+        StreamMode.SMOOTH -> 30
+    }
+
+    private fun buildClient(host: String, fp: String?, useWifiBind: Boolean): OkHttpClient {
         val trust = PinTrust(fp)
         val sc = SSLContext.getInstance("TLS")
         sc.init(null, arrayOf<TrustManager>(trust), null)
-        val rawFactory = (if (useWifiBind) Net.wifi(ctx)?.socketFactory else null) ?: SocketFactory.getDefault()
+        val rawFactory = Net.networkForHost(ctx, host, useWifiBind)?.socketFactory ?: SocketFactory.getDefault()
         return OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply { maxRequests = 16; maxRequestsPerHost = 16 })
             .socketFactory(FastScreenSocketFactory(rawFactory))
@@ -191,6 +215,8 @@ class ScreenStreamClient(
         val myGen = gen.incrementAndGet()
         h264SessionFailed = false
         h264NeedIdr = true
+        lastH264RxMs = 0L
+        rxAckCounter.set(0)
         decoding = true
 
         val jt = Thread({ jpegDecodeLoop() }, "pcremote-screen-jpeg").apply {
@@ -269,13 +295,34 @@ class ScreenStreamClient(
             if (w !in 64..4096 || h !in 64..4096) return
 
             if (!isH264.value) isH264.value = true
+            // Ukur jitter kedatangan paket saat layar bergerak kontinu (< 120 ms) untuk mesin Auto-Jitter
+            val rxNow = SystemClock.elapsedRealtime()
+            val prevRx = lastH264RxMs
+            lastH264RxMs = rxNow
+            if (prevRx > 0L) {
+                val gap = rxNow - prevRx
+                if (gap in 1L..120L) {
+                    onJitterSample?.invoke(abs(gap - 17L).toInt().coerceAtMost(200))
+                }
+            }
+            // Kirim ACK segera saat tiba agar Windows mengukur RTT jaringan murni (bukan delay buffer playout!)
+            val ackN = rxAckCounter.incrementAndGet()
+            if (isIdr || (ackN and 1) == 0) {
+                activeWs?.send("{\"t\":\"s.ack\",\"s\":$seq}")
+            }
+
+            val targetF = targetBufferFrames()
+            val maxQ = maxQueueFrames()
             var needIdr = false
             synchronized(h264QueueLock) {
                 if (isIdr) {
-                    // Keyframe baru tiba: buang antrean usang agar langsung real-time tanpa lag
-                    h264Queue.clear()
+                    // Di mode Realtime atau saat butuh IDR/antrean menumpuk, bersihkan antrean usang.
+                    // Di mode Seimbang/Mulus saat aliran sehat, antrekan IDR secara FIFO agar gambar tidak melompat!
+                    if (targetF == 0 || h264NeedIdr || h264Queue.size > targetF + 6) {
+                        h264Queue.clear()
+                    }
                     h264Queue.addLast(H264Pkt(w, h, seq, true, bytes))
-                } else if (h264Queue.size >= 8) {
+                } else if (h264Queue.size >= maxQ) {
                     // Antrean penuh: bersihkan semua & minta IDR baru (jangan buang 1 P-frame di tengah!)
                     h264Queue.clear()
                     h264NeedIdr = true
@@ -397,7 +444,8 @@ class ScreenStreamClient(
         var consecErrors = 0
         var fpsCount = 0
         var fpsWindowStart = SystemClock.elapsedRealtime()
-        var ackCounter = 0
+        var lastBeatNs = 0L
+        var motionStreak = 0
 
         fun drainOutputs(mc: MediaCodec, pktW: Int, pktH: Int, firstTimeoutUs: Long): Boolean {
             var latestOutIdx = -1
@@ -449,7 +497,7 @@ class ScreenStreamClient(
 
         try {
             while (decoding) {
-                var moreQueued = false
+                var queuedAfter = 0
                 val pkt = synchronized(h264QueueLock) {
                     while (decoding && h264Queue.isEmpty()) {
                         h264QueueLock.wait(250)
@@ -457,16 +505,54 @@ class ScreenStreamClient(
                     if (!decoding || h264Queue.isEmpty()) null
                     else {
                         val p = h264Queue.removeFirst()
-                        moreQueued = h264Queue.isNotEmpty()
+                        queuedAfter = h264Queue.size
                         p
                     }
                 } ?: continue
+                val moreQueued = queuedAfter > 0
 
                 if (h264SessionFailed) continue
                 val payloadLen = pkt.data.size - 16
                 if (payloadLen <= 4) continue
 
                 if (pkt.isIdr) extractSpsPps(pkt.data, 16, payloadLen)
+
+                // Playout pacing adaptif (bebas lock!) — menstabilkan burst TCP menjadi irama 60.0 FPS presisi tanpa bias waktu decode
+                val targetF = targetBufferFrames()
+                if (targetF > 0) {
+                    val nowNs = System.nanoTime()
+                    val sincePrevNs = if (lastBeatNs == 0L) Long.MAX_VALUE else nowNs - lastBeatNs
+                    if (sincePrevNs > 180_000_000L) {
+                        // Frame pertama setelah layar diam (> 180 ms): render instan 0 ms agar klik/ketik langsung tampil!
+                        motionStreak = 0
+                        lastBeatNs = nowNs
+                    } else {
+                        motionStreak = minOf(motionStreak + 1, 60)
+                        if (motionStreak >= 3) {
+                            val paceNs = when {
+                                queuedAfter == 0 -> 20_500_000L             // bangun bantalan perlahan tanpa jeda terlihat
+                                queuedAfter < targetF - 1 -> 18_500_000L    // isi bantalan halus
+                                queuedAfter <= targetF + 2 -> 16_666_667L   // irama 60.0 FPS presisi
+                                queuedAfter <= targetF + 6 -> 14_200_000L   // kejar burst ringan tanpa buang frame
+                                else -> 11_000_000L                         // kuras burst besar mulus
+                            }
+                            val dueNs = lastBeatNs + paceNs
+                            val waitNs = dueNs - nowNs
+                            if (waitNs in 400_000L..24_000_000L && decoding) {
+                                LockSupport.parkNanos(waitNs)
+                                lastBeatNs = dueNs
+                            } else {
+                                lastBeatNs = nowNs
+                            }
+                        } else {
+                            lastBeatNs = nowNs
+                        }
+                    }
+                    if (!decoding) break
+                } else {
+                    motionStreak = 0
+                    lastBeatNs = 0L
+                }
 
                 var needFallback = false
                 var wantIdr = false
@@ -521,8 +607,9 @@ class ScreenStreamClient(
                             }
                         }
 
-                        // Tunggu maks 2 ms hanya jika antrean kosong; bila paket berikut sudah tiba, lanjut 0 ms!
-                        if (drainOutputs(mc, pkt.w, pkt.h, if (moreQueued) 0L else 2_000L)) {
+                        // Di mode pacing atau antrean kosong, beri 2 ms agar frame hasil decode langsung tampil tepat irama!
+                        val postTimeoutUs = if (decodedOk) 0L else if (targetF > 0 || !moreQueued) 2_000L else 0L
+                        if (drainOutputs(mc, pkt.w, pkt.h, postTimeoutUs)) {
                             consecErrors = 0
                             decodedOk = true
                         }
@@ -539,12 +626,6 @@ class ScreenStreamClient(
                     triggerJpegFallback()
                 } else if (wantIdr) {
                     requestIdrNow()
-                }
-                if (decoding && (decodedOk || !needFallback)) {
-                    ackCounter++
-                    if (pkt.isIdr || (ackCounter and 1) == 0) {
-                        activeWs?.send("{\"t\":\"s.ack\",\"s\":${pkt.seq}}")
-                    }
                 }
             }
         } catch (_: InterruptedException) {
@@ -625,7 +706,7 @@ class ScreenStreamClient(
             val closed = CompletableDeferred<Unit>()
             val ready = CompletableDeferred<Boolean>()
             val useWifiBind = if (fails % 2 == 0) preferWifiBind else !preferWifiBind
-            val http = runCatching { buildClient(fp, useWifiBind) }.getOrNull()
+            val http = runCatching { buildClient(host, fp, useWifiBind) }.getOrNull()
             if (http == null) {
                 fails++
                 delay(minOf(800L * fails, 3000L))
@@ -657,6 +738,7 @@ class ScreenStreamClient(
                             if (m.isNotBlank()) serverMode.value = m
                             val useH = c == "h264" && !h264SessionFailed
                             isH264.value = useH
+                            webSocket.send("{\"t\":\"stream.mode\",\"mode\":\"${streamMode.key}\"}")
                             if (useH) {
                                 h264NeedIdr = true
                                 webSocket.send("{\"t\":\"s.idr\"}")

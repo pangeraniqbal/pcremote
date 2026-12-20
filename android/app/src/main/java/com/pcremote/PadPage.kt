@@ -1,15 +1,17 @@
 package com.pcremote
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.speech.RecognizerIntent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -53,11 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -69,6 +69,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.hypot
 import kotlin.math.min
@@ -96,16 +97,15 @@ class PadSender(private val c: ConnectionManager) {
         lastFlushAt = 0L
     }
 
-    fun move(dx: Float, dy: Float) {
+    fun move(dx: Float, dy: Float, eventTimeMs: Long = SystemClock.uptimeMillis()) {
         val invD = 1f / density.coerceAtLeast(1f)
         val dxDp = dx * invD
         val dyDp = dy * invD
-        val now = SystemClock.uptimeMillis()
-        val dtMs = if (lastMoveAt == 0L) 8f else (now - lastMoveAt).coerceIn(4L, 40L).toFloat()
-        lastMoveAt = now
+        val dtMs = if (lastMoveAt == 0L) 8f else (eventTimeMs - lastMoveAt).coerceIn(2L, 40L).toFloat()
+        lastMoveAt = eventTimeMs
 
-        val vel = hypot(dxDp, dyDp) / dtMs   // kecepatan fisik jari (dp/ms), konsisten di 60/90/120 Hz
-        smoothVel = if (smoothVel == 0f) vel else smoothVel * 0.65f + vel * 0.35f
+        val vel = hypot(dxDp, dyDp) / dtMs   // kecepatan fisik jari (dp/ms), akurat ke timestamp kernel 120-480 Hz
+        smoothVel = if (smoothVel == 0f) vel else smoothVel * 0.68f + vel * 0.32f
         val curve = 0.68f + (smoothVel * 1.15f).coerceAtMost(2.15f)
         val gain = sens * 2.55f * curve
         mx += dxDp * gain
@@ -333,80 +333,212 @@ private fun IconBox(
     ) { Icon(icon, null, tint = if (active) Bg else Ink) }
 }
 
+/**
+ * View sentuh native Android (langsung membaca MotionEvent + historical samples 120–480 Hz):
+ * bebas jeda rekomposisi Compose & tetap menjaga semua gestur (geser, klik kiri, klik kanan 2 jari, scroll 2 jari, drag).
+ */
+private class RawTouchPadView(context: Context) : View(context) {
+    var pad: PadSender? = null
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val moveSlop = slop * 0.50f
+    private var lastTapUpAt = 0L
+    private var downAt = 0L
+    private var dragCandidate = false
+    private var activeId = MotionEvent.INVALID_POINTER_ID
+    private var lastX = 0f
+    private var lastY = 0f
+    private var lastCx = 0f
+    private var lastCy = 0f
+    private var inMulti = false
+    private var maxPtr = 0
+    private var moved = false
+    private var scrolled = false
+    private var dragging = false
+    private var totalX = 0f
+    private var totalY = 0f
+    private var sTotalX = 0f
+    private var sTotalY = 0f
+
+    private fun centroidX(ev: MotionEvent, histIdx: Int = -1): Float {
+        val n = ev.pointerCount
+        if (n == 0) return 0f
+        var s = 0f
+        for (i in 0 until n) s += if (histIdx >= 0) ev.getHistoricalX(i, histIdx) else ev.getX(i)
+        return s / n
+    }
+
+    private fun centroidY(ev: MotionEvent, histIdx: Int = -1): Float {
+        val n = ev.pointerCount
+        if (n == 0) return 0f
+        var s = 0f
+        for (i in 0 until n) s += if (histIdx >= 0) ev.getHistoricalY(i, histIdx) else ev.getY(i)
+        return s / n
+    }
+
+    private fun feedSingleMove(p: PadSender, dx: Float, dy: Float, tMs: Long) {
+        if (dx == 0f && dy == 0f) return
+        totalX += dx
+        totalY += dy
+        if (!moved && hypot(totalX, totalY) > moveSlop) {
+            moved = true
+            if (dragCandidate) {
+                dragging = true
+                p.down("left")
+            }
+            p.move(totalX * 0.5f, totalY * 0.5f, tMs)
+            p.flush(force = true)
+        } else if (moved) {
+            p.move(dx, dy, tMs)
+            p.flush(force = false)
+        }
+    }
+
+    private fun feedScroll(p: PadSender, dx: Float, dy: Float) {
+        if (dx == 0f && dy == 0f) return
+        sTotalX += dx
+        sTotalY += dy
+        if (!scrolled && hypot(sTotalX, sTotalY) > slop) scrolled = true
+        if (scrolled) {
+            p.scroll(dx, dy)
+            p.flush(force = false)
+        }
+    }
+
+    private fun releaseDragIfNeeded() {
+        if (dragging) {
+            dragging = false
+            pad?.up("left")
+        }
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        val p = pad ?: return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                downAt = ev.eventTime
+                dragCandidate = (downAt - lastTapUpAt) in 1L..299L
+                activeId = ev.getPointerId(0)
+                lastX = ev.getX(0)
+                lastY = ev.getY(0)
+                inMulti = false
+                maxPtr = 1
+                moved = false
+                scrolled = false
+                dragging = false
+                totalX = 0f; totalY = 0f
+                sTotalX = 0f; sTotalY = 0f
+                p.resetStroke()
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (ev.pointerCount > maxPtr) maxPtr = ev.pointerCount
+                if (ev.pointerCount >= 2) {
+                    inMulti = true
+                    lastCx = centroidX(ev)
+                    lastCy = centroidY(ev)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val count = ev.pointerCount
+                if (count > maxPtr) maxPtr = count
+                if (count >= 2) {
+                    if (!inMulti) {
+                        inMulti = true
+                        lastCx = centroidX(ev)
+                        lastCy = centroidY(ev)
+                    }
+                    val hist = ev.historySize
+                    for (h in 0 until hist) {
+                        val cx = centroidX(ev, h)
+                        val cy = centroidY(ev, h)
+                        feedScroll(p, cx - lastCx, cy - lastCy)
+                        lastCx = cx; lastCy = cy
+                    }
+                    val cx = centroidX(ev)
+                    val cy = centroidY(ev)
+                    feedScroll(p, cx - lastCx, cy - lastCy)
+                    lastCx = cx; lastCy = cy
+                } else if (maxPtr == 1 && count == 1) {
+                    val idx = ev.findPointerIndex(activeId).takeIf { it >= 0 } ?: 0
+                    val hist = ev.historySize
+                    for (h in 0 until hist) {
+                        val hx = ev.getHistoricalX(idx, h)
+                        val hy = ev.getHistoricalY(idx, h)
+                        feedSingleMove(p, hx - lastX, hy - lastY, ev.getHistoricalEventTime(h))
+                        lastX = hx; lastY = hy
+                    }
+                    val cx = ev.getX(idx)
+                    val cy = ev.getY(idx)
+                    feedSingleMove(p, cx - lastX, cy - lastY, ev.eventTime)
+                    lastX = cx; lastY = cy
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upIdx = ev.actionIndex
+                val rem = ev.pointerCount - 1
+                if (rem >= 2) {
+                    var sx = 0f; var sy = 0f
+                    for (i in 0 until ev.pointerCount) {
+                        if (i != upIdx) { sx += ev.getX(i); sy += ev.getY(i) }
+                    }
+                    lastCx = sx / rem; lastCy = sy / rem
+                } else {
+                    inMulti = false
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                p.flush(force = true)
+                p.resetStroke()
+                val wasDrag = dragging
+                releaseDragIfNeeded()
+                val dur = ev.eventTime - downAt
+                if (!wasDrag && maxPtr == 1 && !moved && dur < 260L) {
+                    p.click("left")
+                    lastTapUpAt = ev.eventTime
+                    performClick()
+                } else if (maxPtr == 2 && !scrolled && dur < 320L) {
+                    p.click("right")
+                }
+                activeId = MotionEvent.INVALID_POINTER_ID
+                inMulti = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                p.flush(force = true)
+                p.resetStroke()
+                releaseDragIfNeeded()
+                activeId = MotionEvent.INVALID_POINTER_ID
+                inMulti = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+
+    override fun onDetachedFromWindow() {
+        releaseDragIfNeeded()
+        super.onDetachedFromWindow()
+    }
+}
+
 /** Area sentuh: geser = gerak, ketuk = klik kiri, ketuk 2 jari = klik kanan, geser 2 jari = scroll, ketuk-tahan-geser = drag. */
 @Composable
 private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = true) {
     Box(
-        modifier
-            .surfaceCard(22.dp)
-            .pointerInput(Unit) {
-                val slop = viewConfiguration.touchSlop
-                val moveSlop = slop * 0.55f
-                var lastTapUp = 0L
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    val t0 = SystemClock.uptimeMillis()
-                    val dragCandidate = t0 - lastTapUp < 300
-                    var maxPtr = 1
-                    var moved = false
-                    var scrolled = false
-                    var dragging = false
-                    var total = Offset.Zero
-                    var sTotal = Offset.Zero
-                    var lastT = t0
-                    try {
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val pressed = ev.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) break
-                            lastT = SystemClock.uptimeMillis()
-                            if (pressed.size > maxPtr) maxPtr = pressed.size
-                            if (pressed.size >= 2) {
-                                var dx = 0f
-                                var dy = 0f
-                                for (p in pressed) {
-                                    val d = p.positionChange()
-                                    dx += d.x; dy += d.y
-                                }
-                                dx /= pressed.size; dy /= pressed.size
-                                sTotal += Offset(dx, dy)
-                                if (!scrolled && sTotal.getDistance() > slop) scrolled = true
-                                if (scrolled) {
-                                    pad.scroll(dx, dy)
-                                    pad.flush(force = false)
-                                }
-                            } else if (maxPtr == 1) {
-                                val d = pressed[0].positionChange()
-                                total += d
-                                if (!moved && total.getDistance() > moveSlop) {
-                                    moved = true
-                                    if (dragCandidate) {
-                                        dragging = true
-                                        pad.down("left")
-                                    }
-                                    pad.move(total.x * 0.5f, total.y * 0.5f)
-                                    pad.flush(force = true)
-                                } else if (moved && (d.x != 0f || d.y != 0f)) {
-                                    pad.move(d.x, d.y)
-                                    pad.flush(force = false)
-                                }
-                            }
-                            ev.changes.forEach { it.consume() }
-                        }
-                    } finally {
-                        pad.flush()
-                        pad.resetStroke()
-                        if (dragging) pad.up("left")
-                    }
-                    val dur = lastT - t0
-                    if (!dragging && maxPtr == 1 && !moved && dur < 260) {
-                        pad.click("left")
-                        lastTapUp = SystemClock.uptimeMillis()
-                    } else if (maxPtr == 2 && !scrolled && dur < 320) {
-                        pad.click("right")
-                    }
-                }
-            },
+        modifier.surfaceCard(22.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (showLabel) {
@@ -421,6 +553,16 @@ private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = t
                 }
             }
         }
+        AndroidView(
+            factory = { ctx ->
+                RawTouchPadView(ctx).apply {
+                    this.pad = pad
+                    isClickable = true
+                }
+            },
+            update = { v -> v.pad = pad },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

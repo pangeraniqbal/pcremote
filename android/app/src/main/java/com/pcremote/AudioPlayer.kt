@@ -32,6 +32,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
+import kotlin.math.abs
 
 /** SocketFactory berlatensi rendah (TCP_NODELAY + QoS EF) khusus fallback WebSocket audio.sub. */
 private class FastAudioSocketFactory(private val base: SocketFactory) : SocketFactory() {
@@ -62,10 +63,59 @@ class PhoneAudioPlayer(private val ctx: Context) {
     companion object {
         private const val SLOTS = 128
         private const val SLOT_MASK = SLOTS - 1
-        private const val PCM_MIN_PREBUF = 8    // 8 x 5 ms = 40 ms
-        private const val PCM_MAX_PREBUF = 18   // 18 x 5 ms = 90 ms
-        private const val OPUS_MIN_PREBUF = 5   // 5 x 10 ms = 50 ms (tahan burst Wi-Fi & Bluetooth A2DP)
-        private const val OPUS_MAX_PREBUF = 12  // 12 x 10 ms = 120 ms (adaptif saat Wi-Fi padat)
+    }
+
+    @Volatile private var streamMode: StreamMode = StreamMode.BALANCED
+    @Volatile private var lastJitterSeq = -1L
+    @Volatile private var lastJitterAt = 0L
+    var onJitterSample: ((Int) -> Unit)? = null
+
+    private fun prebufMin(isOpus: Boolean): Int = when (streamMode) {
+        StreamMode.REALTIME -> if (isOpus) 4 else 8
+        StreamMode.BALANCED, StreamMode.AUTO -> if (isOpus) 8 else 16
+        StreamMode.SMOOTH -> if (isOpus) 18 else 36
+    }
+
+    private fun prebufMax(isOpus: Boolean): Int = when (streamMode) {
+        StreamMode.REALTIME -> if (isOpus) 9 else 18
+        StreamMode.BALANCED, StreamMode.AUTO -> if (isOpus) 15 else 30
+        StreamMode.SMOOTH -> if (isOpus) 28 else 54
+    }
+
+    private fun hardCapPackets(isOpus: Boolean): Long = when (streamMode) {
+        StreamMode.REALTIME -> if (isOpus) 18L else 36L
+        StreamMode.BALANCED, StreamMode.AUTO -> if (isOpus) 28L else 54L
+        StreamMode.SMOOTH -> if (isOpus) 44L else 84L
+    }
+
+    private fun silentPlcThresholdMs(): Long = when (streamMode) {
+        StreamMode.REALTIME -> 55L
+        StreamMode.BALANCED, StreamMode.AUTO -> 95L
+        StreamMode.SMOOTH -> 165L
+    }
+
+    private fun idlePauseThresholdMs(): Long = when (streamMode) {
+        StreamMode.REALTIME -> 360L
+        StreamMode.BALANCED, StreamMode.AUTO -> 500L
+        StreamMode.SMOOTH -> 700L
+    }
+
+    /** Ubah profil kedalaman buffer audio secara live (Otomatis/Mulus/Seimbang/Realtime) tanpa memutus stream. */
+    fun setStreamMode(mode: StreamMode) {
+        val eff = if (mode == StreamMode.AUTO) StreamMode.BALANCED else mode
+        if (streamMode == eff) return
+        streamMode = eff
+        synchronized(lock) {
+            val minPre = prebufMin(curIsOpus)
+            val maxPre = prebufMax(curIsOpus)
+            val prev = targetPrebuf
+            targetPrebuf = targetPrebuf.coerceIn(minPre, maxPre)
+            if (haveSeq && primed && targetPrebuf - prev >= 6) {
+                primed = false
+                firstArrivalAt = SystemClock.uptimeMillis()
+            }
+            lock.notifyAll()
+        }
     }
 
     private val lock = Object()
@@ -82,7 +132,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
     private var maxSeq = 0L
     private var primed = false
     private var firstArrivalAt = 0L
-    private var targetPrebuf = OPUS_MIN_PREBUF
+    private var targetPrebuf = 8
     private var lastGlitchAt = 0L
 
     private val gen = AtomicInteger(0)
@@ -196,11 +246,11 @@ class PhoneAudioPlayer(private val ctx: Context) {
         wt?.interrupt()
     }
 
-    private fun buildWsClient(fp: String?, useWifiBind: Boolean): OkHttpClient {
+    private fun buildWsClient(host: String, fp: String?, useWifiBind: Boolean): OkHttpClient {
         val trust = PinTrust(fp)
         val sc = SSLContext.getInstance("TLS")
         sc.init(null, arrayOf<TrustManager>(trust), null)
-        val rawFactory = (if (useWifiBind) Net.wifi(ctx)?.socketFactory else null) ?: SocketFactory.getDefault()
+        val rawFactory = Net.networkForHost(ctx, host, useWifiBind)?.socketFactory ?: SocketFactory.getDefault()
         return OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply { maxRequests = 8; maxRequestsPerHost = 8 })
             .socketFactory(FastAudioSocketFactory(rawFactory))
@@ -228,7 +278,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
         var attempt = 0
         while (running && wsFallbackActive && gen.get() == myGen) {
             val useWifi = if (attempt % 2 == 0) preferWifiBind else !preferWifiBind
-            val http = runCatching { buildWsClient(fp, useWifi) }.getOrNull()
+            val http = runCatching { buildWsClient(host, fp, useWifi) }.getOrNull()
             if (http == null) {
                 attempt++
                 try { Thread.sleep(600) } catch (_: InterruptedException) { break }
@@ -354,6 +404,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
         if (isOpus) {
             if (field12 !in 120..1920 || len !in 1..1024) return false
+            recordArrivalJitter(seq, isOpus = true)
             enqueue(seq = seq, sr = 48000, isOpus = true, frameSamples = field12, data = pkt, offset = 16, len = len)
             // Ekstrak RED piggyback frame N-1 bila ada: pulihkan kehilangan 1 paket Wi-Fi secara 100% lossless!
             val redOff = 16 + len
@@ -367,8 +418,25 @@ class PhoneAudioPlayer(private val ctx: Context) {
         } else {
             val sr = field12 * 100
             if ((sr != 48000 && sr != 44100) || len !in 4..1024) return false
+            recordArrivalJitter(seq, isOpus = false)
             enqueue(seq = seq, sr = sr, isOpus = false, frameSamples = len / 4, data = pkt, offset = 16, len = len)
             return true
+        }
+    }
+
+    private fun recordArrivalJitter(seq: Long, isOpus: Boolean) {
+        val nowRx = SystemClock.uptimeMillis()
+        val prevSeq = lastJitterSeq
+        val prevAt = lastJitterAt
+        lastJitterSeq = seq
+        lastJitterAt = nowRx
+        if (prevSeq > 0L && prevAt > 0L) {
+            val dSeq = seq - prevSeq
+            val gap = nowRx - prevAt
+            val expected = (if (isOpus) 10L else 5L) * dSeq.coerceIn(1L, 8L)
+            if (dSeq in 1L..8L && gap in 0L..400L) {
+                onJitterSample?.invoke(abs(gap - expected).toInt().coerceAtMost(250))
+            }
         }
     }
 
@@ -386,8 +454,10 @@ class PhoneAudioPlayer(private val ctx: Context) {
             maxSeq = 0L
             primed = false
             firstArrivalAt = 0L
-            targetPrebuf = OPUS_MIN_PREBUF
+            targetPrebuf = prebufMin(true)
             lastGlitchAt = SystemClock.uptimeMillis()
+            lastJitterSeq = -1L
+            lastJitterAt = 0L
         }
     }
 
@@ -401,11 +471,11 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 maxSeq = seq
                 primed = false
                 firstArrivalAt = SystemClock.uptimeMillis()
-                targetPrebuf = if (isOpus) OPUS_MIN_PREBUF else PCM_MIN_PREBUF
+                targetPrebuf = prebufMin(isOpus)
             } else {
-                val hardCap = if (isOpus) 24L else 48L
-                val backReset = if (isOpus) 60L else 120L
-                val fwdReset = if (isOpus) 120L else 240L
+                val hardCap = hardCapPackets(isOpus)
+                val backReset = if (isOpus) 64L else 128L
+                val fwdReset = if (isOpus) 128L else 240L
                 if (seq + backReset < playSeq || seq > maxSeq + fwdReset) {
                     for (i in 0 until SLOTS) slotSeq[i] = -1L
                     playSeq = seq
@@ -464,8 +534,8 @@ class PhoneAudioPlayer(private val ctx: Context) {
         return runCatching { s.send(DatagramPacket(ctrlBuf, 28, addr, port)) }.isSuccess
     }
 
-    private fun openUdpSocket(bindWifi: Boolean): DatagramSocket = DatagramSocket().apply {
-        if (bindWifi) Net.wifi(ctx)?.let { runCatching { it.bindSocket(this) } }
+    private fun openUdpSocket(host: String, bindWifi: Boolean): DatagramSocket = DatagramSocket().apply {
+        Net.networkForHost(ctx, host, bindWifi)?.let { runCatching { it.bindSocket(this) } }
         runCatching { receiveBufferSize = 262144 }
         runCatching { trafficClass = 0xB8 }
         soTimeout = 150
@@ -490,16 +560,18 @@ class PhoneAudioPlayer(private val ctx: Context) {
         var bindWifi = preferWifiBind
         val ctrlBuf = ByteArray(28)
         val ctrlBb = ByteBuffer.wrap(ctrlBuf).order(ByteOrder.LITTLE_ENDIAN)
+        val isLoopback = Net.isLoopback(host)
+        val udpWaitMs = if (isLoopback) 220L else 1300L
         try {
             addr = InetAddress.getByName(host)
             mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(keyBytes, "HmacSHA256")) }
-            s = openUdpSocket(bindWifi)
+            s = openUdpSocket(host, bindWifi)
             sock = s
 
             if (!sendCtrl(s, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)) {
                 bindWifi = !bindWifi
                 runCatching { s.close() }
-                s = openUdpSocket(bindWifi)
+                s = openUdpSocket(host, bindWifi)
                 sock = s
                 sendCtrl(s, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
             }
@@ -516,7 +588,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
             fun reopen(): DatagramSocket? {
                 bindWifi = !bindWifi
-                return runCatching { openUdpSocket(bindWifi) }.getOrNull()?.also { ns ->
+                return runCatching { openUdpSocket(host, bindWifi) }.getOrNull()?.also { ns ->
                     sock = ns
                     sendCtrl(ns, addr, port, sid, mac, 1, 1, ctrlBuf, ctrlBb)
                 }
@@ -540,8 +612,8 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 }
 
                 val silenceMs = now - lastUdpRxAt
-                if (!wsFallbackActive && ((!gotUdp && silenceMs >= 1300L) || (gotUdp && silenceMs >= 2600L))) {
-                    if (now - lastReopenAt >= 1300L) {
+                if (!wsFallbackActive && ((!gotUdp && silenceMs >= udpWaitMs) || (gotUdp && silenceMs >= 2600L))) {
+                    if (!isLoopback && now - lastReopenAt >= 1300L) {
                         lastReopenAt = now
                         runCatching { cur.close() }
                         s = reopen()
@@ -550,7 +622,12 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     continue
                 }
 
-                if (now - lastKeepAlive >= 1500L) {
+                if (isLoopback && wsFallbackActive) {
+                    try { Thread.sleep(200) } catch (_: InterruptedException) { break }
+                    continue
+                }
+
+                if (!isLoopback && now - lastKeepAlive >= 1500L) {
                     lastKeepAlive = now
                     val ok = sendCtrl(cur, addr, port, sid, mac, 1, if (gotUdp) 2 else 1, ctrlBuf, ctrlBb)
                     if (!ok || (wsFallbackActive && now - lastReopenAt >= 6000L)) {
@@ -695,7 +772,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
     }
 
     private fun noteGlitchLocked(now: Long) {
-        val maxPre = if (curIsOpus) OPUS_MAX_PREBUF else PCM_MAX_PREBUF
+        val maxPre = prebufMax(curIsOpus)
         val step = if (curIsOpus) 1 else 2
         if (now - lastGlitchAt > 600L) {
             targetPrebuf = minOf(targetPrebuf + step, maxPre)
@@ -725,7 +802,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
                 var gotOpus = false
                 var gotFrames = 480
                 var ahead = 0
-                var curTarget = OPUS_MIN_PREBUF
+                var curTarget = prebufMin(true)
                 var waitOnly = false
                 var lostPkt = false
                 var streamIdle = false
@@ -737,11 +814,13 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         waitOnly = true
                         return@synchronized
                     }
-                    val minPre = if (curIsOpus) OPUS_MIN_PREBUF else PCM_MIN_PREBUF
+                    val minPre = prebufMin(curIsOpus)
+                    val maxPre = prebufMax(curIsOpus)
+                    targetPrebuf = targetPrebuf.coerceIn(minPre, maxPre)
                     val pktMs = if (curIsOpus) 10L else 5L
                     if (!primed) {
                         val ready = (maxSeq - playSeq + 1).toInt()
-                        val maxWaitMs = (targetPrebuf * pktMs + 35L).coerceIn(60L, 160L)
+                        val maxWaitMs = (targetPrebuf * pktMs + 50L).coerceIn(60L, 320L)
                         if (ready < targetPrebuf && now - firstArrivalAt < maxWaitMs) {
                             lock.wait(5)
                             waitOnly = true
@@ -752,7 +831,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         lastPktAt = now
                     }
 
-                    // Jika lancar selama 25 detik tanpa glitch, turunkan target prebuffer perlahan kembali ke 50 ms
+                    // Jika lancar selama 25 detik tanpa glitch, turunkan target prebuffer perlahan kembali ke minPre profil aktif
                     if (targetPrebuf > minPre && now - lastGlitchAt > 25_000L) {
                         targetPrebuf--
                         lastGlitchAt = now
@@ -760,7 +839,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     curTarget = targetPrebuf
 
                     ahead = (maxSeq - playSeq).toInt()
-                    val maxLead = if (curIsOpus) curTarget + 14 else curTarget + 26
+                    val maxLead = if (curIsOpus) curTarget + 16 else curTarget + 30
                     if (ahead > maxLead) {
                         playSeq = maxSeq - curTarget
                         ahead = curTarget
@@ -814,9 +893,9 @@ class PhoneAudioPlayer(private val ctx: Context) {
                             lastPktAt = tNow
                         } else {
                             val silentMs = tNow - lastPktAt
-                            if (silentMs >= 450L) {
+                            if (silentMs >= idlePauseThresholdMs()) {
                                 streamIdle = true
-                            } else if (silentMs >= 75L && track != null) {
+                            } else if (silentMs >= silentPlcThresholdMs() && track != null) {
                                 lostPkt = true
                                 noteGlitchLocked(tNow)
                             } else {

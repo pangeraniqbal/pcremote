@@ -111,7 +111,7 @@ fun PairScreen(reason: String?) {
     val discoveryBlock: @Composable () -> Unit = {
         Text("Hubungkan ke PC", style = MaterialTheme.typography.headlineMedium, color = Ink, fontWeight = FontWeight.SemiBold)
         Text(
-            "Pilih PC di Wi-Fi yang sama, lalu masukkan PIN 6 digit dari jendela PC Remote.",
+            "Pilih PC di Wi-Fi / USB yang sama, lalu masukkan PIN 6 digit dari jendela PC Remote.",
             color = Muted, fontSize = 13.5.sp,
         )
 
@@ -146,6 +146,16 @@ fun PairScreen(reason: String?) {
             label = { Text("Alamat IP PC") }, modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Pill("USB / ADB (127.0.0.1)", host == "127.0.0.1", compact = true) {
+                host = "127.0.0.1"
+                port = Discovery.PORT
+            }
+        }
         OutlinedTextField(
             value = pin, onValueChange = { pin = it.filter { c -> c.isDigit() }.take(6) }, singleLine = true,
             label = { Text("PIN dari PC") }, modifier = Modifier.fillMaxWidth(),

@@ -90,6 +90,8 @@ sealed class Client
     public AudioSink? AudioSink;
     public int Closed;
     public long LastWsSeen;
+    public long LastInputSeen;
+    public int HeldBtnMask;
     public int UdpSid;
     public byte[]? UdpKey;
     public uint LastUdpSeq;
@@ -111,7 +113,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "18.1";
+    public const string AppVersion = "19.0";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -141,6 +143,7 @@ sealed class RemoteServer : IDisposable
     volatile UdpClient? activeUdp;
     volatile TcpListener? listener;
     int nextId;
+    int disposed;
 
     public RemoteServer(Config cfg, PinGuard pin)
     {
@@ -310,6 +313,7 @@ sealed class RemoteServer : IDisposable
         var asink = Interlocked.Exchange(ref c.AudioSink, null);
         asink?.Dispose();
         if (wasScreen) screenStream.Unregister(c.Id);
+        if (Interlocked.Exchange(ref c.HeldBtnMask, 0) != 0) Input.ReleaseAllHeld();
         clients.TryRemove(c.Id, out _);
         if (!wasScreen && !wasAudio && c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
         try { c.Ws.Abort(); } catch { }
@@ -770,6 +774,10 @@ sealed class RemoteServer : IDisposable
                     screenStream.SwitchSinkToJpeg(c.Id);
                 }
             }
+            else if (t == "stream.mode" && c.IsScreen)
+            {
+                screenStream.SetStreamMode(J.Str(r, "mode"));
+            }
             return;
         }
 
@@ -787,6 +795,9 @@ sealed class RemoteServer : IDisposable
         {
             case "ping":
                 _ = SendAsync(c, new { t = "pong" });
+                break;
+            case "stream.mode":
+                screenStream.SetStreamMode(J.Str(r, "mode"));
                 break;
 
             // ---- media & volume
@@ -905,24 +916,36 @@ sealed class RemoteServer : IDisposable
                 break;
             }
 
-            // ---- keyboard & mouse (sinkron agar urutan terjaga)
+            // ---- keyboard & mouse (sinkron agar urutan terjaga + pelacakan tombol tertahan untuk watchdog)
             case "key.combo":
+                Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
                 Input.Combo(J.StrList(r, "mods"), J.Str(r, "key"));
                 Kick(150);
                 break;
             case "key.text":
+                Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
                 Input.Type(J.Int(r, "del"), J.Str(r, "ins"));
                 break;
             case "mouse.move":
+                Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
                 if (r.TryGetProperty("dx4", out _) || r.TryGetProperty("dy4", out _))
                     Input.Move(J.Int(r, "dx4") / 4.0, J.Int(r, "dy4") / 4.0);
                 else
                     Input.Move(J.Int(r, "dx"), J.Int(r, "dy"));
                 break;
             case "mouse.btn":
-                Input.Button(J.Str(r, "b"), J.Str(r, "s"));
+            {
+                Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
+                string? b = J.Str(r, "b");
+                string? s = J.Str(r, "s");
+                int bit = b == "right" ? 2 : b == "middle" ? 4 : 1;
+                if (s == "down") Interlocked.Or(ref c.HeldBtnMask, bit);
+                else Interlocked.And(ref c.HeldBtnMask, ~bit);
+                Input.Button(b, s);
                 break;
+            }
             case "mouse.scroll":
+                Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
                 Input.Scroll(J.Int(r, "dx"), J.Int(r, "dy"));
                 break;
 
@@ -1168,7 +1191,7 @@ sealed class RemoteServer : IDisposable
             try
             {
                 using var d = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                await Task.WhenAny(Task.Delay(1000, d.Token), wake.WaitAsync(d.Token));
+                await Task.WhenAny(Task.Delay(Input.HasHeldButtons ? 400 : 1000, d.Token), wake.WaitAsync(d.Token));
                 d.Cancel();
             }
             catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
@@ -1177,10 +1200,29 @@ sealed class RemoteServer : IDisposable
             {
                 long now = Environment.TickCount64;
                 foreach (var c in clients.Values)
+                {
                     if (now - Volatile.Read(ref c.LastWsSeen) > ((c.Authed || c.IsScreen || c.IsAudio) ? 35000 : 10000))
+                    {
                         Kill(c);
+                    }
+                    else if (Volatile.Read(ref c.HeldBtnMask) != 0)
+                    {
+                        // Watchdog anti tombol stuck: bila Wi-Fi putus mendadak saat drag (> 6.5 dtk tanpa ping/input), lepas otomatis!
+                        long lastSeen = Math.Max(Volatile.Read(ref c.LastWsSeen), Volatile.Read(ref c.LastInputSeen));
+                        if (now - lastSeen > 6500)
+                        {
+                            Interlocked.Exchange(ref c.HeldBtnMask, 0);
+                            Input.ReleaseAllHeld();
+                        }
+                    }
+                }
 
-                if (!clients.Values.Any(c => c.Authed)) { lastM = null; lastA = null; lastAct = null; continue; }
+                if (!clients.Values.Any(c => c.Authed))
+                {
+                    if (Input.HasHeldButtons) Input.ReleaseAllHeld();
+                    lastM = null; lastA = null; lastAct = null;
+                    continue;
+                }
 
                 var act = WindowControl.GetActiveApp();
                 if (act != lastAct) { lastAct = act; Broadcast(ActiveMsg(act)); }
@@ -1377,6 +1419,7 @@ sealed class RemoteServer : IDisposable
         }
         if (seq != 0 && unchecked((int)(seq - c.LastUdpSeq)) <= 0) return;
         c.LastUdpSeq = seq;
+        Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
 
         if (kind == 1) Input.Move(dx / 4.0, dy / 4.0);
         else if (kind == 2) Input.Scroll(dx, dy);
@@ -1446,6 +1489,7 @@ sealed class RemoteServer : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
         try { NetworkChange.NetworkAddressChanged -= OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
@@ -1456,6 +1500,7 @@ sealed class RemoteServer : IDisposable
         audioStream.Dispose();
         screenStream.Dispose();
         Soundboard.StopAll();
+        Input.ReleaseAllHeld();
         try { listener?.Stop(); } catch { }
         foreach (var c in clients.Values) Kill(c);
     }

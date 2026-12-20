@@ -44,8 +44,8 @@ static class ScreenHelpers
 sealed class ScreenSink
 {
     const int MaxInFlightJpeg = 3;
-    const int MaxH264Queue = 18;
     const int AckTimeoutMs = 150;
+    volatile int maxH264Queue = 20;
 
     sealed record FramePacket(uint Seq, byte[] Data, bool IsIdr);
 
@@ -57,7 +57,7 @@ sealed class ScreenSink
     readonly Action? onSwitchedToJpeg;
     readonly object gate = new();
     FramePacket? latestJpeg;
-    readonly Queue<FramePacket> h264Queue = new(MaxH264Queue + 1);
+    readonly Queue<FramePacket> h264Queue = new(32);
     bool awaitingIdr = true;
     uint lastSentSeq;
     uint lastAckSeq;
@@ -79,6 +79,8 @@ sealed class ScreenSink
     {
         get { lock (gate) return useH264 ? h264Queue.Count : 0; }
     }
+
+    public void SetMaxH264Queue(int max) => maxH264Queue = Math.Clamp(max, 10, 32);
 
     void Wake()
     {
@@ -145,13 +147,16 @@ sealed class ScreenSink
             }
             else if (isIdr)
             {
-                // Keyframe segar tiba: langsung buang frame lama yang belum terkirim agar latensi nol!
-                h264Queue.Clear();
+                // Di mode Realtime (cap<=12) atau saat antrean menumpuk, bersihkan frame usang agar langsung segar.
+                // Di mode Seimbang/Mulus saat aliran sehat, antrekan IDR secara FIFO agar pacing 60fps Android tidak lompat.
+                int cap = maxH264Queue;
+                if (cap <= 12 || h264Queue.Count > cap / 2)
+                    h264Queue.Clear();
                 h264Queue.Enqueue(new FramePacket(seq, frame, true));
             }
-            else if (h264Queue.Count >= MaxH264Queue)
+            else if (h264Queue.Count >= maxH264Queue)
             {
-                // Wi-Fi macet > 100 ms: jangan buang 1 P-frame (bikin korup!), tapi reset bersih & minta IDR segar!
+                // Wi-Fi macet: jangan buang 1 P-frame (bikin korup!), tapi reset bersih & minta IDR segar!
                 h264Queue.Clear();
                 awaitingIdr = true;
                 needNewIdr = true;
@@ -373,9 +378,20 @@ sealed class ScreenStreamer : IDisposable
     long lastRttAt;
     uint jpegFrameSeq;
     int jpegRegGen;
+    volatile int smoothLevel = 1; // 0 = realtime, 1 = balanced, 2 = smooth
     volatile string activeMode = "";
     public string ActiveMode => sinks.IsEmpty ? "" : activeMode;
     public event Action? ModeChanged;
+
+    public void SetStreamMode(string? mode)
+    {
+        int lvl = string.Equals(mode, "smooth", StringComparison.OrdinalIgnoreCase) ? 2
+                : string.Equals(mode, "realtime", StringComparison.OrdinalIgnoreCase) ? 0
+                : 1;
+        smoothLevel = lvl;
+        int qCap = lvl == 2 ? 28 : lvl == 0 ? 12 : 20;
+        foreach (var s in sinks.Values) s.SetMaxH264Queue(qCap);
+    }
 
     void SetMode(string m)
     {
@@ -391,6 +407,7 @@ sealed class ScreenStreamer : IDisposable
     {
         bool useH264 = CanTryH264(preferH264);
         var sink = new ScreenSink(id, useH264, () => RequestKeyFrame(), onSwitchedToJpeg);
+        sink.SetMaxH264Queue(smoothLevel == 2 ? 28 : smoothLevel == 0 ? 12 : 20);
         sinks[id] = sink;
         if (useH264)
             Volatile.Write(ref idrRequested, 1);
@@ -566,11 +583,14 @@ sealed class ScreenStreamer : IDisposable
 
                 while (!ct.IsCancellationRequested && sinks.Values.Any(s => s.UseH264))
                 {
-                    // Upstream backpressure: bila antrean kirim TCP sudah >= 2 frame, tunda encode 5 ms agar tidak memicu badai IDR & tidak membanjiri Wi-Fi!
+                    // Upstream backpressure adaptif sesuai mode (Realtime=2, Seimbang=3, Mulus=5):
+                    // menjaga pacing 60fps mulus tanpa memicu badai IDR.
+                    int lvl = smoothLevel;
+                    int bpCap = lvl == 2 ? 5 : lvl == 0 ? 2 : 3;
                     int maxQueued = 0;
                     foreach (var s in sinks.Values)
                         if (s.UseH264 && s.QueuedH264Count > maxQueued) maxQueued = s.QueuedH264Count;
-                    if (maxQueued >= 2 && Volatile.Read(ref idrRequested) == 0)
+                    if (maxQueued >= bpCap && Volatile.Read(ref idrRequested) == 0)
                     {
                         Wait100ns(hTimer, highRes, 50_000); // 5 ms
                         continue;
@@ -626,8 +646,9 @@ sealed class ScreenStreamer : IDisposable
                     if (gotFrame) rebuildCount = 0;
 
                     // Biarkan DXGI VSync 60 Hz menjadi pacing alami tanpa beat-frequency judder!
-                    // Hanya batasi 30 FPS bila Wi-Fi benar-benar macet (rtt > 120 ms), atau jeda ringan 6 ms saat layar diam.
-                    if (rtt > 120 && gotFrame && Volatile.Read(ref idrRequested) == 0)
+                    // Hanya batasi 30 FPS bila Wi-Fi benar-benar macet (sesuai profil aktif), atau jeda ringan 6 ms saat layar diam.
+                    long throttleRtt = lvl == 2 ? 180 : lvl == 0 ? 110 : 140;
+                    if (rtt > throttleRtt && gotFrame && Volatile.Read(ref idrRequested) == 0)
                     {
                         double periodMs = 33.3333;
                         long periodTicks = (long)Math.Round(periodMs * ticksPerMs);

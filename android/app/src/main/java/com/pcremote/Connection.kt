@@ -52,6 +52,7 @@ import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlin.math.abs
 
 fun sha256Hex(b: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
@@ -134,9 +135,25 @@ class ConnectionManager(
     val screenFps = screenClient.fps
     val screenServerMode = screenClient.serverMode
     val udpMouseReady = MutableStateFlow(false)
+    val userStreamMode = MutableStateFlow(StreamMode.AUTO)
+    val effectiveStreamMode = MutableStateFlow(StreamMode.BALANCED)
+    val measuredJitterMs = MutableStateFlow(0)
+    val linkType = MutableStateFlow("Wi-Fi")
     fun attachScreenSurface(surface: Surface) = screenClient.attachSurface(surface)
     fun detachScreenSurface(surface: Surface) = screenClient.detachSurface(surface)
     private val pcSounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    // ---- Mesin Auto-Jitter (P90 adaptif: cepat naik 3.5 dtk saat Wi-Fi padat, lambat turun 30 dtk agar anti flip-flop) ----
+    private val jitterLock = Object()
+    private val jitterRing = IntArray(32)
+    private val jitterSorted = IntArray(32)
+    private var jitterCount = 0
+    private var jitterIdx = 0
+    private var lastJitterPublishAt = 0L
+    private var wantUpSince = 0L
+    private var wantDownSince = 0L
+    @Volatile private var lastPingSentAtMs = 0L
+    @Volatile private var prevPingRttMs = -1L
 
     private fun buildBaseClient(): OkHttpClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 })
@@ -157,6 +174,7 @@ class ConnectionManager(
     private var job: Job? = null
     private var pingCheckJob: Job? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
+    private var ethNetCallback: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
     private fun resetHttpEngine() {
@@ -169,6 +187,128 @@ class ConnectionManager(
     private val audioPlayer = PhoneAudioPlayer(ctx)
     private val streamExec = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pcremote-stream-ctl").apply { isDaemon = true }
+    }
+
+    init {
+        audioPlayer.onJitterSample = { recordJitterSample(it) }
+        screenClient.onJitterSample = { recordJitterSample(it) }
+        scope.launch {
+            store.streamMode.collect { mode ->
+                userStreamMode.value = mode
+                recomputeStreamMode(force = true)
+            }
+        }
+    }
+
+    private fun modeRank(m: StreamMode): Int = when (m) {
+        StreamMode.REALTIME -> 0
+        StreamMode.SMOOTH -> 2
+        else -> 1
+    }
+
+    private fun modeFromRank(r: Int): StreamMode = when {
+        r <= 0 -> StreamMode.REALTIME
+        r >= 2 -> StreamMode.SMOOTH
+        else -> StreamMode.BALANCED
+    }
+
+    private fun applyEffectiveStreamMode(eff: StreamMode, sendToPc: Boolean = true) {
+        val clean = if (eff == StreamMode.AUTO) StreamMode.BALANCED else eff
+        val changed = effectiveStreamMode.value != clean
+        effectiveStreamMode.value = clean
+        screenClient.setStreamMode(clean)
+        audioPlayer.setStreamMode(clean)
+        if ((changed || sendToPc) && state.value is Conn.Online && ws != null) {
+            send("stream.mode") { put("mode", clean.key) }
+        }
+    }
+
+    private fun recordJitterSample(ms: Int) {
+        val clamped = ms.coerceIn(0, 250)
+        val now = SystemClock.elapsedRealtime()
+        var publishP90 = -1
+        synchronized(jitterLock) {
+            jitterRing[jitterIdx] = clamped
+            jitterIdx = (jitterIdx + 1) and 31
+            if (jitterCount < 32) jitterCount++
+            if (now - lastJitterPublishAt >= 500L && jitterCount >= 4) {
+                lastJitterPublishAt = now
+                val n = jitterCount
+                System.arraycopy(jitterRing, 0, jitterSorted, 0, n)
+                java.util.Arrays.sort(jitterSorted, 0, n)
+                publishP90 = jitterSorted[((n - 1) * 9) / 10]
+            }
+        }
+        if (publishP90 >= 0) {
+            measuredJitterMs.value = publishP90
+            recomputeStreamMode(force = false)
+        }
+    }
+
+    private fun recomputeStreamMode(force: Boolean) {
+        val user = userStreamMode.value
+        if (user != StreamMode.AUTO) {
+            synchronized(jitterLock) {
+                wantUpSince = 0L
+                wantDownSince = 0L
+            }
+            applyEffectiveStreamMode(user, sendToPc = force)
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val p90 = measuredJitterMs.value
+        val wired = linkType.value != "Wi-Fi"
+        val audioOnWsOverWifi = audioStream.value && audioStreamMode.value == "ws" && !wired
+
+        val desired = when {
+            wired && p90 <= 12 -> StreamMode.REALTIME
+            audioOnWsOverWifi || p90 >= 40 -> StreamMode.SMOOTH
+            p90 >= 14 -> StreamMode.BALANCED
+            else -> StreamMode.REALTIME
+        }
+
+        if (force) {
+            val hasData = synchronized(jitterLock) {
+                wantUpSince = 0L
+                wantDownSince = 0L
+                jitterCount >= 4
+            }
+            val initMode = if (wired) StreamMode.REALTIME else if (!hasData) StreamMode.BALANCED else desired
+            applyEffectiveStreamMode(initMode, sendToPc = true)
+            return
+        }
+
+        val cur = effectiveStreamMode.value
+        val curR = modeRank(cur)
+        val desR = modeRank(desired)
+        var nextMode: StreamMode? = null
+        synchronized(jitterLock) {
+            when {
+                desR > curR -> {
+                    wantDownSince = 0L
+                    if (wantUpSince == 0L) wantUpSince = now
+                    val holdMs = if (p90 >= 65 || audioOnWsOverWifi) 1500L else 3500L
+                    if (now - wantUpSince >= holdMs) {
+                        wantUpSince = 0L
+                        nextMode = desired
+                    }
+                }
+                desR < curR -> {
+                    wantUpSince = 0L
+                    if (wantDownSince == 0L) wantDownSince = now
+                    val holdMs = if (wired) 2000L else 30_000L
+                    if (now - wantDownSince >= holdMs) {
+                        wantDownSince = 0L
+                        nextMode = modeFromRank(curR - 1)
+                    }
+                }
+                else -> {
+                    wantUpSince = 0L
+                    wantDownSince = 0L
+                }
+            }
+        }
+        nextMode?.let { applyEffectiveStreamMode(it, sendToPc = true) }
     }
     @Volatile private var curHost = ""
     @Volatile private var curPort = 0
@@ -210,7 +350,7 @@ class ConnectionManager(
             runCatching {
                 runCatching { udpSock?.close() }
                 val s = DatagramSocket()
-                if (bindWifi) Net.wifi(ctx)?.let { runCatching { it.bindSocket(s) } }
+                Net.networkForHost(ctx, host, bindWifi)?.let { runCatching { it.bindSocket(s) } }
                 runCatching { s.trafficClass = 0x10 }
                 val addr = InetAddress.getByName(host)
                 val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(keyBytes, "HmacSHA256")) }
@@ -278,34 +418,54 @@ class ConnectionManager(
 
     @Volatile private var lastNetKickAt = 0L
 
-    // ------------------------------------------------------------------ network monitor
+    // ------------------------------------------------------------------ network monitor (Wi-Fi + USB Ethernet)
     private fun registerNetWatch() {
-        if (netCallback != null) return
         runCatching {
             val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val req = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .build()
-            val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    val now = SystemClock.elapsedRealtime()
-                    if (state.value is Conn.Lost && now - lastNetKickAt > 1500L) {
-                        lastNetKickAt = now
-                        scope.launch { reconnectNow() }
+            if (netCallback == null) {
+                val req = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (state.value is Conn.Lost && now - lastNetKickAt > 1500L) {
+                            lastNetKickAt = now
+                            scope.launch { reconnectNow() }
+                        }
                     }
                 }
+                cm.registerNetworkCallback(req, cb)
+                netCallback = cb
             }
-            cm.registerNetworkCallback(req, cb)
-            netCallback = cb
+            if (ethNetCallback == null) {
+                val ethReq = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    .build()
+                val ethCb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (state.value is Conn.Lost && now - lastNetKickAt > 1500L) {
+                            lastNetKickAt = now
+                            scope.launch { reconnectNow() }
+                        }
+                    }
+                }
+                cm.registerNetworkCallback(ethReq, ethCb)
+                ethNetCallback = ethCb
+            }
         }
     }
 
     private fun unregisterNetWatch() {
-        val cb = netCallback ?: return
+        val cb = netCallback
         netCallback = null
+        val ethCb = ethNetCallback
+        ethNetCallback = null
         runCatching {
             val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            cm.unregisterNetworkCallback(cb)
+            if (cb != null) cm.unregisterNetworkCallback(cb)
+            if (ethCb != null) cm.unregisterNetworkCallback(ethCb)
         }
     }
 
@@ -389,6 +549,7 @@ class ConnectionManager(
             return
         }
         val sentAt = SystemClock.elapsedRealtime()
+        lastPingSentAtMs = sentAt
         if (!w.send("{\"t\":\"ping\"}")) {
             reconnectNow(rediscoverFirst = true)
             return
@@ -496,10 +657,22 @@ class ConnectionManager(
                     curUdpSid = r.udpSid
                     curUdpKey = r.udpKey
                     serverVer.value = r.ver
-                    if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v18.1")
+                    linkType.value = Net.detectLinkType(ctx, cur.host)
+                    synchronized(jitterLock) {
+                        jitterCount = 0; jitterIdx = 0; lastJitterPublishAt = 0L
+                        wantUpSince = 0L; wantDownSince = 0L; prevPingRttMs = -1L
                     }
-                    startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
+                    measuredJitterMs.value = 0
+                    recomputeStreamMode(force = true)
+                    if (r.ver.isBlank()) {
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v19.0")
+                    }
+                    val loopbackHost = Net.isLoopback(cur.host)
+                    if (!loopbackHost) {
+                        startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
+                    } else {
+                        stopUdp()
+                    }
                     if (audioStream.value) {
                         AudioStreamService.start(ctx)
                         val hostSnap = cur.host
@@ -509,7 +682,10 @@ class ConnectionManager(
                         streamExec.execute {
                             if (sessionGen.get() == myGen && audioStream.value) {
                                 audioPlayer.start(hostSnap, portSnap, fpSnap, id, tokSnap, r.udpSid, r.udpKey, useWifiBind) { m ->
-                                    if (sessionGen.get() == myGen && audioStream.value) audioStreamMode.value = m
+                                    if (sessionGen.get() == myGen && audioStream.value) {
+                                        audioStreamMode.value = m
+                                        recomputeStreamMode(force = false)
+                                    }
                                 }
                             }
                         }
@@ -529,6 +705,7 @@ class ConnectionManager(
                     try {
                         coroutineScope {
                             val prober = launch {
+                                if (loopbackHost) return@launch
                                 delay(220)
                                 if (!udpReady && udpSid != 0) udpExec.execute { sendUdpRaw(0, 0, 0) }
                                 delay(350)
@@ -559,13 +736,14 @@ class ConnectionManager(
                                         }
                                     }
                                     lastPingSentAt = SystemClock.elapsedRealtime()
+                                    lastPingSentAtMs = lastPingSentAt
                                     if (!sock.send("{\"t\":\"ping\"}")) {
                                         sock.cancel()
                                         closed.complete(Unit)
                                         break
                                     }
                                     // Bila mouse UDP belum aktif (mis. baru klik Firewall di PC), coba rute UDP alternatif berkala!
-                                    if (!udpReady && udpSid != 0) {
+                                    if (!loopbackHost && !udpReady && udpSid != 0) {
                                         retryUdpAlternateRoute()
                                     }
                                     // Watchdog Speaker HP: pulihkan player audio dulu tanpa memutus koneksi kontrol yang masih sehat
@@ -586,7 +764,10 @@ class ConnectionManager(
                                             streamExec.execute {
                                                 if (sessionGen.get() == myGen && audioStream.value) {
                                                     audioPlayer.start(hSnap, pSnap, fSnap, id, tSnap, r.udpSid, r.udpKey, lastGoodWifiBind) { m ->
-                                                        if (sessionGen.get() == myGen && audioStream.value) audioStreamMode.value = m
+                                                        if (sessionGen.get() == myGen && audioStream.value) {
+                                                            audioStreamMode.value = m
+                                                            recomputeStreamMode(force = false)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -710,10 +891,10 @@ class ConnectionManager(
     }
 
     // ------------------------------------------------------------------ socket
-    private fun clientFor(trust: PinTrust, useWifiBind: Boolean): OkHttpClient {
+    private fun clientFor(host: String, trust: PinTrust, useWifiBind: Boolean): OkHttpClient {
         val sc = SSLContext.getInstance("TLS")
         sc.init(null, arrayOf<TrustManager>(trust), null)
-        val rawFactory = (if (useWifiBind) Net.wifi(ctx)?.socketFactory else null) ?: SocketFactory.getDefault()
+        val rawFactory = Net.networkForHost(ctx, host, useWifiBind)?.socketFactory ?: SocketFactory.getDefault()
         val b = base.newBuilder()
             .socketFactory(NoDelaySocketFactory(rawFactory))
             .sslSocketFactory(sc.socketFactory, trust)
@@ -730,7 +911,7 @@ class ConnectionManager(
         useWifiBind: Boolean = true,
     ): Opened {
         val trust = PinTrust(fp)
-        val http = clientFor(trust, useWifiBind)
+        val http = clientFor(host, trust, useWifiBind)
         val authed = CompletableDeferred<Open>()
         val req = Request.Builder().url("https://$host:$port/").build()
         val sock = http.newWebSocket(req, object : WebSocketListener() {
@@ -800,6 +981,17 @@ class ConnectionManager(
             "udp.ok" -> {
                 udpReady = true
                 udpMouseReady.value = true
+            }
+            "pong" -> {
+                val sent = lastPingSentAtMs
+                if (sent > 0L) {
+                    val rtt = (SystemClock.elapsedRealtime() - sent).coerceIn(0L, 400L)
+                    val prev = prevPingRttMs
+                    prevPingRttMs = rtt
+                    if (prev >= 0L && !audioStream.value && !screenStream.value) {
+                        recordJitterSample(abs(rtt - prev).toInt())
+                    }
+                }
             }
             "audio.stream" -> {
                 if (audioStream.value && o.optBoolean("on")) {
@@ -885,7 +1077,7 @@ class ConnectionManager(
     suspend fun pair(host: String, port: Int, pin: String): PairResult {
         val msg = JSONObject().put("t", "pair").put("pin", pin).put("id", store.deviceId()).put("name", Build.MODEL)
         var o = open(host, port, null, msg, CompletableDeferred(), useWifiBind = true)
-        if (o.res is Open.Fail && Net.wifi(ctx) != null) {
+        if (o.res is Open.Fail && Net.networkForHost(ctx, host, true) != null) {
             o.ws.cancel()
             o = open(host, port, null, msg, CompletableDeferred(), useWifiBind = false)
         }
@@ -944,7 +1136,7 @@ class ConnectionManager(
         }
     }
 
-    fun supportsSubPixel(): Boolean = udpSid != 0
+    fun supportsSubPixel(): Boolean = curUdpSid != 0
 
     /** Kirim delta kursor (presisi 0.25 px) via UDP fast-path bila siap, fallback WebSocket off-UI-thread. */
     fun mouseMove(dx4: Int, dy4: Int) {
@@ -1033,7 +1225,10 @@ class ConnectionManager(
                 streamExec.execute {
                     if (audioToggleGen.get() != myToggle || !audioStream.value) return@execute
                     audioPlayer.start(host, port, fp, devId, token, sid, key, wifiBind) { m ->
-                        if (audioToggleGen.get() == myToggle && audioStream.value) audioStreamMode.value = m
+                        if (audioToggleGen.get() == myToggle && audioStream.value) {
+                            audioStreamMode.value = m
+                            recomputeStreamMode(force = false)
+                        }
                     }
                 }
             } else if (state.value !is Conn.Unpaired) {

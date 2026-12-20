@@ -299,20 +299,51 @@ static class Input
         }
     }
 
+    static int heldButtons; // bit 0 = left, bit 1 = right, bit 2 = middle
+
+    public static bool HasHeldButtons => Volatile.Read(ref heldButtons) != 0;
+
+    /// <summary>Lepaskan semua tombol mouse yang masih tertahan (dipanggil watchdog saat koneksi putus mendadak).</summary>
+    public static void ReleaseAllHeld()
+    {
+        int mask = Interlocked.Exchange(ref heldButtons, 0);
+        if (mask == 0) return;
+        FlushMove();
+        var l = new List<INPUT>(3);
+        if ((mask & 1) != 0) l.Add(M(MOUSEEVENTF_LEFTUP));
+        if ((mask & 2) != 0) l.Add(M(MOUSEEVENTF_RIGHTUP));
+        if ((mask & 4) != 0) l.Add(M(MOUSEEVENTF_MIDDLEUP));
+        Send(l);
+    }
+
     public static void Button(string? b, string? s)
     {
         FlushMove();
         uint down, up;
+        int bit;
         switch (b)
         {
-            case "right": down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; break;
-            case "middle": down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; break;
-            default: down = MOUSEEVENTF_LEFTDOWN; up = MOUSEEVENTF_LEFTUP; break;
+            case "right": down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; bit = 2; break;
+            case "middle": down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; bit = 4; break;
+            default: down = MOUSEEVENTF_LEFTDOWN; up = MOUSEEVENTF_LEFTUP; bit = 1; break;
         }
         var l = new List<INPUT>();
-        if (s == "down") l.Add(M(down));
-        else if (s == "up") l.Add(M(up));
-        else { l.Add(M(down)); l.Add(M(up)); }
+        if (s == "down")
+        {
+            Interlocked.Or(ref heldButtons, bit);
+            l.Add(M(down));
+        }
+        else if (s == "up")
+        {
+            Interlocked.And(ref heldButtons, ~bit);
+            l.Add(M(up));
+        }
+        else
+        {
+            Interlocked.And(ref heldButtons, ~bit);
+            l.Add(M(down));
+            l.Add(M(up));
+        }
         Send(l);
     }
 

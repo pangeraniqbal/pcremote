@@ -18,6 +18,83 @@ import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 
 object Net {
+    /** Apakah alamat merujuk ke loopback lokal (mis. kabel USB via adb reverse tcp:45820 tcp:45820). */
+    fun isLoopback(host: String): Boolean {
+        val h = host.trim()
+        return h == "127.0.0.1" || h.equals("localhost", ignoreCase = true) || h == "::1"
+    }
+
+    /** Cek apakah alamat IP berada di subnet antarmuka USB Tethering / RNDIS / Ethernet lokal. */
+    fun isUsbSubnet(host: String): Boolean {
+        val parts = host.trim().split('.')
+        if (parts.size != 4) return false
+        val b0 = parts[0].toIntOrNull() ?: return false
+        val b1 = parts[1].toIntOrNull() ?: return false
+        val b2 = parts[2].toIntOrNull() ?: return false
+        return runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            ifaces.any { ni ->
+                if (!ni.isUp || ni.isLoopback) return@any false
+                val n = ni.name.lowercase()
+                val isUsbIface = n.startsWith("rndis") || n.startsWith("usb") || n.startsWith("ncm") || n.startsWith("eth")
+                if (!isUsbIface) return@any false
+                ni.interfaceAddresses.any { ia ->
+                    val addr = ia.address as? Inet4Address ?: return@any false
+                    val b = addr.address
+                    (b[0].toInt() and 0xFF) == b0 &&
+                        (b[1].toInt() and 0xFF) == b1 &&
+                        (b[2].toInt() and 0xFF) == b2
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    /** Deteksi jenis jalur koneksi aktif untuk diagnostik & pemilihan profil otomatis. */
+    fun detectLinkType(ctx: Context, host: String): String = when {
+        isLoopback(host) -> "USB/ADB"
+        isUsbSubnet(host) -> "USB LAN"
+        else -> {
+            // Jika USB Ethernet aktif dan tidak ada Wi-Fi aktif, tandai USB LAN
+            if (usbEthernet(ctx) != null && wifi(ctx) == null) "USB LAN" else "Wi-Fi"
+        }
+    }
+
+    /** Jaringan USB Tethering / Ethernet aktif bila tersedia. */
+    @Suppress("DEPRECATION")
+    fun usbEthernet(ctx: Context): Network? = try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = cm.activeNetwork
+        if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) {
+            active
+        } else {
+            val all = cm.allNetworks.filter {
+                cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                all.firstOrNull {
+                    cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) == true
+                } ?: all.firstOrNull()
+            } else {
+                all.firstOrNull()
+            }
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Pilih Network terbaik untuk mengikat socket sesuai target host:
+     * - 127.0.0.1 / localhost (ADB USB): JANGAN ikat ke Wi-Fi (return null -> loopback OS).
+     * - Subnet USB Tethering (rndis/usb/eth): gunakan Ethernet atau rute default OS (JANGAN ikat ke Wi-Fi).
+     * - LAN Wi-Fi biasa: ikat ke Wi-Fi bila preferWifiBind aktif.
+     */
+    fun networkForHost(ctx: Context, host: String, preferWifiBind: Boolean): Network? = when {
+        isLoopback(host) -> null
+        isUsbSubnet(host) -> usbEthernet(ctx)
+        preferWifiBind -> wifi(ctx)
+        else -> null
+    }
+
     /**
      * Jaringan Wi-Fi aktif. Memprioritaskan activeNetwork agar tidak mengikat ke jaringan Wi-Fi lama/suspended.
      */
@@ -51,9 +128,12 @@ object Discovery {
     suspend fun scan(ctx: Context, timeoutMs: Long = 1800, onlyId: String? = null): List<Found> =
         withContext(Dispatchers.IO) {
             val found = LinkedHashMap<String, Found>()
-            val wifiNet = Net.wifi(ctx)
-            val passes = if (wifiNet != null) listOf(wifiNet, null) else listOf(null)
-            val perPass = (timeoutMs / passes.size).coerceAtLeast(600L)
+            val passes = buildList<Network?> {
+                Net.usbEthernet(ctx)?.let { add(it) }
+                Net.wifi(ctx)?.let { if (it !in this) add(it) }
+                add(null)
+            }
+            val perPass = (timeoutMs / passes.size).coerceAtLeast(550L)
 
             for (net in passes) {
                 if (!isActive) break
@@ -121,9 +201,9 @@ object Discovery {
                     if (prefixes.none { it.first[0] == b[0] && it.first[1] == b[1] && it.first[2] == b[2] }) {
                         prefixes.add(byteArrayOf(b[0], b[1], b[2], 0) to selfLast)
                     }
-                    if (prefixes.size >= 2) break
+                    if (prefixes.size >= 4) break
                 }
-                if (prefixes.size >= 2) break
+                if (prefixes.size >= 4) break
             }
         }
         for ((base, self) in prefixes) {

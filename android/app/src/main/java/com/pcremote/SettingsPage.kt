@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -84,6 +85,10 @@ fun SettingsPage(onBack: () -> Unit) {
     val scrH264 by Core.conn.screenIsH264.collectAsStateWithLifecycle()
     val scrMode by Core.conn.screenServerMode.collectAsStateWithLifecycle()
     val scrFps by Core.conn.screenFps.collectAsStateWithLifecycle()
+    val userMode by Core.conn.userStreamMode.collectAsStateWithLifecycle()
+    val effMode by Core.conn.effectiveStreamMode.collectAsStateWithLifecycle()
+    val jitterMs by Core.conn.measuredJitterMs.collectAsStateWithLifecycle()
+    val link by Core.conn.linkType.collectAsStateWithLifecycle()
     val apps by Core.store.apps.collectAsStateWithLifecycle(initialValue = emptyList())
     val macros by Core.store.macros.collectAsStateWithLifecycle(initialValue = emptyList())
     val hotkeys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -191,7 +196,9 @@ fun SettingsPage(onBack: () -> Unit) {
                     )
                     if (st is Conn.Online) {
                         val diag = buildString {
-                            append("Mouse: ")
+                            append(link)
+                            append(" · ${effMode.label}")
+                            append(" · Mouse: ")
                             append(if (udpMouse) "UDP" else "TCP")
                             if (scrOn) {
                                 val label = scrMode.ifBlank { if (scrH264) "H.264" else "JPEG" }
@@ -209,7 +216,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         }
                         Text(
                             diag,
-                            color = if (!udpMouse) Danger else Muted,
+                            color = if (!udpMouse && link == "Wi-Fi") Danger else Muted,
                             fontSize = 11.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -243,6 +250,40 @@ fun SettingsPage(onBack: () -> Unit) {
             ) {
                 confirmForget = true
             }
+        }
+    }
+
+    val streamModeCard: @Composable () -> Unit = {
+        SettingsCard(title = "Mode Streaming", icon = Icons.Default.Tune) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StreamModePill(StreamMode.AUTO, userMode == StreamMode.AUTO, Modifier.weight(1f)) {
+                        scope.launch { Core.store.setStreamMode(StreamMode.AUTO) }
+                    }
+                    StreamModePill(StreamMode.SMOOTH, userMode == StreamMode.SMOOTH, Modifier.weight(1f)) {
+                        scope.launch { Core.store.setStreamMode(StreamMode.SMOOTH) }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StreamModePill(StreamMode.BALANCED, userMode == StreamMode.BALANCED, Modifier.weight(1f)) {
+                        scope.launch { Core.store.setStreamMode(StreamMode.BALANCED) }
+                    }
+                    StreamModePill(StreamMode.REALTIME, userMode == StreamMode.REALTIME, Modifier.weight(1f)) {
+                        scope.launch { Core.store.setStreamMode(StreamMode.REALTIME) }
+                    }
+                }
+            }
+            val desc = when (userMode) {
+                StreamMode.AUTO -> if (st is Conn.Online) {
+                    "Aktif: ${effMode.label}" + if (jitterMs > 0) " · Jitter $jitterMs ms" else ""
+                } else {
+                    "Menyesuaikan buffer otomatis sesuai jaringan"
+                }
+                StreamMode.SMOOTH -> "Buffer besar — paling halus untuk Wi-Fi padat"
+                StreamMode.BALANCED -> "Seimbang antara kehalusan & respons"
+                StreamMode.REALTIME -> "Latensi terendah — ideal untuk 5 GHz / USB"
+            }
+            Text(desc, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -330,7 +371,7 @@ fun SettingsPage(onBack: () -> Unit) {
         ) {
             Icon(Icons.Default.Info, null, tint = Muted, modifier = Modifier.size(18.dp))
             Text("Versi", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("PC Remote v18.1", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("PC Remote v19.0", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 
@@ -374,6 +415,7 @@ fun SettingsPage(onBack: () -> Unit) {
                     backupCard()
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    streamModeCard()
                     trackpadCard()
                     versionCard()
                 }
@@ -388,6 +430,7 @@ fun SettingsPage(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 deviceCard()
+                streamModeCard()
                 trackpadCard()
                 backupCard()
                 versionCard()
@@ -401,13 +444,33 @@ fun SettingsPage(onBack: () -> Unit) {
             onDismissRequest = { editIp = false },
             title = { Text("Ganti IP PC") },
             text = {
-                OutlinedTextField(
-                    value = ipText,
-                    onValueChange = { ipText = it.trim() },
-                    label = { Text("Alamat IP baru") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = ipText,
+                        onValueChange = { ipText = it.trim() },
+                        label = { Text("Alamat IP baru") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Surf2)
+                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                            .clickable { ipText = "127.0.0.1" }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Pakai USB / ADB (127.0.0.1)", color = Ink, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Text(
+                        "USB Tethering: masukkan IP USB PC. Kabel ADB: jalankan adb reverse tcp:45820 tcp:45820 lalu pilih 127.0.0.1.",
+                        color = Muted,
+                        fontSize = 11.5.sp,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -495,6 +558,35 @@ private fun SettingsActionBtn(
         Text(
             label,
             color = fg,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun StreamModePill(
+    mode: StreamMode,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier
+            .height(38.dp)
+            .clip(shape)
+            .background(if (selected) Ink else Surf2)
+            .let { if (!selected) it.border(1.dp, CardBorder, shape) else it }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            mode.label,
+            color = if (selected) Bg else Ink,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

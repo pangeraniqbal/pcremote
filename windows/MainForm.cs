@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Principal;
 using Microsoft.Win32;
 
 namespace PCRemote;
@@ -149,7 +150,7 @@ static class UiShape
     }
 }
 
-/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v18.1) + ikon system tray.</summary>
+/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v19.0) + ikon system tray.</summary>
 sealed class MainForm : Form
 {
     static readonly Color Bg = Color.FromArgb(19, 20, 23);
@@ -234,7 +235,7 @@ sealed class MainForm : Form
         };
         verBadge.Controls.Add(new Label
         {
-            Text = "v18.1", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+            Text = "v19.0", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI Semibold", 8.2f), ForeColor = Muted, BackColor = Panel,
         });
         status.AutoSize = false;
@@ -346,18 +347,32 @@ sealed class MainForm : Form
         auto.CheckedChanged += (_, _) => SetAutoStart(auto.Checked);
         autoLbl.Click += (_, _) => auto.Checked = !auto.Checked;
 
+        bool elevated = IsElevated();
+        var adminBtn = new PillButton(elevated ? "Admin ✓" : "Mode Admin")
+        {
+            Size = new Size(108, 34), Location = new Point(14, 46),
+            TextColor = elevated ? Good : Ink,
+            FillColor = elevated ? Panel : Surf2,
+            HoverColor = elevated ? Panel : Color.FromArgb(52, 56, 65),
+            Cursor = elevated ? Cursors.Default : Cursors.Hand,
+        };
+        tip.SetToolTip(adminBtn, elevated
+            ? "Berjalan sebagai Administrator (kursor & shortcut aktif di Task Manager / jendela Admin)"
+            : "Jalankan ulang sebagai Administrator agar kursor & shortcut bekerja di Task Manager / jendela Admin");
+        if (!elevated) adminBtn.Click += (_, _) => RestartAsAdmin();
+
         var fwBtn = new PillButton("Firewall")
         {
-            Size = new Size(164, 34), Location = new Point(14, 46),
+            Size = new Size(108, 34), Location = new Point(128, 46),
         };
         fwBtn.Click += (_, _) => AllowFirewall();
 
-        refreshNetBtn.Size = new Size(164, 34);
-        refreshNetBtn.Location = new Point(186, 46);
+        refreshNetBtn.Size = new Size(108, 34);
+        refreshNetBtn.Location = new Point(242, 46);
         refreshNetBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         refreshNetBtn.Click += (_, _) => RefreshNetwork();
 
-        setCard.Controls.AddRange(new Control[] { autoLbl, auto, fwBtn, refreshNetBtn });
+        setCard.Controls.AddRange(new Control[] { autoLbl, auto, adminBtn, fwBtn, refreshNetBtn });
         AddRow(setCard, 10);
 
         Controls.Add(root);
@@ -366,12 +381,13 @@ sealed class MainForm : Form
 
         // ---- System Tray
         tray.Icon = Icon;
-        tray.Text = "PC Remote v18.1";
+        tray.Text = "PC Remote v19.0";
         tray.Visible = true;
         var menu = new ContextMenuStrip();
         menu.Items.Add("Buka", null, (_, _) => ShowWindow());
         menu.Items.Add("PIN Baru", null, (_, _) => pin.Regenerate());
         menu.Items.Add("Refresh Jaringan", null, (_, _) => RefreshNetwork());
+        if (!elevated) menu.Items.Add("Mode Admin", null, (_, _) => RestartAsAdmin());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Keluar", null, (_, _) => { quitting = true; Close(); });
         tray.ContextMenuStrip = menu;
@@ -501,7 +517,7 @@ sealed class MainForm : Form
             ? "●  " + string.Join(", ", names) + (streamInfo.Length > 0 ? "  ·  " + streamInfo : "")
             : "●  Siap";
         status.ForeColor = names.Count > 0 ? Good : Muted;
-        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v18.1";
+        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v19.0";
         var p = pin.Pin;
         pinLabel.Text = p.Length == 6 ? p.Insert(3, " ") : p;
         UpdateAddr();
@@ -538,12 +554,13 @@ sealed class MainForm : Form
                             desc.Contains("docker") || desc.Contains("tailscale") || desc.Contains("zerotier") ||
                             desc.Contains("radmin") || desc.Contains("wireguard");
                 bool wifi = ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211;
+                bool usbLan = !virt && (desc.Contains("rndis") || desc.Contains("usb") || desc.Contains("android"));
                 foreach (var ua in ni.GetIPProperties().UnicastAddresses)
                 {
                     if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                     string ip = ua.Address.ToString();
                     if (ip.StartsWith("169.254")) continue;
-                    int pri = virt ? 3 : wifi ? 0 : (ip.StartsWith("192.168.") || ip.StartsWith("10.") ? 1 : 2);
+                    int pri = virt ? 3 : (wifi || usbLan) ? 0 : (ip.StartsWith("192.168.") || ip.StartsWith("10.") ? 1 : 2);
                     list.Add((pri, ip));
                 }
             }
@@ -580,6 +597,36 @@ sealed class MainForm : Form
         catch { }
     }
 
+    static bool IsElevated()
+    {
+        try
+        {
+            using var id = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
+    void RestartAsAdmin()
+    {
+        if (IsElevated()) return;
+        string? exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(exe, "--wait-mutex")
+            {
+                Verb = "runas",
+                UseShellExecute = true,
+            });
+            quitting = true;
+            try { server.Dispose(); } catch { }
+            Program.ReleaseMutexForRestart();
+            Close();
+        }
+        catch { /* UAC dibatalkan: tetap berjalan normal */ }
+    }
+
     static void AllowFirewall()
     {
         int p = RemoteServer.Port;
@@ -589,8 +636,13 @@ sealed class MainForm : Form
                      $"{n} add rule name=\"PCRemote UDP\" dir=in action=allow protocol=UDP localport={p} profile=any";
         try
         {
-            Process.Start(new ProcessStartInfo("cmd.exe", cmd)
-            { Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden });
+            var psi = new ProcessStartInfo("cmd.exe", cmd)
+            {
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            };
+            if (!IsElevated()) psi.Verb = "runas";
+            Process.Start(psi);
             MessageBox.Show($"Firewall diizinkan (port {p}).", "PC Remote");
         }
         catch { /* UAC dibatalkan */ }
