@@ -2,7 +2,9 @@ package com.pcremote
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.PowerManager
 import android.os.Process
@@ -68,7 +70,62 @@ class PhoneAudioPlayer(private val ctx: Context) {
     @Volatile private var streamMode: StreamMode = StreamMode.BALANCED
     @Volatile private var lastJitterSeq = -1L
     @Volatile private var lastJitterAt = 0L
+    @Volatile private var focusGainVol = 1.0f
+    @Volatile private var activeTrack: AudioTrack? = null
+    private var focusReq: AudioFocusRequest? = null
     var onJitterSample: ((Int) -> Unit)? = null
+    var onFocusLost: (() -> Unit)? = null
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                focusGainVol = 1.0f
+                runCatching { activeTrack?.setVolume(1.0f) }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                focusGainVol = 0.22f
+                runCatching { activeTrack?.setVolume(0.22f) }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                focusGainVol = 0f
+                runCatching { activeTrack?.setVolume(0f) }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                focusGainVol = 0f
+                runCatching { activeTrack?.setVolume(0f) }
+                onFocusLost?.invoke()
+            }
+        }
+    }
+
+    private fun requestAudioFocus() {
+        runCatching {
+            val am = ctx.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(true)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+            focusReq = req
+            val res = am.requestAudioFocus(req)
+            focusGainVol = if (res == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) 0f else 1.0f
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val req = focusReq ?: return
+        focusReq = null
+        runCatching {
+            val am = ctx.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.abandonAudioFocusRequest(req)
+        }
+        focusGainVol = 1.0f
+    }
 
     private fun prebufMin(isOpus: Boolean): Int = when (streamMode) {
         StreamMode.REALTIME -> if (isOpus) 4 else 8
@@ -173,6 +230,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
         resetBuffer()
         curSid = sid
         running = true
+        requestAudioFocus()
         acquireWakeLock()
 
         val pt = Thread({ playLoop(myGen) }, "pcremote-audio-play").apply {
@@ -205,6 +263,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
         pt?.interrupt()
         if (rt != null && rt !== Thread.currentThread()) runCatching { rt.join(150) }
         if (pt != null && pt !== Thread.currentThread()) runCatching { pt.join(150) }
+        abandonAudioFocus()
         releaseWakeLock()
         resetBuffer()
     }
@@ -925,10 +984,12 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
                     lastPcmLen = pcmLen
                     if (track == null || curRate != gotRate) {
+                        activeTrack = null
                         runCatching { track?.stop() }
                         runCatching { track?.release() }
                         curRate = gotRate
-                        track = runCatching { buildTrack(curRate).apply { play() } }.getOrNull()
+                        track = runCatching { buildTrack(curRate).apply { setVolume(focusGainVol); play() } }.getOrNull()
+                        activeTrack = track
                         needFadeIn = true
                     }
                     val t = track ?: continue
@@ -996,6 +1057,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
             }
         } catch (_: InterruptedException) {
         } finally {
+            activeTrack = null
             runCatching { track?.pause() }
             runCatching { track?.flush() }
             runCatching { track?.stop() }

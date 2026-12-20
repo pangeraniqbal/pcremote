@@ -156,6 +156,20 @@ class ScreenStreamClient(
 
     /** Dipanggil saat TextureView Surface tersedia (termasuk setelah rotasi atau masuk/keluar layar penuh). */
     fun attachSurface(surface: Surface) {
+        // Kunci refresh rate layar ke 60 Hz (Android 11+ / Xiaomi 14T LTPO) agar bebas micro-judder & hemat baterai
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                surface.setFrameRate(
+                    60f,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            }
+        }
         synchronized(codecLock) {
             if (activeSurface === surface) return
             releaseCodecLocked()
@@ -447,7 +461,7 @@ class ScreenStreamClient(
         var lastBeatNs = 0L
         var motionStreak = 0
 
-        fun drainOutputs(mc: MediaCodec, pktW: Int, pktH: Int, firstTimeoutUs: Long): Boolean {
+        fun drainOutputs(mc: MediaCodec, pktW: Int, pktH: Int, firstTimeoutUs: Long, presentNs: Long = 0L): Boolean {
             var latestOutIdx = -1
             var timeoutUs = firstTimeoutUs
             while (true) {
@@ -480,7 +494,12 @@ class ScreenStreamClient(
                 }
             }
             if (latestOutIdx >= 0) {
-                mc.releaseOutputBuffer(latestOutIdx, true)
+                if (presentNs > 0L) {
+                    val nowNs = System.nanoTime()
+                    mc.releaseOutputBuffer(latestOutIdx, presentNs.coerceIn(nowNs, nowNs + 22_000_000L))
+                } else {
+                    mc.releaseOutputBuffer(latestOutIdx, true)
+                }
                 if (!hasVideoFrame.value) hasVideoFrame.value = true
                 fpsCount++
                 val nowMs = SystemClock.elapsedRealtime()
@@ -586,8 +605,11 @@ class ScreenStreamClient(
                             }
                         }
 
+                        // Timestamp VSync monotonik 60.00 Hz untuk SurfaceFlinger di mode pacing (hilangkan micro-judder LTPO)
+                        val renderNs = if (targetF > 0 && motionStreak >= 3 && lastBeatNs > 0L) lastBeatNs + 6_000_000L else 0L
+
                         // Kuras output siap secara non-blocking SEBELUM mengisi input baru (bebas stall 10 ms!)
-                        if (drainOutputs(mc, pkt.w, pkt.h, 0L)) {
+                        if (drainOutputs(mc, pkt.w, pkt.h, 0L, renderNs)) {
                             consecErrors = 0
                             decodedOk = true
                         }
@@ -609,7 +631,7 @@ class ScreenStreamClient(
 
                         // Di mode pacing atau antrean kosong, beri 2 ms agar frame hasil decode langsung tampil tepat irama!
                         val postTimeoutUs = if (decodedOk) 0L else if (targetF > 0 || !moreQueued) 2_000L else 0L
-                        if (drainOutputs(mc, pkt.w, pkt.h, postTimeoutUs)) {
+                        if (drainOutputs(mc, pkt.w, pkt.h, postTimeoutUs, renderNs)) {
                             consecErrors = 0
                             decodedOk = true
                         }

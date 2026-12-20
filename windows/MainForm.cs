@@ -3,7 +3,9 @@ using System.Drawing.Drawing2D;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Principal;
+using System.Text.Json;
 using Microsoft.Win32;
+using QRCoder;
 
 namespace PCRemote;
 
@@ -150,7 +152,7 @@ static class UiShape
     }
 }
 
-/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v19.0) + ikon system tray.</summary>
+/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v21.0) + ikon system tray.</summary>
 sealed class MainForm : Form
 {
     static readonly Color Bg = Color.FromArgb(19, 20, 23);
@@ -177,6 +179,9 @@ sealed class MainForm : Form
     readonly Font devTimeFont = new("Segoe UI", 8.5f);
     readonly ToolTip tip = new();
     readonly System.Windows.Forms.Timer timer = new() { Interval = 60_000 };
+    QrPairForm? qrForm;
+    int lastDeviceCount;
+    int lastOnlineCount;
     string primaryIp = "";
     bool quitting;
     bool hiddenStart;
@@ -235,7 +240,7 @@ sealed class MainForm : Form
         };
         verBadge.Controls.Add(new Label
         {
-            Text = "v19.0", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+            Text = "v21.0", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI Semibold", 8.2f), ForeColor = Muted, BackColor = Panel,
         });
         status.AutoSize = false;
@@ -248,23 +253,30 @@ sealed class MainForm : Form
         head.Controls.AddRange(new Control[] { titleLbl, verBadge, status });
         AddRow(head);
 
-        // ---- Card 1: PIN
+        // ---- Card 1: PIN & QR
         var pinCard = new RoundedPanel { Size = new Size(364, 84) };
         var pinCap = SectionCap("PIN");
         pinCap.Location = new Point(14, 10);
         pinLabel.AutoSize = true;
-        pinLabel.Location = new Point(12, 28);
-        pinLabel.Font = new Font("Consolas", 26f, FontStyle.Bold);
+        pinLabel.Location = new Point(12, 30);
+        pinLabel.Font = new Font("Consolas", 23f, FontStyle.Bold);
         pinLabel.ForeColor = Ink;
         pinLabel.BackColor = Panel;
+        var qrBtn = new PillButton("QR")
+        {
+            Size = new Size(62, 36), Location = new Point(206, 30),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+        };
+        tip.SetToolTip(qrBtn, "Tampilkan kode QR untuk dipindai dari PC Remote di HP");
+        qrBtn.Click += (_, _) => ShowQrDialog();
         var newPinBtn = new PillButton("Baru")
         {
-            Size = new Size(84, 36), Location = new Point(266, 30),
+            Size = new Size(76, 36), Location = new Point(274, 30),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             FillColor = Ink, HoverColor = Color.FromArgb(222, 224, 228), TextColor = Bg,
         };
         newPinBtn.Click += (_, _) => pin.Regenerate();
-        pinCard.Controls.AddRange(new Control[] { pinCap, pinLabel, newPinBtn });
+        pinCard.Controls.AddRange(new Control[] { pinCap, pinLabel, qrBtn, newPinBtn });
         AddRow(pinCard, 10);
 
         // ---- Card 2: IP
@@ -381,10 +393,11 @@ sealed class MainForm : Form
 
         // ---- System Tray
         tray.Icon = Icon;
-        tray.Text = "PC Remote v19.0";
+        tray.Text = "PC Remote v21.0";
         tray.Visible = true;
         var menu = new ContextMenuStrip();
         menu.Items.Add("Buka", null, (_, _) => ShowWindow());
+        menu.Items.Add("Tampilkan QR", null, (_, _) => { ShowWindow(); ShowQrDialog(); });
         menu.Items.Add("PIN Baru", null, (_, _) => pin.Regenerate());
         menu.Items.Add("Refresh Jaringan", null, (_, _) => RefreshNetwork());
         if (!elevated) menu.Items.Add("Mode Admin", null, (_, _) => RestartAsAdmin());
@@ -414,6 +427,7 @@ sealed class MainForm : Form
 
         timer.Tick += (_, _) => { pin.RegenerateIfOld(TimeSpan.FromMinutes(10)); UpdateAddr(); };
         timer.Start();
+        lastDeviceCount = cfg.Snapshot().Count;
         Refresh2();
     }
 
@@ -491,6 +505,43 @@ sealed class MainForm : Form
         string full = ips.Count == 0 ? "Tidak ada jaringan" : string.Join(" / ", ips) + $" :{RemoteServer.Port}";
         addr.Text = full;
         tip.SetToolTip(addr, full);
+        UpdateQrDialog(ips);
+    }
+
+    string BuildQrPayload(List<string> ips) => JsonSerializer.Serialize(new
+    {
+        v = 1,
+        h = ips.FirstOrDefault() ?? "",
+        ips = ips.Take(4).ToArray(),
+        p = RemoteServer.Port,
+        pin = pin.Pin,
+        fp = server.CertFingerprint,
+    });
+
+    void UpdateQrDialog(List<string>? ips = null)
+    {
+        if (qrForm == null || qrForm.IsDisposed) return;
+        var listIps = ips ?? GetLocalIps();
+        string p = pin.Pin;
+        string fmtPin = p.Length == 6 ? p.Insert(3, " ") : p;
+        string ipText = listIps.Count > 0 ? listIps[0] : "";
+        qrForm.UpdateContent(listIps.Count > 0 ? BuildQrPayload(listIps) : "", fmtPin, ipText);
+    }
+
+    void ShowQrDialog()
+    {
+        if (qrForm != null && !qrForm.IsDisposed)
+        {
+            UpdateQrDialog();
+            qrForm.BringToFront();
+            qrForm.Activate();
+            return;
+        }
+        var f = new QrPairForm(Icon, () => pin.Regenerate());
+        f.FormClosed += (_, _) => { if (qrForm == f) qrForm = null; };
+        qrForm = f;
+        UpdateQrDialog();
+        f.Show(this);
     }
 
     protected override void SetVisibleCore(bool value) =>
@@ -517,7 +568,7 @@ sealed class MainForm : Form
             ? "●  " + string.Join(", ", names) + (streamInfo.Length > 0 ? "  ·  " + streamInfo : "")
             : "●  Siap";
         status.ForeColor = names.Count > 0 ? Good : Muted;
-        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v19.0";
+        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v21.0";
         var p = pin.Pin;
         pinLabel.Text = p.Length == 6 ? p.Insert(3, " ") : p;
         UpdateAddr();
@@ -525,6 +576,13 @@ sealed class MainForm : Form
         var online = server.ConnectedIds();
         var sel = (list.SelectedItem as Item)?.D.Id;
         var devs = cfg.Snapshot();
+        if ((devs.Count > lastDeviceCount || online.Count > lastOnlineCount) && qrForm != null && !qrForm.IsDisposed)
+        {
+            // Perangkat berhasil dipasangkan/terhubung via QR/PIN: tutup jendela QR otomatis dengan bersih
+            try { qrForm.Close(); } catch { }
+        }
+        lastDeviceCount = devs.Count;
+        lastOnlineCount = online.Count;
         list.BeginUpdate();
         list.Items.Clear();
         foreach (var d in devs)
@@ -675,6 +733,7 @@ sealed class MainForm : Form
         if (disposing)
         {
             try { NetworkChange.NetworkAddressChanged -= OnNetAddrChanged; } catch { }
+            try { qrForm?.Close(); qrForm?.Dispose(); } catch { }
             timer.Dispose();
             tip.Dispose();
             devNameFont.Dispose();
@@ -682,6 +741,167 @@ sealed class MainForm : Form
             tray.Visible = false;
             tray.Dispose();
             server?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>Jendela QR Pairing Obsidian beresolusi tajam (otomatis ikut memperbarui saat PIN/IP berubah & menutup setelah berhasil pairing).</summary>
+sealed class QrPairForm : Form
+{
+    static readonly Color Bg = Color.FromArgb(19, 20, 23);
+    static readonly Color Line = Color.FromArgb(45, 48, 56);
+    static readonly Color Ink = Color.FromArgb(243, 244, 246);
+    static readonly Color Muted = Color.FromArgb(148, 153, 164);
+
+    readonly PictureBox pic = new();
+    readonly Label pinLbl = new();
+    readonly Label infoLbl = new();
+    Bitmap? curBmp;
+    string lastPayload = "";
+
+    public QrPairForm(Icon? appIcon, Action onNewPin)
+    {
+        Text = "Pairing QR";
+        if (appIcon != null) Icon = appIcon;
+        BackColor = Bg;
+        ForeColor = Ink;
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(300, 396);
+        Font = new Font("Segoe UI", 9.5f);
+        DoubleBuffered = true;
+
+        var qrCard = new RoundedPanel
+        {
+            Size = new Size(244, 244),
+            Location = new Point(28, 18),
+            FillColor = Color.White,
+            BorderColor = Line,
+            Radius = 16,
+        };
+        pic.Size = new Size(220, 220);
+        pic.Location = new Point(12, 12);
+        pic.BackColor = Color.White;
+        pic.SizeMode = PictureBoxSizeMode.Zoom;
+        qrCard.Controls.Add(pic);
+
+        pinLbl.AutoSize = false;
+        pinLbl.Size = new Size(264, 34);
+        pinLbl.Location = new Point(18, 272);
+        pinLbl.TextAlign = ContentAlignment.MiddleCenter;
+        pinLbl.Font = new Font("Consolas", 20f, FontStyle.Bold);
+        pinLbl.ForeColor = Ink;
+        pinLbl.BackColor = Bg;
+
+        infoLbl.AutoSize = false;
+        infoLbl.Size = new Size(264, 22);
+        infoLbl.Location = new Point(18, 306);
+        infoLbl.TextAlign = ContentAlignment.MiddleCenter;
+        infoLbl.AutoEllipsis = true;
+        infoLbl.Font = new Font("Segoe UI", 8.8f);
+        infoLbl.ForeColor = Muted;
+        infoLbl.BackColor = Bg;
+
+        var newPinBtn = new PillButton("PIN Baru")
+        {
+            Size = new Size(124, 36),
+            Location = new Point(28, 340),
+            FillColor = Ink,
+            HoverColor = Color.FromArgb(222, 224, 228),
+            TextColor = Bg,
+        };
+        newPinBtn.Click += (_, _) => onNewPin();
+
+        var closeBtn = new PillButton("Tutup")
+        {
+            Size = new Size(112, 36),
+            Location = new Point(160, 340),
+        };
+        closeBtn.Click += (_, _) => Close();
+
+        Controls.AddRange(new Control[] { qrCard, pinLbl, infoLbl, newPinBtn, closeBtn });
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int dark = 1;
+            Native.DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+            int caption = 0x00171413;
+            Native.DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));
+        }
+        catch { }
+    }
+
+    public void UpdateContent(string payload, string formattedPin, string ipText)
+    {
+        pinLbl.Text = formattedPin;
+        infoLbl.Text = string.IsNullOrEmpty(ipText)
+            ? "Tidak ada jaringan lokal"
+            : $"Scan dari PC Remote di HP · {ipText}";
+
+        if (payload == lastPayload) return;
+        lastPayload = payload;
+
+        Bitmap? next = string.IsNullOrEmpty(payload) ? null : RenderQrBitmap(payload, 360);
+        pic.Image = next;
+        curBmp?.Dispose();
+        curBmp = next;
+    }
+
+    static Bitmap? RenderQrBitmap(string payload, int targetPx)
+    {
+        try
+        {
+            using var gen = new QRCodeGenerator();
+            using var data = gen.CreateQrCode(payload, QRCodeGenerator.ECCLevel.M);
+            var matrix = data.ModuleMatrix;
+            int n = matrix.Count;
+            if (n <= 0) return null;
+
+            int cell = Math.Max(2, targetPx / n);
+            int drawSize = cell * n;
+            int pad = (targetPx - drawSize) / 2;
+
+            var bmp = new Bitmap(targetPx, targetPx);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.None;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.Clear(Color.White);
+                using var dark = new SolidBrush(Color.Black);
+                for (int y = 0; y < n; y++)
+                {
+                    var row = matrix[y];
+                    for (int x = 0; x < n; x++)
+                    {
+                        if (row[x]) g.FillRectangle(dark, pad + x * cell, pad + y * cell, cell, cell);
+                    }
+                }
+            }
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            pic.Image = null;
+            curBmp?.Dispose();
+            curBmp = null;
         }
         base.Dispose(disposing);
     }

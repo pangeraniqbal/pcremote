@@ -4,3 +4,5 @@
 -dontwarn org.openjsse.**
 -keep class io.github.jaredmdobson.concentus.** { *; }
 -dontwarn io.github.jaredmdobson.concentus.**
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**

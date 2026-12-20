@@ -630,7 +630,7 @@ private const val SENT = "\u200B"
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false) {
+internal fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false) {
     var tf by remember { mutableStateOf(TextFieldValue(SENT, TextRange(1))) }
     var ctrl by remember { mutableStateOf(false) }
     var alt by remember { mutableStateOf(false) }

@@ -354,4 +354,52 @@ static class Input
         if (dx != 0) l.Add(M(MOUSEEVENTF_HWHEEL, data: dx));
         Send(l);
     }
+
+    /// <summary>Pindahkan kursor ke koordinat absolut [0..1] pada monitor utama (Sentuh Langsung Fullscreen) + aksi klik/drag opsional.</summary>
+    public static void MoveAbs(double nx, double ny, string? action)
+    {
+        FlushMove();
+        nx = Math.Clamp(nx, 0.0, 1.0);
+        ny = Math.Clamp(ny, 0.0, 1.0);
+
+        var b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        int px = b.Left + (int)Math.Round(nx * Math.Max(1, b.Width - 1));
+        int py = b.Top + (int)Math.Round(ny * Math.Max(1, b.Height - 1));
+
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        int vh = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        int ax = Math.Clamp((int)Math.Round((px - vx) * 65535.0 / Math.Max(1, vw - 1)), 0, 65535);
+        int ay = Math.Clamp((int)Math.Round((py - vy) * 65535.0 / Math.Max(1, vh - 1)), 0, 65535);
+
+        var moveInp = new[] { M(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay) };
+        if (SendInput(1, moveInp, Size) == 0) SetCursorPos(px, py);
+
+        if (string.IsNullOrEmpty(action) || action == "move") return;
+
+        var l = new List<INPUT>(2);
+        switch (action)
+        {
+            case "click":
+                Interlocked.And(ref heldButtons, ~1);
+                l.Add(M(MOUSEEVENTF_LEFTDOWN));
+                l.Add(M(MOUSEEVENTF_LEFTUP));
+                break;
+            case "rclick":
+                Interlocked.And(ref heldButtons, ~2);
+                l.Add(M(MOUSEEVENTF_RIGHTDOWN));
+                l.Add(M(MOUSEEVENTF_RIGHTUP));
+                break;
+            case "down":
+                Interlocked.Or(ref heldButtons, 1);
+                l.Add(M(MOUSEEVENTF_LEFTDOWN));
+                break;
+            case "up":
+                Interlocked.And(ref heldButtons, ~1);
+                l.Add(M(MOUSEEVENTF_LEFTUP));
+                break;
+        }
+        Send(l);
+    }
 }

@@ -113,12 +113,13 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "19.0";
+    public const string AppVersion = "21.0";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
     public Config Cfg { get; }
     public PinGuard Pin { get; }
+    public string CertFingerprint => Convert.ToHexString(cert.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant();
 
     readonly X509Certificate2 cert;
     readonly MediaController media = new();
@@ -948,6 +949,18 @@ sealed class RemoteServer : IDisposable
                 Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
                 Input.Scroll(J.Int(r, "dx"), J.Int(r, "dy"));
                 break;
+            case "mouse.abs":
+            {
+                Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
+                double nx = J.Dbl(r, "x");
+                double ny = J.Dbl(r, "y");
+                string? act = J.Str(r, "a");
+                if (act == "down") Interlocked.Or(ref c.HeldBtnMask, 1);
+                else if (act == "up" || act == "click") Interlocked.And(ref c.HeldBtnMask, ~1);
+                else if (act == "rclick") Interlocked.And(ref c.HeldBtnMask, ~2);
+                Input.MoveAbs(nx, ny, act);
+                break;
+            }
 
             // ---- sistem PC (Wi-Fi, Bluetooth, kecerahan) & power & macro
             case "sys.get":

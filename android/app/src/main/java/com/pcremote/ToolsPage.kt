@@ -3,7 +3,6 @@ package com.pcremote
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,7 +24,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,9 +33,7 @@ import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Comment
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
@@ -73,6 +69,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
@@ -143,15 +140,11 @@ private data class Act(
 
 private data class DeckProfile(
     val id: String,
-    val title: String,
-    val icon: ImageVector,
     val acts: List<Act>,
 )
 
 private val windowsDeck = DeckProfile(
     id = "windows",
-    title = "Windows",
-    icon = Icons.Default.Computer,
     acts = listOf(
         Act("File Explorer", Icons.Default.Folder, "E", listOf("win")),
         Act("Cari di PC", Icons.Default.Search, "S", listOf("win")),
@@ -166,8 +159,6 @@ private val windowsDeck = DeckProfile(
 
 private val mediaDeck = DeckProfile(
     id = "media",
-    title = "Media",
-    icon = Icons.Default.PlayCircle,
     acts = listOf(
         Act("Play / Pause", Icons.Default.PlayCircle, "Space", span = 2, primary = true),
         Act("Mundur", Icons.Default.FastRewind, "Left"),
@@ -184,8 +175,6 @@ private val mediaDeck = DeckProfile(
 
 private val browserDeck = DeckProfile(
     id = "browser",
-    title = "Browser",
-    icon = Icons.Default.OpenInNew,
     acts = listOf(
         Act("Tab Sebelum", Icons.Default.ArrowBack, "Tab", listOf("ctrl", "shift")),
         Act("Tab Berikut", Icons.Default.ArrowForward, "Tab", listOf("ctrl")),
@@ -202,8 +191,6 @@ private val browserDeck = DeckProfile(
 
 private val presentDeck = DeckProfile(
     id = "present",
-    title = "Present",
-    icon = Icons.Default.Slideshow,
     acts = listOf(
         Act("Slide Sebelum", Icons.Default.ArrowBack, "Left", tall = true),
         Act("Slide Berikut", Icons.Default.ArrowForward, "Right", tall = true, primary = true),
@@ -218,8 +205,6 @@ private val presentDeck = DeckProfile(
 
 private val codeDeck = DeckProfile(
     id = "code",
-    title = "Coding",
-    icon = Icons.Default.Code,
     acts = listOf(
         Act("Run / Debug", Icons.Default.PlayArrow, "F5", primary = true),
         Act("Simpan", Icons.Default.Save, "S", listOf("ctrl")),
@@ -236,8 +221,6 @@ private val codeDeck = DeckProfile(
 
 private val editingDeck = DeckProfile(
     id = "editing",
-    title = "Editing",
-    icon = Icons.Default.ContentCut,
     acts = listOf(
         Act("Play / Stop", Icons.Default.PlayCircle, "Space", span = 2, primary = true),
         Act("Frame -1", Icons.Default.ArrowBack, "Left"),
@@ -254,8 +237,6 @@ private val editingDeck = DeckProfile(
 
 private val designDeck = DeckProfile(
     id = "design",
-    title = "Desain",
-    icon = Icons.Default.Edit,
     acts = listOf(
         Act("Undo", Icons.Default.Undo, "Z", listOf("ctrl")),
         Act("Redo", Icons.Default.Redo, "Z", listOf("ctrl", "shift")),
@@ -272,8 +253,6 @@ private val designDeck = DeckProfile(
 
 private val commsDeck = DeckProfile(
     id = "comms",
-    title = "Meeting",
-    icon = Icons.Default.Videocam,
     acts = listOf(
         Act("Mic PC", Icons.Default.MicOff, "", span = 2, cmd = "mic.toggle", primary = true),
         Act("Mic", Icons.Default.Mic, "A", listOf("alt"), hint = "Zoom"),
@@ -289,8 +268,6 @@ private val commsDeck = DeckProfile(
 
 private val officeDeck = DeckProfile(
     id = "office",
-    title = "Office",
-    icon = Icons.Default.Save,
     acts = listOf(
         Act("Simpan", Icons.Default.Save, "S", listOf("ctrl"), primary = true),
         Act("Cari", Icons.Default.Search, "F", listOf("ctrl")),
@@ -301,11 +278,6 @@ private val officeDeck = DeckProfile(
         Act("Ganti Teks", Icons.Default.FindReplace, "H", listOf("ctrl")),
         Act("Cetak", Icons.Default.Print, "P", listOf("ctrl")),
     ),
-)
-
-private val ALL_DECKS = listOf(
-    windowsDeck, mediaDeck, browserDeck, presentDeck, codeDeck,
-    editingDeck, designDeck, commsDeck, officeDeck,
 )
 
 private val BROWSER_PROCS = setOf(
@@ -424,42 +396,6 @@ fun ToolsPage() {
 }
 
 @Composable
-private fun DeckChip(
-    label: String,
-    selected: Boolean,
-    compact: Boolean,
-    icon: ImageVector? = null,
-    dotColor: Color? = null,
-    onClick: () -> Unit,
-) {
-    val fg = if (selected) Bg else Ink
-    Row(
-        Modifier
-            .height(if (compact) 32.dp else 36.dp)
-            .surfaceCard(12.dp, bg = if (selected) Ink else Surf, showBorder = !selected)
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 10.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        if (dotColor != null) {
-            Box(Modifier.size(if (compact) 6.dp else 7.dp).clip(CircleShape).background(dotColor))
-        }
-        if (icon != null) {
-            Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 14.dp else 15.dp))
-        }
-        Text(
-            label,
-            color = fg,
-            fontSize = if (compact) 11.5.sp else 12.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-@Composable
 private fun DeckKeycap(
     label: String,
     icon: ImageVector,
@@ -539,109 +475,57 @@ private fun DeckKeycap(
 private fun AppsDeckTab() {
     val activeApp by Core.conn.activeApp.collectAsStateWithLifecycle()
     val audio by Core.conn.audio.collectAsStateWithLifecycle()
-    val hf = LocalHapticFeedback.current
     val wide = isWideLayout()
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
-    var mode by rememberSaveable { mutableStateOf("auto") }
 
-    val autoDeck = detectDeck(activeApp)
-    val curDeck = if (mode == "auto") autoDeck else (ALL_DECKS.firstOrNull { it.id == mode } ?: autoDeck)
+    // Deteksi aplikasi berjalan 100% otomatis di belakang layar tanpa tombol pindah mode / ganti jendela / status
+    val curDeck = detectDeck(activeApp)
     val micOff = audio.mic == "off"
-    val chipH = if (narrow) 32.dp else 36.dp
     val cols = if (wide) 4 else 2
     val gap = if (narrow) 6.dp else if (compact) 8.dp else 10.dp
 
-    Column(Modifier.fillMaxSize()) {
-        // Grid tombol aksi mengisi penuh area atas secara proporsional tanpa ruang kosong di bawah
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val totalCells = curDeck.acts.sumOf { it.span.coerceAtMost(cols) }
-            val rowCount = maxOf(1, (totalCells + cols - 1) / cols)
-            val availH = (maxHeight - gap * (rowCount - 1) - 6.dp).coerceAtLeast(64.dp)
-            val hasTallRow = !wide && curDeck.acts.any { it.tall } && rowCount > 1
-            val minRowH = if (narrow) 64.dp else if (compact) 68.dp else 74.dp
-            val maxRowH = if (wide) 140.dp else 148.dp
-            val tallRowH = if (hasTallRow) (availH * 0.31f).coerceIn(minRowH + 16.dp, 168.dp) else 0.dp
-            val normalRowH = if (hasTallRow) {
-                ((availH - tallRowH) / (rowCount - 1)).coerceIn(minRowH, maxRowH)
-            } else {
-                (availH / rowCount).coerceIn(minRowH, maxRowH)
-            }
-
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(cols),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalArrangement = Arrangement.spacedBy(gap),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 2.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(
-                    items = curDeck.acts,
-                    key = { "${curDeck.id}_${it.label}_${it.hint.orEmpty()}_${it.key}" },
-                    span = { GridItemSpan(it.span.coerceAtMost(cols)) },
-                ) { a ->
-                    val isMic = a.cmd == "mic.toggle"
-                    val h = if (hasTallRow && a.tall) tallRowH else normalRowH
-                    DeckKeycap(
-                        label = if (isMic && micOff) "Mic Mati" else a.label,
-                        icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
-                        hint = if (isMic) (if (micOff) "PC" else "Aktif") else a.hint,
-                        modifier = Modifier.height(h),
-                        active = isMic && micOff,
-                        primary = a.primary,
-                        danger = a.danger,
-                        compact = narrow || h < 76.dp,
-                    ) {
-                        if (a.cmd != null) Core.conn.send(a.cmd)
-                        else Core.conn.combo(a.key, *a.mods.toTypedArray())
-                    }
-                }
-            }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val totalCells = curDeck.acts.sumOf { it.span.coerceAtMost(cols) }
+        val rowCount = maxOf(1, (totalCells + cols - 1) / cols)
+        val availH = (maxHeight - gap * (rowCount - 1) - 6.dp).coerceAtLeast(64.dp)
+        val hasTallRow = !wide && curDeck.acts.any { it.tall } && rowCount > 1
+        val minRowH = if (narrow) 64.dp else if (compact) 68.dp else 74.dp
+        val maxRowH = if (wide) 140.dp else 156.dp
+        val tallRowH = if (hasTallRow) (availH * 0.31f).coerceIn(minRowH + 16.dp, 174.dp) else 0.dp
+        val normalRowH = if (hasTallRow) {
+            ((availH - tallRowH) / (rowCount - 1)).coerceIn(minRowH, maxRowH)
+        } else {
+            (availH / rowCount).coerceIn(minRowH, maxRowH)
         }
 
-        // Pemilih profil + Switch Window di zona jempol bawah (tepat di atas tab Pintasan / Deck)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = if (compact) 6.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(cols),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 2.dp),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Row(
-                Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val isAuto = mode == "auto"
-                DeckChip(
-                    label = if (isAuto) "Auto · ${autoDeck.title}" else "Auto",
-                    selected = isAuto,
-                    compact = narrow,
-                    dotColor = if (isAuto) Color(0xFF2E9E53) else Good,
-                ) { mode = "auto" }
-                ALL_DECKS.forEach { d ->
-                    DeckChip(
-                        label = d.title,
-                        selected = mode == d.id,
-                        compact = narrow,
-                        icon = d.icon,
-                    ) { mode = d.id }
+            items(
+                items = curDeck.acts,
+                key = { "${curDeck.id}_${it.label}_${it.hint.orEmpty()}_${it.key}" },
+                span = { GridItemSpan(it.span.coerceAtMost(cols)) },
+            ) { a ->
+                val isMic = a.cmd == "mic.toggle"
+                val h = if (hasTallRow && a.tall) tallRowH else normalRowH
+                DeckKeycap(
+                    label = if (isMic && micOff) "Mic Mati" else a.label,
+                    icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
+                    hint = if (isMic) (if (micOff) "PC" else "Aktif") else a.hint,
+                    modifier = Modifier.height(h),
+                    active = isMic && micOff,
+                    primary = a.primary,
+                    danger = a.danger,
+                    compact = narrow || h < 76.dp,
+                ) {
+                    if (a.cmd != null) Core.conn.send(a.cmd)
+                    else Core.conn.combo(a.key, *a.mods.toTypedArray())
                 }
-            }
-            Box(
-                Modifier
-                    .height(chipH)
-                    .width(if (narrow) 38.dp else 44.dp)
-                    .surfaceCard(12.dp, bg = Surf2)
-                    .clickable {
-                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        Core.conn.combo("Tab", "alt")
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.FlipToFront, "Switch window", tint = Ink, modifier = Modifier.size(if (narrow) 17.dp else 19.dp))
             }
         }
     }
@@ -712,14 +596,18 @@ private fun ShortcutsTab() {
     val screenOn = isScreenActive()
     val compact = isCompactChrome()
     var showHotkeys by remember { mutableStateOf(false) }
+    var showDpad by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Hotkey?>(null) }
     var creating by remember { mutableStateOf(false) }
     val micOff = audio.mic == "off"
     val tight = narrow || compact
 
     val navCard: @Composable (Modifier) -> Unit = { cardMod ->
-        val pad = if (narrow) 7.dp else if (compact) 9.dp else 12.dp
-        val gap = if (narrow) 5.dp else if (compact) 7.dp else 10.dp
+        val pad = if (narrow) (if (showDpad) 5.dp else 7.dp) else if (compact) (if (showDpad) 7.dp else 9.dp) else 12.dp
+        val gap = if (narrow) (if (showDpad) 4.dp else 6.dp) else if (compact) (if (showDpad) 5.dp else 7.dp) else 10.dp
+        val edgeRowWeight = if (showDpad) 0.88f else 1f
+        val dpadToggleMod = (if (screenOn) Modifier.weight(0.9f) else Modifier.width(if (compact) 44.dp else 52.dp)).fillMaxHeight()
+        val dpadTight = narrow && showDpad
         Column(
             cardMod
                 .fillMaxWidth()
@@ -727,30 +615,52 @@ private fun ShortcutsTab() {
                 .padding(pad),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
-            Row(Modifier.weight(0.85f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                NavTextKey(if (narrow) "Window" else "Switch window", Icons.Default.FlipToFront, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) {
+            Row(Modifier.weight(edgeRowWeight).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                NavTextKey(
+                    label = if (narrow) "Window" else "Switch window",
+                    icon = Icons.Default.FlipToFront,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    compact = tight,
+                    iconOnly = screenOn,
+                ) {
                     Core.conn.combo("Tab", "alt")
                 }
-                NavTextKey(if (narrow) "Tab" else "Switch tab", Icons.Default.Tab, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) {
+                // Tombol toggle Arrow & Enter tepat di tengah antara Switch window dan Switch tab (tampil langsung di halaman)
+                NavKey(
+                    icon = Icons.Default.OpenWith,
+                    modifier = dpadToggleMod,
+                    primary = showDpad,
+                    compact = tight,
+                    ultraCompact = dpadTight,
+                ) { showDpad = !showDpad }
+                NavTextKey(
+                    label = if (narrow) "Tab" else "Switch tab",
+                    icon = Icons.Default.Tab,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    compact = tight,
+                    iconOnly = screenOn,
+                ) {
                     Core.conn.combo("Tab", "ctrl")
                 }
             }
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                Spacer(Modifier.weight(1f))
-                NavKey(Icons.Default.KeyboardArrowUp, Modifier.weight(1.25f).fillMaxHeight(), compact = tight) { Core.conn.combo("Up") }
-                Spacer(Modifier.weight(1f))
+            if (showDpad) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Spacer(Modifier.weight(1f))
+                    NavKey(Icons.Default.KeyboardArrowUp, Modifier.weight(1.25f).fillMaxHeight(), compact = tight, ultraCompact = dpadTight) { Core.conn.combo("Up") }
+                    Spacer(Modifier.weight(1f))
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    NavKey(Icons.Default.KeyboardArrowLeft, Modifier.weight(1f).fillMaxHeight(), compact = tight, ultraCompact = dpadTight) { Core.conn.combo("Left") }
+                    NavKey(Icons.Default.KeyboardReturn, Modifier.weight(1.25f).fillMaxHeight(), primary = true, compact = tight, ultraCompact = dpadTight) { Core.conn.combo("Enter") }
+                    NavKey(Icons.Default.KeyboardArrowRight, Modifier.weight(1f).fillMaxHeight(), compact = tight, ultraCompact = dpadTight) { Core.conn.combo("Right") }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Spacer(Modifier.weight(1f))
+                    NavKey(Icons.Default.KeyboardArrowDown, Modifier.weight(1.25f).fillMaxHeight(), compact = tight, ultraCompact = dpadTight) { Core.conn.combo("Down") }
+                    Spacer(Modifier.weight(1f))
+                }
             }
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                NavKey(Icons.Default.KeyboardArrowLeft, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("Left") }
-                NavKey(Icons.Default.KeyboardReturn, Modifier.weight(1.25f).fillMaxHeight(), primary = true, compact = tight) { Core.conn.combo("Enter") }
-                NavKey(Icons.Default.KeyboardArrowRight, Modifier.weight(1f).fillMaxHeight(), compact = tight) { Core.conn.combo("Right") }
-            }
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                Spacer(Modifier.weight(1f))
-                NavKey(Icons.Default.KeyboardArrowDown, Modifier.weight(1.25f).fillMaxHeight(), compact = tight) { Core.conn.combo("Down") }
-                Spacer(Modifier.weight(1f))
-            }
-            Row(Modifier.weight(0.85f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else gap)) {
+            Row(Modifier.weight(edgeRowWeight).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else gap)) {
                 NavTextKey(if (narrow) "Semua" else "All windows", Icons.Default.Dashboard, Modifier.weight(if (screenOn) 1f else 1.15f).fillMaxHeight(), compact = tight, iconOnly = screenOn) {
                     Core.conn.combo("Tab", "win")
                 }
@@ -818,15 +728,19 @@ private fun ShortcutsTab() {
             }
         }
     } else {
-        // Portrait & Mode Tampil Layar (Portrait / Landscape 40%): semua tombol pas 1 layar, ikon-saja saat tampil layar
-        val rowH = if (narrow) 40.dp else if (compact) 48.dp else 70.dp
-        val vGap = if (narrow) 6.dp else if (compact) 8.dp else 12.dp
+        // Portrait & Mode Tampil Layar (Portrait / Landscape 40%):
+        // - Saat D-pad tersembunyi: proporsi bobot seimbang (1 : 2.15 : 1) agar 4 baris seragam tanpa ruang kosong.
+        // - Saat D-pad tampil: baris atas & bawah ringkas agar Arrow & Enter leluasa di tengah tanpa perlu scroll.
+        val expandedRowH = if (narrow) 34.dp else if (compact) 44.dp else 66.dp
+        val vGap = if (narrow) (if (showDpad) 5.dp else 6.dp) else if (compact) (if (showDpad) 6.dp else 8.dp) else 12.dp
         val hGap = if (narrow) 5.dp else 8.dp
         Column(
             Modifier.fillMaxSize().padding(top = if (narrow) 2.dp else 4.dp, bottom = 2.dp),
             verticalArrangement = Arrangement.spacedBy(vGap),
         ) {
-            Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(hGap)) {
+            val topBottomMod = if (showDpad) Modifier.fillMaxWidth().height(expandedRowH) else Modifier.fillMaxWidth().weight(1f)
+            val navMod = if (showDpad) Modifier.weight(1f) else Modifier.weight(2.15f)
+            Row(topBottomMod, horizontalArrangement = Arrangement.spacedBy(hGap)) {
                 CompactActionBtn(
                     label = if (micOff) "Mic Mati" else (if (narrow) "Mic" else "Mikrofon"),
                     icon = if (micOff) Icons.Default.MicOff else Icons.Default.Mic,
@@ -859,8 +773,8 @@ private fun ShortcutsTab() {
                     iconOnly = screenOn,
                 ) { showHotkeys = true }
             }
-            navCard(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(hGap)) {
+            navCard(navMod)
+            Row(topBottomMod, horizontalArrangement = Arrangement.spacedBy(hGap)) {
                 CompactActionBtn("Copy", Icons.Default.ContentCopy, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) { Core.conn.combo("C", "ctrl") }
                 CompactActionBtn("Paste", Icons.Default.ContentPaste, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) { Core.conn.combo("V", "ctrl") }
                 CompactActionBtn("Undo", Icons.Default.Undo, Modifier.weight(1f).fillMaxHeight(), compact = tight, iconOnly = screenOn) { Core.conn.combo("Z", "ctrl") }
@@ -996,26 +910,33 @@ private fun NavTextKey(
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = if (iconOnly) 4.dp else if (compact) 5.dp else 10.dp),
+            .padding(horizontal = if (iconOnly) 4.dp else if (compact) 5.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, label, tint = fg, modifier = Modifier.size(if (iconOnly) (if (compact) 17.dp else 19.dp) else (if (compact) 14.dp else 17.dp)))
+        Icon(icon, label, tint = fg, modifier = Modifier.size(if (iconOnly) (if (compact) 17.dp else 19.dp) else (if (compact) 14.dp else 16.dp)))
         if (!iconOnly) {
-            Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
-            Text(label, color = fg, fontSize = if (compact) 10.5.sp else 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(if (compact) 4.dp else 5.dp))
+            Text(label, color = fg, fontSize = if (compact) 10.5.sp else 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
-private fun NavKey(icon: ImageVector, modifier: Modifier, primary: Boolean = false, compact: Boolean = false, onClick: () -> Unit) {
+private fun NavKey(
+    icon: ImageVector,
+    modifier: Modifier,
+    primary: Boolean = false,
+    compact: Boolean = false,
+    ultraCompact: Boolean = false,
+    onClick: () -> Unit,
+) {
     val hf = LocalHapticFeedback.current
     val bg = if (primary) Ink else Surf2
     val fg = if (primary) Bg else Ink
     Column(
         modifier
-            .surfaceCard(if (compact) 12.dp else 15.dp, bg = bg, showBorder = !primary)
+            .surfaceCard(if (ultraCompact) 10.dp else if (compact) 12.dp else 15.dp, bg = bg, showBorder = !primary)
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -1023,6 +944,6 @@ private fun NavKey(icon: ImageVector, modifier: Modifier, primary: Boolean = fal
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 19.dp else 26.dp))
+        Icon(icon, null, tint = fg, modifier = Modifier.size(if (ultraCompact) 16.dp else if (compact) 19.dp else 25.dp))
     }
 }

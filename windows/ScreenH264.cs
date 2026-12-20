@@ -51,7 +51,7 @@ sealed class H264ScreenEngine : IDisposable
     byte[]? encScratch;
 
     int monLeft, monTop, srcW, srcH, outW, outH;
-    int curBitrate = 5_000_000;
+    int curBitrate = 6_000_000;
     long lastBitrateAdjustTick;
     long lastDupRetryTick;
     long sampleTime100Ns;
@@ -360,7 +360,7 @@ sealed class H264ScreenEngine : IDisposable
                     if (act.ActivateObject(ref iidMft, out var obj) < 0 || obj is not DxMf.IMFTransform mft)
                         continue;
 
-                    if (ConfigureEncoderMft(mft, isHardware: true, bitrate: 4_200_000))
+                    if (ConfigureEncoderMft(mft, isHardware: true, bitrate: 6_000_000))
                     {
                         try { act.DetachObject(); } catch { }
                         initialized = true;
@@ -791,8 +791,8 @@ sealed class H264ScreenEngine : IDisposable
         if (now - lastBitrateAdjustTick < 2200) return;
 
         int target = encIsHardware
-            ? (rttMs < 45 ? 4_500_000 : rttMs < 90 ? 3_000_000 : 1_800_000)
-            : (rttMs < 45 ? 2_800_000 : rttMs < 90 ? 1_800_000 : 1_200_000);
+            ? (rttMs < 18 ? 9_000_000 : rttMs < 40 ? 6_000_000 : rttMs < 85 ? 3_500_000 : 2_000_000)
+            : (rttMs < 25 ? 3_500_000 : rttMs < 65 ? 2_200_000 : 1_300_000);
 
         if (target == curBitrate) return;
         lastBitrateAdjustTick = now;

@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.Button
@@ -64,6 +65,7 @@ fun PairScreen(reason: String?) {
     var pin by remember { mutableStateOf("") }
     var err by remember { mutableStateOf(reason) }
     var busy by remember { mutableStateOf(false) }
+    var scanningQr by remember { mutableStateOf(false) }
     var restoreOk by remember { mutableStateOf<String?>(null) }
 
     val restoreLauncher = rememberLauncherForActivityResult(
@@ -107,13 +109,54 @@ fun PairScreen(reason: String?) {
         scan()
     }
 
+    if (scanningQr) {
+        QrScannerScreen(
+            onScanned = { qr ->
+                scanningQr = false
+                host = qr.host
+                port = qr.port
+                pin = qr.pin
+                err = null
+                scope.launch {
+                    busy = true
+                    val r = Core.conn.pair(qr.host, qr.port, qr.pin, expectedFp = qr.fp, fallbackHosts = qr.ips)
+                    busy = false
+                    if (r is PairResult.Err) err = r.msg
+                }
+            },
+            onClose = { scanningQr = false },
+        )
+        return
+    }
+
     val landscape = isLandscape()
     val discoveryBlock: @Composable () -> Unit = {
         Text("Hubungkan ke PC", style = MaterialTheme.typography.headlineMedium, color = Ink, fontWeight = FontWeight.SemiBold)
         Text(
-            "Pilih PC di Wi-Fi / USB yang sama, lalu masukkan PIN 6 digit dari jendela PC Remote.",
+            "Pindai kode QR di PC Remote Windows atau masukkan IP & PIN 6 digit.",
             color = Muted, fontSize = 13.5.sp,
         )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .surfaceCard(16.dp, bg = Ink, showBorder = false)
+                .clickable(enabled = !busy) {
+                    err = null
+                    scanningQr = true
+                }
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (busy) {
+                CircularProgressIndicator(Modifier.size(20.dp), color = Bg, strokeWidth = 2.dp)
+                Text("Menghubungkan…", color = Bg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            } else {
+                Icon(Icons.Default.QrCodeScanner, null, tint = Bg, modifier = Modifier.size(20.dp))
+                Text("Scan QR dari PC", color = Bg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("PC ditemukan", color = Ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))

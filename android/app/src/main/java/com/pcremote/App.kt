@@ -55,15 +55,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SpeakerPhone
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -95,6 +98,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -110,6 +114,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private val ScreenBackdrop = Color(0xFF0A0B0D)
 
@@ -176,6 +181,13 @@ private fun ScreenMonitorView(
     val videoSize by Core.conn.screenVideoSize.collectAsStateWithLifecycle()
     val connected by Core.conn.screenConnected.collectAsStateWithLifecycle()
     val connState by Core.conn.state.collectAsStateWithLifecycle()
+    val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
+    val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
+    val localDensity = LocalDensity.current
+    val pad = remember { PadSender(Core.conn) }
+    pad.sens = sens
+    pad.natural = natural
+    pad.density = localDensity.density
     val hf = LocalHapticFeedback.current
     val landscape = isLandscape()
     val hasContent = if (isH264) hasVideoFrame else frame != null
@@ -183,20 +195,28 @@ private fun ScreenMonitorView(
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var cropFill by remember { mutableStateOf(false) }
+    var directTouch by remember { mutableStateOf(false) }
+    var showKb by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
     var hudTick by remember { mutableIntStateOf(0) }
+
+    BackHandler(enabled = fullscreen && showKb) {
+        showKb = false
+    }
 
     LaunchedEffect(fillPane, fullscreen, landscape) {
         scale = 1f
         offset = Offset.Zero
-        if (fullscreen) {
+        if (!fullscreen) {
+            showKb = false
+        } else {
             showHud = true
             hudTick++
         }
     }
-    LaunchedEffect(fullscreen, showHud, hudTick) {
-        if (fullscreen && showHud) {
-            delay(2800L)
+    LaunchedEffect(fullscreen, showHud, showKb, hudTick) {
+        if (fullscreen && showHud && !showKb) {
+            delay(4200L)
             showHud = false
         }
     }
@@ -230,88 +250,25 @@ private fun ScreenMonitorView(
             Modifier.fillMaxSize()
         } else {
             Modifier.fillMaxWidth().aspectRatio(aspect)
-        })
-            .clipToBounds()
-            .pointerInput(fullscreen) {
-                val slop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = true)
-                    val t0 = SystemClock.uptimeMillis()
-                    var maxPtr = 1
-                    var moved = false
-                    var total = Offset.Zero
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.filter { it.pressed }
-                        val cnt = pressed.size
-                        if (cnt > maxPtr) maxPtr = cnt
-                        if (cnt >= 2) {
-                            moved = true
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            val centroid = event.calculateCentroid(useCurrent = true)
-                            val oldScale = scale
-                            val newScale = (oldScale * zoomChange).coerceIn(1f, 4f)
-                            val factor = if (oldScale > 0f) newScale / oldScale else 1f
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val raw = if (centroid != Offset.Unspecified) {
-                                (offset - (centroid - center)) * factor + (centroid - center) + panChange
-                            } else {
-                                offset * factor + panChange
-                            }
-                            val maxX = (size.width * (newScale - 1f)) / 2f
-                            val maxY = (size.height * (newScale - 1f)) / 2f
-                            scale = newScale
-                            offset = if (newScale <= 1.01f) {
-                                Offset.Zero
-                            } else {
-                                Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
-                            }
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (cnt == 1) {
-                            val d = pressed[0].positionChange()
-                            total += d
-                            if (!moved && total.getDistance() > slop) moved = true
-                            if (scale > 1.01f) {
-                                val panChange = event.calculatePan()
-                                if (panChange != Offset.Zero) {
-                                    val maxX = (size.width * (scale - 1f)) / 2f
-                                    val maxY = (size.height * (scale - 1f)) / 2f
-                                    offset = Offset(
-                                        (offset.x + panChange.x).coerceIn(-maxX, maxX),
-                                        (offset.y + panChange.y).coerceIn(-maxY, maxY),
-                                    )
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                }
-                            }
-                        }
-                    } while (event.changes.any { it.pressed })
-                    if (scale < 1.03f) {
-                        scale = 1f
-                        offset = Offset.Zero
-                    }
-                    val dur = SystemClock.uptimeMillis() - t0
-                    if (fullscreen && maxPtr == 1 && !moved && dur < 260L) {
-                        val next = !showHud
-                        showHud = next
-                        if (next) hudTick++
-                    }
-                }
-            }
+        }).clipToBounds()
 
         BoxWithConstraints(innerMod, contentAlignment = Alignment.Center) {
-            if (isH264) {
-                val boxW = maxWidth
-                val boxH = maxHeight
-                val containerRatio = if (boxH.value > 0f) boxW.value / boxH.value else aspect
-                val (dispW, dispH) = if (fullscreen && cropFill) {
-                    if (containerRatio > aspect) boxW to (boxW / aspect)
-                    else (boxH * aspect) to boxH
-                } else {
-                    if (containerRatio > aspect) (boxH * aspect) to boxH
-                    else boxW to (boxW / aspect)
-                }
+            val boxW = maxWidth
+            val boxH = maxHeight
+            val containerRatio = if (boxH.value > 0f) boxW.value / boxH.value else aspect
+            val (dispW, dispH) = if (fullscreen && cropFill) {
+                if (containerRatio > aspect) boxW to (boxW / aspect)
+                else (boxH * aspect) to boxH
+            } else {
+                if (containerRatio > aspect) (boxH * aspect) to boxH
+                else boxW to (boxW / aspect)
+            }
+            val boxWpx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val boxHpx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val dispWpx = with(localDensity) { dispW.toPx() }.coerceAtLeast(1f)
+            val dispHpx = with(localDensity) { dispH.toPx() }.coerceAtLeast(1f)
 
+            if (isH264) {
                 val surfHolder = remember { arrayOfNulls<Surface>(1) }
                 DisposableEffect(Unit) {
                     onDispose {
@@ -394,10 +351,10 @@ private fun ScreenMonitorView(
                     Image(
                         bitmap = f.image,
                         contentDescription = "Layar PC",
-                        contentScale = if (fullscreen && cropFill) ContentScale.Crop else ContentScale.Fit,
+                        contentScale = ContentScale.FillBounds,
                         filterQuality = if (scale > 1.02f || (fullscreen && cropFill)) FilterQuality.Medium else FilterQuality.Low,
                         modifier = Modifier
-                            .fillMaxSize()
+                            .requiredSize(dispW, dispH)
                             .graphicsLayer {
                                 scaleX = scale
                                 scaleY = scale
@@ -425,8 +382,252 @@ private fun ScreenMonitorView(
                 }
             }
 
+            // Lapisan gestur sentuh di atas video (di bawah HUD & Keyboard):
+            // - Mode split: cubit 2 jari untuk zoom + geser untuk pan.
+            // - Mode layar penuh: Trackpad penuh (geser/klik/drag/scroll/cubit) atau Sentuh Langsung (ketuk posisi tepat di layar PC + tahan = klik kanan).
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(fullscreen, directTouch, boxWpx, boxHpx, dispWpx, dispHpx) {
+                        val slop = viewConfiguration.touchSlop
+                        val moveSlop = slop * 0.55f
+                        var lastTapUp = 0L
+
+                        fun toVideoNorm(pos: Offset): Pair<Float, Float>? {
+                            val vx = (pos.x - boxWpx / 2f - offset.x) / scale + dispWpx / 2f
+                            val vy = (pos.y - boxHpx / 2f - offset.y) / scale + dispHpx / 2f
+                            if (vx < 0f || vx > dispWpx || vy < 0f || vy > dispHpx) return null
+                            return (vx / dispWpx).coerceIn(0f, 1f) to (vy / dispHpx).coerceIn(0f, 1f)
+                        }
+
+                        awaitEachGesture {
+                            val first = awaitFirstDown(requireUnconsumed = true)
+                            val t0 = SystemClock.uptimeMillis()
+                            val downPos = first.position
+                            val downNorm = if (fullscreen && directTouch) toVideoNorm(downPos) else null
+                            val dragCandidate = fullscreen && !directTouch && (t0 - lastTapUp) in 1L..299L
+
+                            var maxPtr = 1
+                            var moved = false
+                            var scrolled = false
+                            var zooming = false
+                            var padDragging = false
+                            var absDragging = false
+                            var longFired = false
+                            var total = Offset.Zero
+                            var sTotal = Offset.Zero
+                            var lastAbsSendAt = 0L
+                            var lastAbsNorm = downNorm
+                            if (fullscreen && !directTouch) pad.resetStroke()
+
+                            try {
+                                while (true) {
+                                    val waitLong = fullscreen && directTouch && !moved && !longFired && maxPtr == 1 && downNorm != null
+                                    val event = if (waitLong) {
+                                        val rem = (450L - (SystemClock.uptimeMillis() - t0)).coerceAtLeast(1L)
+                                        val ev = withTimeoutOrNull(rem) { awaitPointerEvent() }
+                                        if (ev == null) {
+                                            longFired = true
+                                            hf.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            Core.conn.mouseAbs(downNorm!!.first, downNorm.second, "rclick")
+                                            continue
+                                        }
+                                        ev
+                                    } else {
+                                        awaitPointerEvent()
+                                    }
+
+                                    val pressed = event.changes.filter { it.pressed }
+                                    val cnt = pressed.size
+                                    if (cnt == 0) break
+                                    if (cnt > maxPtr) maxPtr = cnt
+
+                                    if (cnt >= 2) {
+                                        val zoomChange = event.calculateZoom()
+                                        val panChange = event.calculatePan()
+                                        val centroid = event.calculateCentroid(useCurrent = true)
+                                        sTotal += panChange
+                                        val pinchActive = abs(zoomChange - 1f) > 0.015f
+                                        if (!fullscreen || directTouch || zooming || (!scrolled && pinchActive) || scale > 1.02f) {
+                                            if (pinchActive || sTotal.getDistance() > slop) {
+                                                zooming = true
+                                                moved = true
+                                            }
+                                            if (zooming || scale > 1.02f) {
+                                                val oldScale = scale
+                                                val newScale = (oldScale * zoomChange).coerceIn(1f, 4f)
+                                                val factor = if (oldScale > 0f) newScale / oldScale else 1f
+                                                val center = Offset(boxWpx / 2f, boxHpx / 2f)
+                                                val raw = if (centroid != Offset.Unspecified) {
+                                                    (offset - (centroid - center)) * factor + (centroid - center) + panChange
+                                                } else {
+                                                    offset * factor + panChange
+                                                }
+                                                val maxX = (boxWpx * (newScale - 1f)) / 2f
+                                                val maxY = (boxHpx * (newScale - 1f)) / 2f
+                                                scale = newScale
+                                                offset = if (newScale <= 1.01f) {
+                                                    Offset.Zero
+                                                } else {
+                                                    Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+                                                }
+                                            }
+                                        } else {
+                                            // Fullscreen mode Trackpad tanpa zoom: geser 2 jari = scroll PC
+                                            if (!scrolled && sTotal.getDistance() > slop) {
+                                                scrolled = true
+                                                moved = true
+                                            }
+                                            if (scrolled && panChange != Offset.Zero) {
+                                                pad.scroll(panChange.x, panChange.y)
+                                                pad.flush(force = false)
+                                            }
+                                        }
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    } else if (cnt == 1 && maxPtr == 1) {
+                                        val p = pressed[0]
+                                        val d = p.positionChange()
+                                        total += d
+                                        if (!fullscreen) {
+                                            if (!moved && total.getDistance() > slop) moved = true
+                                            if (scale > 1.01f && d != Offset.Zero) {
+                                                val maxX = (boxWpx * (scale - 1f)) / 2f
+                                                val maxY = (boxHpx * (scale - 1f)) / 2f
+                                                offset = Offset(
+                                                    (offset.x + d.x).coerceIn(-maxX, maxX),
+                                                    (offset.y + d.y).coerceIn(-maxY, maxY),
+                                                )
+                                                p.consume()
+                                            }
+                                        } else if (!directTouch) {
+                                            // Fullscreen Mode Trackpad: geser 1 jari = gerakkan kursor PC (presisi 0.25 px UDP)
+                                            if (!moved && total.getDistance() > moveSlop) {
+                                                moved = true
+                                                if (dragCandidate) {
+                                                    padDragging = true
+                                                    pad.down("left")
+                                                }
+                                                pad.move(total.x * 0.5f, total.y * 0.5f)
+                                                pad.flush(force = true)
+                                            } else if (moved && (d.x != 0f || d.y != 0f)) {
+                                                pad.move(d.x, d.y)
+                                                pad.flush(force = false)
+                                            }
+                                            if (p.positionChanged()) p.consume()
+                                        } else if (!longFired) {
+                                            // Fullscreen Mode Sentuh Langsung:
+                                            // - Saat zoomed (> 1.02x): geser 1 jari = pan layar
+                                            // - Saat normal (1.0x): geser 1 jari = drag kiri langsung di layar PC
+                                            if (!moved && total.getDistance() > slop) {
+                                                moved = true
+                                                if (scale <= 1.02f && downNorm != null) {
+                                                    absDragging = true
+                                                    Core.conn.mouseAbs(downNorm.first, downNorm.second, "down")
+                                                }
+                                            }
+                                            if (moved) {
+                                                if (scale > 1.02f && !absDragging && d != Offset.Zero) {
+                                                    val maxX = (boxWpx * (scale - 1f)) / 2f
+                                                    val maxY = (boxHpx * (scale - 1f)) / 2f
+                                                    offset = Offset(
+                                                        (offset.x + d.x).coerceIn(-maxX, maxX),
+                                                        (offset.y + d.y).coerceIn(-maxY, maxY),
+                                                    )
+                                                } else if (absDragging) {
+                                                    val norm = toVideoNorm(p.position)
+                                                    if (norm != null) {
+                                                        lastAbsNorm = norm
+                                                        val now = SystemClock.uptimeMillis()
+                                                        if (now - lastAbsSendAt >= 16L) {
+                                                            lastAbsSendAt = now
+                                                            Core.conn.mouseAbs(norm.first, norm.second, "move")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (p.positionChanged()) p.consume()
+                                        }
+                                    }
+                                }
+                            } finally {
+                                if (fullscreen && !directTouch) {
+                                    pad.flush(force = true)
+                                    pad.resetStroke()
+                                    if (padDragging) pad.up("left")
+                                }
+                                if (absDragging) {
+                                    val end = lastAbsNorm ?: downNorm
+                                    if (end != null) Core.conn.mouseAbs(end.first, end.second, "up")
+                                    else pad.up("left")
+                                }
+                            }
+
+                            if (scale < 1.03f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            }
+
+                            if (fullscreen) {
+                                val dur = SystemClock.uptimeMillis() - t0
+                                when {
+                                    maxPtr >= 3 && !moved && dur < 340L -> {
+                                        val next = !showHud
+                                        showHud = next
+                                        if (next) hudTick++
+                                    }
+                                    maxPtr == 2 && !moved && !scrolled && !zooming && dur < 300L -> {
+                                        pad.click("right")
+                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    maxPtr == 1 && !moved && !padDragging && !absDragging && !longFired && dur < 280L -> {
+                                        if (!directTouch) {
+                                            pad.click("left")
+                                            lastTapUp = SystemClock.uptimeMillis()
+                                        } else if (downNorm != null) {
+                                            Core.conn.mouseAbs(downNorm.first, downNorm.second, "click")
+                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        } else {
+                                            // Ketuk di luar area gambar (bar hitam letterbox) = tampil/sembunyikan HUD
+                                            val next = !showHud
+                                            showHud = next
+                                            if (next) hudTick++
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+            )
+
             if (fullscreen) {
-                // Mode layar penuh: semua elemen kontrol otomatis hilang agar layar PC memenuhi HP sepenuhnya; ketuk layar untuk memunculkan sementara
+                // Tombol sudut mungil transparan saat HUD tersembunyi agar kontrol selalu mudah dipanggil 1 ketuk
+                if (!showHud) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .windowInsetsPadding(WindowInsets.displayCutout)
+                            .padding(10.dp)
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x66131417))
+                            .border(1.dp, CardBorder.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showHud = true
+                                hudTick++
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Tune,
+                            contentDescription = "Tampilkan kontrol",
+                            tint = Ink.copy(alpha = 0.78f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                // HUD kontrol mengambang di pojok kanan atas (otomatis menghilang setelah 4.2 dtk agar layar tetap bersih)
                 AnimatedVisibility(
                     visible = showHud,
                     enter = fadeIn(),
@@ -437,9 +638,61 @@ private fun ScreenMonitorView(
                         .padding(12.dp),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // Pilih mode kontrol: Pad (Trackpad relatif) vs Sentuh (Ketuk langsung di layar PC)
+                        Row(
+                            Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (directTouch) Ink else Color(0xCC131417))
+                                .border(1.dp, if (directTouch) Ink else CardBorder, RoundedCornerShape(11.dp))
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    directTouch = !directTouch
+                                    hudTick++
+                                    Core.toasts.tryEmit(if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad")
+                                }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.TouchApp,
+                                contentDescription = if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad",
+                                tint = if (directTouch) Bg else Ink,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                if (directTouch) "Sentuh" else "Pad",
+                                color = if (directTouch) Bg else Ink,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                        // Tombol Keyboard mengambang
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (showKb) Ink else Color(0xCC131417))
+                                .border(1.dp, if (showKb) Ink else CardBorder, RoundedCornerShape(11.dp))
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showKb = !showKb
+                                    hudTick++
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.Keyboard,
+                                contentDescription = "Keyboard",
+                                tint = if (showKb) Bg else Ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         if (scale > 1.02f) {
                             Row(
                                 Modifier
@@ -490,6 +743,7 @@ private fun ScreenMonitorView(
                                 .border(1.dp, CardBorder, RoundedCornerShape(11.dp))
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showKb = false
                                     Core.screenFullscreen.value = false
                                 },
                             contentAlignment = Alignment.Center,
@@ -503,6 +757,47 @@ private fun ScreenMonitorView(
                         }
                     }
                 }
+
+                // Panel Keyboard mengambang di bawah layar penuh (muncul tepat di atas IME tanpa mengecilkan layar PC)
+                if (showKb) {
+                    Column(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xEB131417))
+                            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = true)
+                                    down.consume()
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Keyboard", color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Box(
+                                Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Surf2)
+                                    .clickable { showKb = false },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.Close, "Tutup keyboard", tint = Ink, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                        KeyboardPanel(Core.conn, compact = true)
+                    }
+                }
+
                 if (hasContent && !connected) {
                     Box(
                         Modifier

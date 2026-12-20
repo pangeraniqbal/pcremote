@@ -191,6 +191,11 @@ class ConnectionManager(
 
     init {
         audioPlayer.onJitterSample = { recordJitterSample(it) }
+        audioPlayer.onFocusLost = {
+            if (audioStream.value) {
+                scope.launch { setPhoneSpeaker(false) }
+            }
+        }
         screenClient.onJitterSample = { recordJitterSample(it) }
         scope.launch {
             store.streamMode.collect { mode ->
@@ -665,7 +670,7 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v19.0")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v21.0")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1073,32 +1078,49 @@ class ConnectionManager(
     private fun <T> list(a: JSONArray?, f: (JSONObject) -> T): List<T> =
         if (a == null) emptyList() else (0 until a.length()).map { f(a.getJSONObject(it)) }
 
-    // ------------------------------------------------------------------ pairing (sekali saja)
-    suspend fun pair(host: String, port: Int, pin: String): PairResult {
+    // ------------------------------------------------------------------ pairing (sekali saja — PIN manual atau QR dengan certificate pinning)
+    suspend fun pair(
+        host: String,
+        port: Int,
+        pin: String,
+        expectedFp: String? = null,
+        fallbackHosts: List<String> = emptyList(),
+    ): PairResult {
+        val candidates = (listOf(host) + fallbackHosts).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (candidates.isEmpty()) return PairResult.Err("Alamat IP PC kosong.")
+
         val msg = JSONObject().put("t", "pair").put("pin", pin).put("id", store.deviceId()).put("name", Build.MODEL)
-        var o = open(host, port, null, msg, CompletableDeferred(), useWifiBind = true)
-        if (o.res is Open.Fail && Net.networkForHost(ctx, host, true) != null) {
+        var lastBadCert = false
+        for (h in candidates) {
+            var o = open(h, port, expectedFp, msg, CompletableDeferred(), useWifiBind = true)
+            if (o.res is Open.Fail && Net.networkForHost(ctx, h, true) != null) {
+                o.ws.cancel()
+                o = open(h, port, expectedFp, msg, CompletableDeferred(), useWifiBind = false)
+            }
             o.ws.cancel()
-            o = open(host, port, null, msg, CompletableDeferred(), useWifiBind = false)
-        }
-        o.ws.cancel()
-        return when (val r = o.res) {
-            is Open.Ok ->
-                if (r.token.isEmpty()) PairResult.Err("Respons PC tidak valid")
-                else {
-                    store.save(Saved(r.serverId, r.name, host, port, r.token, o.trust.seen ?: ""))
+            when (val r = o.res) {
+                is Open.Ok -> {
+                    if (r.token.isEmpty()) return PairResult.Err("Respons PC tidak valid")
+                    store.save(Saved(r.serverId, r.name, h, port, r.token, o.trust.seen ?: expectedFp.orEmpty()))
                     start()
-                    PairResult.Ok
+                    return PairResult.Ok
                 }
-            is Open.Denied -> PairResult.Err(
-                when (r.reason) {
-                    "bad_pin" -> "PIN salah. Periksa PIN yang tampil di PC."
-                    "locked" -> "Terlalu banyak percobaan. Coba lagi dalam ${r.retry} detik (PIN di PC sudah diganti)."
-                    else -> "Pairing ditolak PC."
-                }
-            )
-            is Open.BadCert, is Open.Fail -> PairResult.Err(
-                "Tidak bisa terhubung ke $host. Pastikan HP & PC satu Wi-Fi, PC Remote berjalan di Windows, dan firewall sudah diizinkan."
+                is Open.Denied -> return PairResult.Err(
+                    when (r.reason) {
+                        "bad_pin" -> "PIN salah atau QR sudah kadaluarsa. Periksa PIN/QR terbaru di PC."
+                        "locked" -> "Terlalu banyak percobaan. Coba lagi dalam ${r.retry} detik (PIN/QR di PC sudah diganti)."
+                        else -> "Pairing ditolak PC."
+                    }
+                )
+                is Open.BadCert -> lastBadCert = true
+                is Open.Fail -> { /* lanjut coba kandidat IP PC berikutnya */ }
+            }
+        }
+        return if (lastBadCert) {
+            PairResult.Err("Sidik jari sertifikat PC tidak cocok dengan kode QR. Tampilkan ulang QR di PC.")
+        } else {
+            PairResult.Err(
+                "Tidak bisa terhubung ke ${candidates.first()}. Pastikan HP & PC satu Wi-Fi/USB, PC Remote berjalan di Windows, dan firewall sudah diizinkan."
             )
         }
     }
@@ -1164,6 +1186,15 @@ class ConnectionManager(
             udpExec.execute {
                 send("mouse.scroll") { put("dx", dx); put("dy", dy) }
             }
+        }
+    }
+
+    /** Kirim koordinat absolut [0..1] pada monitor PC (khusus mode Sentuh Langsung di Layar Penuh). */
+    fun mouseAbs(nx: Float, ny: Float, action: String = "move") {
+        send("mouse.abs") {
+            put("x", nx.coerceIn(0f, 1f).toDouble())
+            put("y", ny.coerceIn(0f, 1f).toDouble())
+            put("a", action)
         }
     }
 
