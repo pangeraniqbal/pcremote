@@ -606,7 +606,6 @@ private fun ShortcutsTab() {
         val pad = if (narrow) (if (showDpad) 5.dp else 7.dp) else if (compact) (if (showDpad) 7.dp else 9.dp) else 12.dp
         val gap = if (narrow) (if (showDpad) 4.dp else 6.dp) else if (compact) (if (showDpad) 5.dp else 7.dp) else 10.dp
         val edgeRowWeight = if (showDpad) 0.88f else 1f
-        val dpadToggleMod = (if (screenOn) Modifier.weight(0.9f) else Modifier.width(if (compact) 44.dp else 52.dp)).fillMaxHeight()
         val dpadTight = narrow && showDpad
         Column(
             cardMod
@@ -628,7 +627,7 @@ private fun ShortcutsTab() {
                 // Tombol toggle Arrow & Enter tepat di tengah antara Switch window dan Switch tab (tampil langsung di halaman)
                 NavKey(
                     icon = Icons.Default.OpenWith,
-                    modifier = dpadToggleMod,
+                    modifier = (if (screenOn) Modifier.weight(0.9f) else Modifier.width(if (compact) 44.dp else 52.dp)).fillMaxHeight(),
                     primary = showDpad,
                     compact = tight,
                     ultraCompact = dpadTight,
