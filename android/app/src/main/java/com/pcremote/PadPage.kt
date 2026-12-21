@@ -6,6 +6,11 @@ import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -72,6 +77,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -170,25 +176,9 @@ class PadSender(private val c: ConnectionManager) {
     }
 }
 
-/**
- * Halaman Pad V2 — Trackpad bersih tanpa distraksi + strip scroll menyatu (#262628) + tombol klik #242426 + Keyboard/Dikte.
- */
+/** Launcher dikte suara bersama (dipakai di PadPage maupun Fullscreen Keyboard Dock). */
 @Composable
-fun PadPage() {
-    val c = Core.conn
-    val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
-    val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
-    val density = LocalDensity.current.density
-    val pad = remember { PadSender(c) }
-    pad.sens = sens
-    pad.natural = natural
-    pad.density = density
-    var kb by Core.padKb
-
-    DisposableEffect(Unit) {
-        onDispose { Core.padKb.value = false }
-    }
-
+internal fun rememberVoiceDictation(c: ConnectionManager): () -> Unit {
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             val rawSpoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
@@ -214,7 +204,7 @@ fun PadPage() {
             }
         }
     }
-    fun startVoice() {
+    return {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
@@ -226,6 +216,48 @@ fun PadPage() {
             Core.toasts.tryEmit("Voice typing tidak tersedia di HP ini")
         }
     }
+}
+
+/** Trackpad lebar penuh di atas Fullscreen Keyboard Dock saat mode Landscape (tanpa Tampil Layar). */
+@Composable
+internal fun LandscapeTrackpadAboveKeyboard(c: ConnectionManager, modifier: Modifier = Modifier) {
+    val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
+    val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
+    val density = LocalDensity.current.density
+    val pad = remember(c) { PadSender(c) }
+    pad.sens = sens
+    pad.natural = natural
+    pad.density = density
+
+    BoxWithConstraints(modifier) {
+        if (maxHeight >= 44.dp) {
+            UnifiedTrackpadCard(
+                pad = pad,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                radius = 18.dp,
+                stripWidth = 48.dp,
+            )
+        }
+    }
+}
+
+/**
+ * Halaman Pad V2 — Trackpad bersih tanpa distraksi + strip scroll menyatu (#262628) + tombol klik #242426 + Keyboard/Dikte.
+ */
+@Composable
+fun PadPage() {
+    val c = Core.conn
+    val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
+    val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
+    val density = LocalDensity.current.density
+    val pad = remember { PadSender(c) }
+    pad.sens = sens
+    pad.natural = natural
+    pad.density = density
+    var kb by Core.padKb
+    val startVoice = rememberVoiceDictation(c)
 
     val wide = isWideLayout()
     val narrow = isNarrowPane()
@@ -567,11 +599,14 @@ private fun ToolPadBtn(
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.95f)
+    val bg by animateColorAsState(if (active) Accent else Surf, tween(160), label = "toolPadBg")
     Row(
         modifier
+            .scaleLayer(scale)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (active) Accent else Surf)
-            .clickable {
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -593,15 +628,16 @@ private fun IconBox(
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.92f)
+    val bg by animateColorAsState(if (active) Accent else Surf, tween(160), label = "iconBoxBg")
     Box(
         modifier
+            .scaleLayer(scale)
             .clip(RoundedCornerShape(radius))
-            .background(if (active) Accent else Surf)
-            .pointerInput(Unit) {
-                detectTapGestures {
-                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -622,10 +658,17 @@ private fun HoldButton(
     val latestOnDown = rememberUpdatedState(onDown)
     val latestOnUp = rememberUpdatedState(onUp)
     var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 640f),
+        label = "holdBtnScale",
+    )
+    val bg by animateColorAsState(if (pressed) Accent else SurfClick, tween(110), label = "holdBtnBg")
     Box(
         modifier
+            .scaleLayer(scale)
             .clip(RoundedCornerShape(radius))
-            .background(if (pressed) Accent else SurfClick)
+            .background(bg)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -720,13 +763,19 @@ private class LiveKeyboardState(private val c: ConnectionManager) {
 private fun rememberLiveKeyboardState(c: ConnectionManager): LiveKeyboardState {
     val state = remember(c) { LiveKeyboardState(c) }
     val ime = LocalSoftwareKeyboardController.current
-    LaunchedEffect(state) { state.focus.requestFocus() }
+    LaunchedEffect(state) {
+        delay(60L)
+        runCatching { state.focus.requestFocus() }
+        ime?.show()
+    }
     DisposableEffect(state) { onDispose { ime?.hide() } }
     return state
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun LiveInputBox(state: LiveKeyboardState, compact: Boolean, modifier: Modifier = Modifier) {
+    val ime = LocalSoftwareKeyboardController.current
     val isEmptyPreview = state.tf.text.replace(SENT, "").isEmpty()
     BasicTextField(
         value = state.tf,
@@ -736,6 +785,10 @@ private fun LiveInputBox(state: LiveKeyboardState, compact: Boolean, modifier: M
             .clip(RoundedCornerShape(12.dp))
             .background(Surf)
             .border(1.dp, Surf2, RoundedCornerShape(12.dp))
+            .clickable {
+                runCatching { state.focus.requestFocus() }
+                ime?.show()
+            }
             .padding(horizontal = 14.dp)
             .focusRequester(state.focus),
         textStyle = TextStyle(color = Ink, fontSize = if (compact) 14.sp else 15.sp),
@@ -787,12 +840,15 @@ private fun LiveModifiersRow(state: LiveKeyboardState, compact: Boolean) {
 @Composable
 private fun KeyModChip(label: String, active: Boolean, height: Dp, onClick: () -> Unit) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.93f)
+    val bg by animateColorAsState(if (active) Accent else Surf, tween(150), label = "keyModBg")
     Box(
         Modifier
+            .scaleLayer(scale)
             .height(height)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (active) Accent else Surf)
-            .clickable {
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -811,25 +867,37 @@ private fun KeyModChip(label: String, active: Boolean, height: Dp, onClick: () -
 }
 
 /**
- * Panel Keyboard mengambang V2 (dipakai di Fullscreen Keyboard Dock — Figma V2 788:5412).
+ * Panel Keyboard mengambang V2 (dipakai di Fullscreen Keyboard Dock & seluruh mode Keyboard Landscape).
  */
 @Composable
-internal fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false, onClose: (() -> Unit)? = null) {
+internal fun KeyboardPanel(
+    c: ConnectionManager,
+    compact: Boolean = false,
+    showVoice: Boolean = true,
+    onClose: (() -> Unit)? = null,
+) {
     val state = rememberLiveKeyboardState(c)
-    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
+    val startVoice = rememberVoiceDictation(c)
+    val rowH = if (compact) 38.dp else 44.dp
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 10.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LiveInputBox(state, compact = compact, modifier = Modifier.weight(1f))
+            if (showVoice) {
+                IconBox(Icons.Default.Mic, false, Modifier.size(rowH), radius = 12.dp) { startVoice() }
+            }
             if (onClose != null) {
+                val (interaction, scale) = rememberPressInteraction(0.94f)
                 Box(
                     Modifier
-                        .height(if (compact) 38.dp else 44.dp)
+                        .scaleLayer(scale)
+                        .height(rowH)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Surf2)
-                        .clickable(onClick = onClose)
+                        .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClose)
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {

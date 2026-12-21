@@ -1,10 +1,14 @@
 package com.pcremote
 
 import android.os.SystemClock
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -116,22 +121,22 @@ fun PcPage() {
     val compact = isCompactChrome()
 
     // Kartu 1: Layar & Suara (Kecerahan + Volume PC + tombol bundar Mixer Aplikasi)
-    val displayAndSoundCard: @Composable (Boolean) -> Unit = { tight ->
+    val displayAndSoundCard: @Composable (Boolean, Modifier) -> Unit = { tight, mod ->
         val padH = if (narrow) 12.dp else if (tight) 14.dp else 16.dp
-        val padV = if (narrow) 10.dp else if (tight) 12.dp else 14.dp
+        val padV = if (narrow) 12.dp else if (tight) 10.dp else 14.dp
         Column(
-            Modifier
+            mod
                 .fillMaxWidth()
                 .surfaceCard(if (narrow) 16.dp else 20.dp)
                 .padding(horizontal = padH, vertical = padV),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (tight) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 10.dp else if (tight) 7.dp else 12.dp, Alignment.CenterVertically),
         ) {
             // Kecerahan
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Brightness6, null, tint = if (brightOk) Ink else Muted, modifier = Modifier.size(if (narrow) 17.dp else 19.dp))
+                    Icon(Icons.Default.Brightness6, null, tint = if (brightOk) Ink else Muted, modifier = Modifier.size(if (narrow) 18.dp else 19.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Kecerahan", color = Ink, fontSize = if (narrow) 13.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("Kecerahan", color = Ink, fontSize = if (narrow) 13.5.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                     Text(
                         when {
                             brightOk -> "$displayBright%"
@@ -139,7 +144,7 @@ fun PcPage() {
                             else -> "–"
                         },
                         color = Muted,
-                        fontSize = if (narrow) 12.5.sp else 14.sp,
+                        fontSize = if (narrow) 13.sp else 14.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
@@ -159,7 +164,7 @@ fun PcPage() {
                     },
                     valueRange = 0f..100f,
                     enabled = brightOk,
-                    slim = tight,
+                    slim = tight && !narrow,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -170,7 +175,7 @@ fun PcPage() {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 10.dp else 12.dp),
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -179,18 +184,18 @@ fun PcPage() {
                             contentDescription = "Mute volume PC",
                             tint = if (a.muted) Danger else Ink,
                             modifier = Modifier
-                                .size(if (narrow) 17.dp else 19.dp)
+                                .size(if (narrow) 18.dp else 19.dp)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     c.toggleMute()
                                 },
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Volume PC", color = Ink, fontSize = if (narrow) 13.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("Volume PC", color = Ink, fontSize = if (narrow) 13.5.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         Text(
                             if (a.muted) "Bisu" else "${volShown.toInt()}%",
                             color = if (a.muted) Danger else Muted,
-                            fontSize = if (narrow) 12.5.sp else 14.sp,
+                            fontSize = if (narrow) 13.sp else 14.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     }
@@ -210,7 +215,7 @@ fun PcPage() {
                             vHoldUntil = SystemClock.elapsedRealtime() + 300L
                         },
                         valueRange = 0f..100f,
-                        slim = tight,
+                        slim = tight && !narrow,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -218,8 +223,8 @@ fun PcPage() {
                     icon = Icons.Default.Tune,
                     contentDescription = "Volume aplikasi",
                     onClick = { showMixer = true },
-                    size = if (narrow) 36.dp else if (tight) 40.dp else 44.dp,
-                    iconSize = if (narrow) 18.dp else 20.dp,
+                    size = if (narrow) 40.dp else if (tight) 38.dp else 44.dp,
+                    iconSize = if (narrow) 19.dp else 20.dp,
                     active = showMixer,
                     bg = Surf2,
                 )
@@ -228,21 +233,15 @@ fun PcPage() {
     }
 
     // Baris Konektivitas (Wi-Fi & Bluetooth — tanpa teks status, #0A6CDB saat aktif)
-    val connectivityRow: @Composable (Boolean) -> Unit = { tight ->
-        val h = when {
-            wide -> 62.dp
-            narrow -> 44.dp
-            tight -> 48.dp
-            else -> 54.dp
-        }
+    val connectivityRow: @Composable (Boolean, Modifier) -> Unit = { tight, mod ->
         val rad = if (narrow) 14.dp else 16.dp
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
+        Row(mod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
             ConnectivityPillBtn(
                 label = "Wi-Fi",
                 icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
                 active = wifiOn,
-                compact = narrow,
-                modifier = Modifier.weight(1f).height(h),
+                compact = tight && !wide,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 radius = rad,
             ) {
                 when {
@@ -255,8 +254,8 @@ fun PcPage() {
                 label = "Bluetooth",
                 icon = if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
                 active = btOn,
-                compact = narrow,
-                modifier = Modifier.weight(1f).height(h),
+                compact = tight && !wide,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 radius = rad,
             ) {
                 if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
@@ -266,19 +265,19 @@ fun PcPage() {
     }
 
     // Kartu Timer otomatis V2
-    val timerCard: @Composable (Boolean) -> Unit = { tight ->
+    val timerCard: @Composable (Boolean, Modifier) -> Unit = { tight, mod ->
         Column(
-            Modifier
+            mod
                 .fillMaxWidth()
                 .surfaceCard(if (narrow) 16.dp else 20.dp)
-                .padding(horizontal = if (narrow) 12.dp else 16.dp, vertical = if (narrow) 10.dp else if (tight) 12.dp else 14.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
+                .padding(horizontal = if (narrow) 12.dp else 16.dp, vertical = if (narrow) 12.dp else if (tight) 10.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 10.dp else if (tight) 7.dp else 10.dp, Alignment.CenterVertically),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Timer otomatis",
                     color = Ink,
-                    fontSize = if (narrow) 13.5.sp else 15.sp,
+                    fontSize = if (narrow) 14.sp else 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f).padding(end = 6.dp),
                     maxLines = 1,
@@ -289,14 +288,14 @@ fun PcPage() {
                     Text(
                         "$actLabel · ${fmtTime(remSec.toDouble())}",
                         color = Good,
-                        fontSize = if (narrow) 11.5.sp else 13.sp,
+                        fontSize = if (narrow) 12.sp else 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(end = 8.dp),
                     )
                     Text(
                         "Batalkan",
                         color = Danger,
-                        fontSize = if (narrow) 11.5.sp else 13.sp,
+                        fontSize = if (narrow) 12.sp else 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -315,21 +314,23 @@ fun PcPage() {
                 options = listOf("Sleep", "Shutdown"),
                 selectedIndex = if (timerMode == "shutdown") 1 else 0,
                 onSelect = { idx -> timerMode = if (idx == 1) "shutdown" else "sleep" },
-                height = if (narrow) 34.dp else if (tight) 38.dp else 40.dp,
+                height = if (narrow) 38.dp else if (tight) 34.dp else 40.dp,
                 trackBg = Bg,
-                fontSize = if (narrow) 12.5.sp else 13.5.sp,
+                fontSize = if (narrow) 13.sp else 13.5.sp,
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 7.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 7.dp)) {
                 listOf(15, 30, 60, 90, 120).forEach { min ->
+                    val (presetInt, presetScale) = rememberPressInteraction(0.92f)
                     Box(
                         Modifier
                             .weight(1f)
-                            .height(if (narrow) 34.dp else if (tight) 38.dp else 42.dp)
-                            .clip(RoundedCornerShape(if (narrow) 10.dp else 12.dp))
+                            .scaleLayer(presetScale)
+                            .height(if (narrow) 40.dp else if (tight) 34.dp else 40.dp)
+                            .clip(RoundedCornerShape(if (narrow) 11.dp else 12.dp))
                             .background(Surf2)
-                            .clickable {
+                            .clickable(interactionSource = presetInt, indication = LocalIndication.current) {
                                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 c.setPowerTimer(timerMode, min)
                                 val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
@@ -340,7 +341,7 @@ fun PcPage() {
                         Text(
                             "${min}m",
                             color = Ink,
-                            fontSize = if (narrow) 12.sp else 13.5.sp,
+                            fontSize = if (narrow) 12.5.sp else 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                         )
@@ -351,100 +352,123 @@ fun PcPage() {
     }
 
     // 4-tile horizontal PowerRow (dipakai di Landscape, Portrait + Layar, dan Landscape + Layar)
-    val compactPowerRow: @Composable () -> Unit = {
-        val h = when {
-            wide -> 92.dp
-            narrow -> 62.dp
-            else -> 74.dp
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp)) {
-            PowerGridTile("Kunci", Icons.Default.Lock, Ink, narrow, Modifier.weight(1f).height(h)) {
+    val compactPowerRow: @Composable (Modifier) -> Unit = { mod ->
+        Row(mod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 7.dp else 10.dp)) {
+            PowerGridTile("Kunci", Icons.Default.Lock, Ink, narrow, Modifier.weight(1f).fillMaxHeight()) {
                 c.power("lock")
                 Core.toasts.tryEmit("PC dikunci")
             }
-            PowerGridTile("Sleep", Icons.Default.Bedtime, Ink, narrow, Modifier.weight(1f).height(h)) {
+            PowerGridTile("Sleep", Icons.Default.Bedtime, Ink, narrow, Modifier.weight(1f).fillMaxHeight()) {
                 confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
             }
-            PowerGridTile("Restart", Icons.Default.RestartAlt, Warn, narrow, Modifier.weight(1f).height(h)) {
+            PowerGridTile("Restart", Icons.Default.RestartAlt, Warn, narrow, Modifier.weight(1f).fillMaxHeight()) {
                 confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
             }
-            PowerGridTile("Shutdown", Icons.Default.PowerSettingsNew, Danger, narrow, Modifier.weight(1f).height(h)) {
+            PowerGridTile("Shutdown", Icons.Default.PowerSettingsNew, Danger, narrow, Modifier.weight(1f).fillMaxHeight()) {
                 confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
             }
         }
     }
 
-    // 2 kartu grup vertikal Daya (khusus Portrait tanpa layar — Figma V2 783:3195)
-    val portraitPowerCards: @Composable () -> Unit = {
+    // 2 kartu grup vertikal Daya (khusus Portrait tanpa layar)
+    val portraitPowerCards: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { rowH ->
         GroupedCard(radius = 16.dp) {
-            PowerListRow("Kunci layar", Icons.Default.Lock, Ink) {
+            PowerListRow("Kunci layar", Icons.Default.Lock, Ink, rowH) {
                 c.power("lock")
                 Core.toasts.tryEmit("PC dikunci")
             }
             InsetDivider(startInset = 50.dp)
-            PowerListRow("Sleep", Icons.Default.Bedtime, Ink) {
+            PowerListRow("Sleep", Icons.Default.Bedtime, Ink, rowH) {
                 confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
             }
         }
         GroupedCard(radius = 16.dp) {
-            PowerListRow("Restart", Icons.Default.RestartAlt, Warn) {
+            PowerListRow("Restart", Icons.Default.RestartAlt, Warn, rowH) {
                 confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
             }
             InsetDivider(startInset = 50.dp)
-            PowerListRow("Shutdown", Icons.Default.PowerSettingsNew, Danger) {
+            PowerListRow("Shutdown", Icons.Default.PowerSettingsNew, Danger, rowH) {
                 confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
             }
         }
     }
 
     if (wide) {
-        // Landscape tanpa layar V2 (785:5811): 2 kolom seimbang
-        Row(
+        // Landscape tanpa layar: NON-SCROLL, 2 kolom seimbang pas satu layar
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val shortLand = maxHeight < 290.dp
+            val gap = if (shortLand) 8.dp else 12.dp
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = if (shortLand) 6.dp else 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    displayAndSoundCard(true, Modifier.weight(1.38f))
+                    connectivityRow(shortLand, Modifier.weight(0.62f).heightIn(min = 48.dp, max = 82.dp))
+                }
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    timerCard(true, Modifier.weight(1.18f))
+                    compactPowerRow(Modifier.weight(0.82f).heightIn(min = 64.dp, max = 104.dp))
+                }
+            }
+        }
+    } else if (narrow) {
+        // Landscape + Tampil Layar: TETAP SCROLLABLE dengan ukuran tombol lega agar nyaman ditekan
+        Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.Top,
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                displayAndSoundCard(false)
-                connectivityRow(false)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                timerCard(false)
-                compactPowerRow()
-            }
+            displayAndSoundCard(false, Modifier)
+            connectivityRow(false, Modifier.height(48.dp))
+            timerCard(false, Modifier)
+            compactPowerRow(Modifier.height(70.dp))
+            Spacer(Modifier.height(4.dp))
         }
     } else if (compact) {
-        // Portrait + Layar (785:4701) & Landscape + Layar (785:7273)
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = if (narrow) 12.dp else 16.dp, vertical = if (narrow) 8.dp else 6.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
-        ) {
-            displayAndSoundCard(true)
-            connectivityRow(true)
-            timerCard(true)
-            compactPowerRow()
-            Spacer(Modifier.height(4.dp))
+        // Portrait + Tampil Layar: NON-SCROLL, padat & seimbang pas satu layar
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val veryTight = maxHeight < 400.dp
+            val gap = if (veryTight) 6.dp else 9.dp
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = if (veryTight) 4.dp else 6.dp),
+                verticalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                displayAndSoundCard(true, Modifier)
+                connectivityRow(true, Modifier.height(if (veryTight) 42.dp else 48.dp))
+                timerCard(true, Modifier)
+                compactPowerRow(Modifier.weight(1f).heightIn(min = 56.dp, max = 88.dp))
+            }
         }
     } else {
-        // Portrait penuh V2 (783:3195)
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            displayAndSoundCard(false)
-            connectivityRow(false)
-            timerCard(false)
-            portraitPowerCards()
-            Spacer(Modifier.height(4.dp))
+        // Portrait tanpa layar: NON-SCROLL, pas penuh tanpa terpotong di semua tinggi layar HP
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val snug = maxHeight < 590.dp
+            val gap = if (snug) 8.dp else 12.dp
+            val powerRowH = when {
+                maxHeight < 540.dp -> 42.dp
+                snug -> 46.dp
+                else -> 52.dp
+            }
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (snug) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (maxHeight >= 630.dp) 14.dp else gap),
+            ) {
+                displayAndSoundCard(snug, Modifier)
+                connectivityRow(snug, Modifier.height(if (snug) 46.dp else 54.dp))
+                timerCard(snug, Modifier)
+                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                    portraitPowerCards(powerRowH)
+                }
+            }
         }
     }
 
@@ -500,11 +524,14 @@ private fun ConnectivityPillBtn(
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.95f)
+    val bg by animateColorAsState(if (active) Accent else Surf, tween(170), label = "connPillBg")
     Row(
         modifier
+            .scaleLayer(scale)
             .clip(RoundedCornerShape(radius))
-            .background(if (active) Accent else Surf)
-            .clickable {
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -516,7 +543,7 @@ private fun ConnectivityPillBtn(
         Text(
             label,
             color = Ink,
-            fontSize = if (compact) 13.sp else 15.sp,
+            fontSize = if (compact) 13.5.sp else 15.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -529,14 +556,17 @@ private fun PowerListRow(
     label: String,
     icon: ImageVector,
     tint: Color,
+    rowHeight: androidx.compose.ui.unit.Dp = 52.dp,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.98f)
     Row(
         Modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .clickable {
+            .scaleLayer(scale)
+            .height(rowHeight)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -560,15 +590,17 @@ private fun PowerGridTile(
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.94f)
     Column(
         modifier
+            .scaleLayer(scale)
             .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
             .background(Surf)
-            .clickable {
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = 6.dp, vertical = 8.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically),
     ) {
@@ -576,7 +608,7 @@ private fun PowerGridTile(
         Text(
             label,
             color = tint,
-            fontSize = if (compact) 11.sp else 13.sp,
+            fontSize = if (compact) 11.5.sp else 13.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

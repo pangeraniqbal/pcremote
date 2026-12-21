@@ -2,6 +2,7 @@ package com.pcremote
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -299,13 +300,15 @@ fun PairScreen(reason: String?) {
                     }
                 }
 
+                val (connInt, connScale) = rememberPressInteraction(0.96f)
                 Box(
                     Modifier
                         .fillMaxWidth()
+                        .scaleLayer(connScale)
                         .height(52.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (busy) Surf2 else Accent)
-                        .clickable(enabled = !busy) {
+                        .clickable(interactionSource = connInt, indication = LocalIndication.current, enabled = !busy) {
                             selectedPc?.let {
                                 host = it.host
                                 port = it.port
@@ -329,13 +332,15 @@ fun PairScreen(reason: String?) {
     }
 
     val methodsSection: @Composable () -> Unit = {
+        val (qrInt, qrScale) = rememberPressInteraction(0.96f)
         Row(
             Modifier
                 .fillMaxWidth()
+                .scaleLayer(qrScale)
                 .height(54.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(if (landscape) Surf2 else Surf)
-                .clickable(enabled = !busy) {
+                .clickable(interactionSource = qrInt, indication = LocalIndication.current, enabled = !busy) {
                     err = null
                     scanningQr = true
                 }

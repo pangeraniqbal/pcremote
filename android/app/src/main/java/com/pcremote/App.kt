@@ -9,9 +9,20 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -165,12 +176,18 @@ private val NAV = listOf(
 
 @Composable
 private fun PageContent() {
-    when (Core.tab.intValue) {
-        0 -> MusicPage()
-        1 -> AppsPage()
-        2 -> ToolsPage()
-        3 -> PadPage()
-        else -> PcPage()
+    Crossfade(
+        targetState = Core.tab.intValue,
+        animationSpec = tween(170, easing = FastOutSlowInEasing),
+        label = "mainTabCrossfade",
+    ) { tab ->
+        when (tab) {
+            0 -> MusicPage()
+            1 -> AppsPage()
+            2 -> ToolsPage()
+            3 -> PadPage()
+            else -> PcPage()
+        }
     }
 }
 
@@ -178,6 +195,7 @@ private fun PageContent() {
 private fun ScreenMonitorView(
     fillPane: Boolean,
     fullscreen: Boolean = false,
+    showFullscreenBtn: Boolean = true,
     rounded: Dp = 14.dp,
     maxHeight: Dp = 232.dp,
     modifier: Modifier = Modifier,
@@ -782,10 +800,14 @@ private fun ScreenMonitorView(
                 }
 
                 // Dock Keyboard mengambang V2 di bagian bawah layar penuh (#121214 tepat di atas IME / nav bar)
-                if (showKb) {
+                AnimatedVisibility(
+                    visible = showKb,
+                    enter = fadeIn(tween(170)) + slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 2 },
+                    exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 2 },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                ) {
                     Column(
                         Modifier
-                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                             .background(NavBg.copy(alpha = 0.96f))
@@ -802,7 +824,7 @@ private fun ScreenMonitorView(
                             }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
-                        KeyboardPanel(Core.conn, compact = true, onClose = { showKb = false })
+                        KeyboardPanel(Core.conn, compact = true, showVoice = true, onClose = { showKb = false })
                     }
                 }
 
@@ -852,25 +874,27 @@ private fun ScreenMonitorView(
                             Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
-                    Box(
-                        Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xD9121214))
-                            .border(1.dp, Color(0x29FFFFFF), RoundedCornerShape(10.dp))
-                            .clickable {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                Core.padKb.value = false
-                                Core.screenFullscreen.value = true
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Default.Fullscreen,
-                            contentDescription = "Layar penuh",
-                            tint = Ink,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    if (showFullscreenBtn) {
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xD9121214))
+                                .border(1.dp, Color(0x29FFFFFF), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    Core.padKb.value = false
+                                    Core.screenFullscreen.value = true
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.Fullscreen,
+                                contentDescription = "Layar penuh",
+                                tint = Ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
                 if (hasContent && !connected) {
@@ -911,12 +935,20 @@ private fun BottomNavBar() {
     ) {
         NAV.forEachIndexed { i, n ->
             val selected = Core.tab.intValue == i
-            val fg = if (selected) AccentTint else Muted
+            val (interaction, pressScale) = rememberPressInteraction(0.92f)
+            val fg by animateColorAsState(if (selected) AccentTint else Muted, tween(170), label = "navFg")
+            val pillBg by animateColorAsState(if (selected) AccentBg else Color.Transparent, tween(170), label = "navPill")
+            val iconScale by animateFloatAsState(
+                targetValue = if (selected) 1.06f else 1f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+                label = "navIconScale",
+            )
             Column(
                 Modifier
                     .weight(1f)
+                    .scaleLayer(pressScale)
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable {
+                    .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                         if (Core.tab.intValue != i) {
                             hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             Core.tab.intValue = i
@@ -931,14 +963,14 @@ private fun BottomNavBar() {
                         .width(56.dp)
                         .height(32.dp)
                         .clip(CircleShape)
-                        .background(if (selected) AccentBg else Color.Transparent),
+                        .background(pillBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         n.icon,
                         contentDescription = n.label,
                         tint = fg,
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(23.dp).scaleLayer(iconScale),
                     )
                 }
                 Text(
@@ -971,12 +1003,20 @@ private fun SideNavRail() {
     ) {
         NAV.forEachIndexed { i, n ->
             val selected = Core.tab.intValue == i
-            val fg = if (selected) AccentTint else Muted
+            val (interaction, pressScale) = rememberPressInteraction(0.92f)
+            val fg by animateColorAsState(if (selected) AccentTint else Muted, tween(170), label = "railFg")
+            val pillBg by animateColorAsState(if (selected) AccentBg else Color.Transparent, tween(170), label = "railPill")
+            val iconScale by animateFloatAsState(
+                targetValue = if (selected) 1.06f else 1f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+                label = "railIconScale",
+            )
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .scaleLayer(pressScale)
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable {
+                    .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                         if (Core.tab.intValue != i) {
                             hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             Core.tab.intValue = i
@@ -991,14 +1031,14 @@ private fun SideNavRail() {
                         .width(54.dp)
                         .height(32.dp)
                         .clip(CircleShape)
-                        .background(if (selected) AccentBg else Color.Transparent),
+                        .background(pillBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         n.icon,
                         contentDescription = n.label,
                         tint = fg,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(22.dp).scaleLayer(iconScale),
                     )
                 }
                 Text(
@@ -1030,15 +1070,25 @@ private fun MainScreen() {
     val screenOn = isScreenActive()
     val fullscreen = screenOn && Core.screenFullscreen.value
     val hideNav = Core.tab.intValue == 3 && Core.padKb.value
+    val landscapeKb = !fullscreen && landscape && hideNav
+    val immersive = fullscreen || landscapeKb
     val overlayOpen = Core.showSettings.value || Core.macroEditorOpen.value
     val view = LocalView.current
     val context = LocalContext.current
     val keepScreenOn = screenOn || Core.tab.intValue == 3
 
+    LaunchedEffect(Core.tab.intValue) {
+        if (Core.tab.intValue != 3 && Core.padKb.value) {
+            Core.padKb.value = false
+        }
+    }
     LaunchedEffect(screenOn) {
         if (!screenOn && Core.screenFullscreen.value) {
             Core.screenFullscreen.value = false
         }
+    }
+    BackHandler(enabled = Core.padKb.value) {
+        Core.padKb.value = false
     }
     BackHandler(enabled = fullscreen) {
         Core.screenFullscreen.value = false
@@ -1047,17 +1097,17 @@ private fun MainScreen() {
         view.keepScreenOn = keepScreenOn
         onDispose { view.keepScreenOn = false }
     }
-    DisposableEffect(view, fullscreen) {
+    DisposableEffect(view, immersive) {
         val window = context.findActivity()?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        if (fullscreen && controller != null) {
+        if (immersive && controller != null) {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             controller?.show(WindowInsetsCompat.Type.systemBars())
         }
         onDispose {
-            if (fullscreen) {
+            if (immersive) {
                 controller?.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -1077,95 +1127,128 @@ private fun MainScreen() {
                     .windowInsetsPadding(WindowInsets.displayCutout)
                     .padding(bottom = 12.dp),
             )
-        } else if (landscape && screenOn) {
-            if (hideNav) {
-                // Landscape + Layar + Mengetik di Pad (Figma V2 UpperSplit: Mirror 46% kiri + Header & Kontrol ketik 54% kanan di atas IME)
-                Scaffold(
-                    containerColor = Bg,
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
-                ) { pad ->
-                    Row(
+        } else if (landscapeKb) {
+            // Mode Fullscreen Keyboard seragam untuk semua Landscape (baik dengan Tampil Layar maupun tanpa Layar)
+            Box(Modifier.fillMaxSize().background(if (screenOn) Color.Black else Bg)) {
+                if (screenOn) {
+                    ScreenMonitorView(
+                        fillPane = true,
+                        fullscreen = false,
+                        showFullscreenBtn = false,
+                        rounded = 0.dp,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Column(
                         Modifier
-                            .padding(pad)
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.safeDrawing))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                            .background(NavBg.copy(alpha = 0.96f))
+                            .windowInsetsPadding(
+                                WindowInsets.ime
+                                    .union(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                                    .union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                            )
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = true)
+                                    down.consume()
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        KeyboardPanel(Core.conn, compact = true, showVoice = true, onClose = { Core.padKb.value = false })
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        LandscapeTrackpadAboveKeyboard(
+                            c = Core.conn,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .windowInsetsPadding(
+                                    WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                                ),
+                        )
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                                .background(NavBg.copy(alpha = 0.96f))
+                                .windowInsetsPadding(
+                                    WindowInsets.ime
+                                        .union(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                                        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            KeyboardPanel(Core.conn, compact = true, showVoice = true, onClose = { Core.padKb.value = false })
+                        }
+                    }
+                }
+                SnackbarHost(
+                    snack,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(top = 8.dp),
+                )
+            }
+        } else if (landscape && screenOn) {
+            // Landscape + Layar V2: Left SideNavRail (72dp) + Middle (Header + Mirror 56%) + Right (PageContent 44% full height)
+            Row(Modifier.fillMaxSize().background(Bg)) {
+                SideNavRail()
+                Column(
+                    Modifier
+                        .weight(0.56f)
+                        .fillMaxHeight()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+                ) {
+                    TopBar(compact = true, startSafeInset = false, narrow = true, applyEndInset = false)
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 8.dp, top = 2.dp, bottom = 14.dp),
                     ) {
                         ScreenMonitorView(
                             fillPane = true,
                             rounded = 14.dp,
-                            modifier = Modifier.weight(0.46f).fillMaxHeight(),
+                            modifier = Modifier.fillMaxSize(),
                         )
-                        Column(Modifier.weight(0.54f).fillMaxHeight()) {
-                            TopBar(compact = true, startSafeInset = false, narrow = true, padTyping = true, applyTopInset = false)
-                            Box(Modifier.weight(1f).fillMaxWidth()) {
-                                PageContent()
-                            }
-                        }
                     }
                 }
-            } else {
-                // Landscape + Layar V2: Left SideNavRail (72dp) + Middle (Header + Mirror 56%) + Right (PageContent 44% full height)
-                Row(Modifier.fillMaxSize().background(Bg)) {
-                    SideNavRail()
-                    Column(
+                Scaffold(
+                    modifier = Modifier.weight(0.44f).fillMaxHeight(),
+                    containerColor = Bg,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
+                ) { pad ->
+                    Box(
                         Modifier
-                            .weight(0.56f)
-                            .fillMaxHeight()
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
-                    ) {
-                        TopBar(compact = true, startSafeInset = false, narrow = true, applyEndInset = false)
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 8.dp, top = 2.dp, bottom = 14.dp),
-                        ) {
-                            ScreenMonitorView(
-                                fillPane = true,
-                                rounded = 14.dp,
-                                modifier = Modifier.fillMaxSize(),
+                            .padding(pad)
+                            .windowInsetsPadding(
+                                WindowInsets.ime.union(
+                                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom),
+                                ),
                             )
-                        }
-                    }
-                    Scaffold(
-                        modifier = Modifier.weight(0.44f).fillMaxHeight(),
-                        containerColor = Bg,
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
-                    ) { pad ->
-                        Box(
-                            Modifier
-                                .padding(pad)
-                                .windowInsetsPadding(
-                                    WindowInsets.ime.union(
-                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom),
-                                    ),
-                                )
-                                .fillMaxSize(),
-                        ) {
-                            PageContent()
-                        }
+                            .fillMaxSize(),
+                    ) {
+                        PageContent()
                     }
                 }
             }
         } else if (landscape) {
             Row(Modifier.fillMaxSize().background(Bg)) {
-                if (!hideNav) {
-                    SideNavRail()
-                }
-                val rightInsets = if (hideNav) {
-                    WindowInsets.ime.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                } else {
-                    WindowInsets.ime.union(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
-                }
+                SideNavRail()
+                val rightInsets = WindowInsets.ime.union(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
+                )
                 Scaffold(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     containerColor = Bg,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    topBar = { TopBar(compact = true, startSafeInset = hideNav) },
+                    topBar = { TopBar(compact = true, startSafeInset = false) },
                     snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
                 ) { pad ->
                     Box(Modifier.padding(pad).windowInsetsPadding(rightInsets).fillMaxSize()) {
@@ -1193,7 +1276,11 @@ private fun MainScreen() {
                     if (screenH >= 800) 204.dp else 168.dp
                 }
                 Column(mod) {
-                    if (screenOn) {
+                    AnimatedVisibility(
+                        visible = screenOn,
+                        enter = fadeIn(tween(190)) + expandVertically(tween(220, easing = FastOutSlowInEasing)),
+                        exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+                    ) {
                         Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp)) {
                             ScreenMonitorView(
                                 fillPane = false,
@@ -1209,13 +1296,21 @@ private fun MainScreen() {
             }
         }
 
-        if (!fullscreen && Core.showSettings.value) {
+        AnimatedVisibility(
+            visible = !fullscreen && !landscapeKb && Core.showSettings.value,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(210, easing = FastOutSlowInEasing)) { it / 14 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 14 },
+        ) {
             SettingsPage(onBack = { Core.showSettings.value = false })
         }
-        if (!fullscreen && Core.macroEditorOpen.value) {
+        AnimatedVisibility(
+            visible = !fullscreen && !landscapeKb && Core.macroEditorOpen.value,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(210, easing = FastOutSlowInEasing)) { it / 14 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 14 },
+        ) {
             MacroEditorHost()
         }
-        if (!fullscreen && overlayOpen) {
+        if (!fullscreen && !landscapeKb && overlayOpen) {
             SnackbarHost(
                 snack,
                 modifier = Modifier
@@ -1279,11 +1374,15 @@ private fun TopBar(
         else -> 29.sp
     }
 
-    val statusColor = when (st) {
-        is Conn.Online -> Good
-        is Conn.Connecting -> Muted
-        else -> Danger
-    }
+    val statusColor by animateColorAsState(
+        when (st) {
+            is Conn.Online -> Good
+            is Conn.Connecting -> Muted
+            else -> Danger
+        },
+        tween(220),
+        label = "topStatusColor",
+    )
 
     Row(topMod, verticalAlignment = Alignment.CenterVertically) {
         // Lampu indikator status koneksi solid 12dp (V2 tanpa halo luar)
@@ -1304,13 +1403,15 @@ private fun TopBar(
             modifier = Modifier.weight(1f).padding(end = 8.dp),
         )
         if (st is Conn.Lost) {
+            val (reconnInt, reconnScale) = rememberPressInteraction(0.92f)
             Box(
                 Modifier
                     .padding(end = btnGap)
+                    .scaleLayer(reconnScale)
                     .size(btnSize)
                     .clip(CircleShape)
                     .background(Surf)
-                    .clickable {
+                    .clickable(interactionSource = reconnInt, indication = LocalIndication.current) {
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         Core.conn.reconnectNow()
                         Core.toasts.tryEmit("Menghubungkan ulang…")
@@ -1321,13 +1422,16 @@ private fun TopBar(
             }
         }
         // Speaker HP (lingkaran borderless, #0A6CDB saat aktif)
+        val (spkInt, spkScale) = rememberPressInteraction(0.92f)
+        val spkBg by animateColorAsState(if (phoneSpk) Accent else Surf, tween(170), label = "spkBg")
         Box(
             Modifier
                 .padding(end = btnGap)
+                .scaleLayer(spkScale)
                 .size(btnSize)
                 .clip(CircleShape)
-                .background(if (phoneSpk) Accent else Surf)
-                .clickable {
+                .background(spkBg)
+                .clickable(interactionSource = spkInt, indication = LocalIndication.current) {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (!phoneSpk && !online) {
                         Core.toasts.tryEmit("Belum terhubung ke PC")
@@ -1357,13 +1461,16 @@ private fun TopBar(
             }
         }
         // Layar Windows real-time (lingkaran borderless, #0A6CDB saat aktif)
+        val (scrInt, scrScale) = rememberPressInteraction(0.92f)
+        val scrBg by animateColorAsState(if (screenOn) Accent else Surf, tween(170), label = "scrBg")
         Box(
             Modifier
                 .padding(end = btnGap)
+                .scaleLayer(scrScale)
                 .size(btnSize)
                 .clip(CircleShape)
-                .background(if (screenOn) Accent else Surf)
-                .clickable {
+                .background(scrBg)
+                .clickable(interactionSource = scrInt, indication = LocalIndication.current) {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (!screenOn && !online) {
                         Core.toasts.tryEmit("Belum terhubung ke PC")
@@ -1381,12 +1488,14 @@ private fun TopBar(
             )
         }
         // Pengaturan (lingkaran borderless)
+        val (setInt, setScale) = rememberPressInteraction(0.92f)
         Box(
             Modifier
+                .scaleLayer(setScale)
                 .size(btnSize)
                 .clip(CircleShape)
                 .background(Surf)
-                .clickable {
+                .clickable(interactionSource = setInt, indication = LocalIndication.current) {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     Core.showSettings.value = true
                 },

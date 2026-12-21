@@ -4,8 +4,20 @@ import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -147,12 +159,18 @@ private fun PageDots(count: Int, current: Int, modifier: Modifier = Modifier) {
     ) {
         repeat(count) { i ->
             val sel = i == current
+            val dotW by animateDpAsState(
+                targetValue = if (sel) 16.dp else 5.dp,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
+                label = "pageDotW",
+            )
+            val dotCol by animateColorAsState(if (sel) AccentTint else Line, tween(170), label = "pageDotCol")
             Box(
                 Modifier
                     .height(5.dp)
-                    .width(if (sel) 16.dp else 5.dp)
+                    .width(dotW)
                     .clip(CircleShape)
-                    .background(if (sel) AccentTint else Line),
+                    .background(dotCol),
             )
         }
     }
@@ -348,15 +366,19 @@ private fun <T> PagedLauncherGrid(
                                             .border(1.dp, AccentTint.copy(alpha = 0.6f), shape),
                                     )
                                 } else {
+                                    val (cellInt, cellScale) = rememberPressInteraction(0.95f)
                                     val cellMod = Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
+                                        .let { if (!reordering) it.scaleLayer(cellScale) else it }
                                         .clip(shape)
                                         .let { m ->
                                             if (reordering) {
                                                 m.border(1.dp, AccentTint.copy(alpha = 0.55f), shape)
                                             } else {
                                                 m.combinedClickable(
+                                                    interactionSource = cellInt,
+                                                    indication = LocalIndication.current,
                                                     onClick = {
                                                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         onTap(item)
@@ -374,14 +396,16 @@ private fun <T> PagedLauncherGrid(
                                 }
                             } else if (!reordering && idx == shown.size) {
                                 // Ubin "+ Tambah" di akhir daftar (Figma V2: border #3A3A3CD9, aksen biru #4DA3FF)
+                                val (addInt, addScale) = rememberPressInteraction(0.95f)
                                 Column(
                                     Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
+                                        .scaleLayer(addScale)
                                         .clip(shape)
                                         .background(Surf)
                                         .border(1.dp, Color(0xD93A3A3C), shape)
-                                        .clickable {
+                                        .clickable(interactionSource = addInt, indication = LocalIndication.current) {
                                             hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onAddClick()
                                         }
@@ -797,110 +821,125 @@ fun AppsPage() {
             }
         }
 
-        if (isAppsTab) {
-            PagedLauncherGrid(
-                items = visibleApps,
-                keyOf = { it.id },
-                pagerState = appPager,
-                reordering = appReordering,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                rows = gridRows,
-                gap = gap,
-                tileRadius = tileRadius,
-                onTap = { a ->
-                    if (Core.conn.state.value !is Conn.Online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
-                    } else {
-                        Core.conn.launch(a.id)
-                        Core.toasts.tryEmit("Membuka ${a.name} di PC…")
-                    }
-                },
-                onLongTap = { a -> appMenu = a },
-                onAddClick = { picker = true },
-                onReorder = { reorderedVisible ->
-                    Core.scope.launch {
-                        if (curAppFolder.isEmpty()) {
-                            Core.store.setApps(reorderedVisible)
-                        } else {
-                            var k = 0
-                            val merged = apps.map { existing ->
-                                if (existing.folder.trim().equals(curAppFolder, ignoreCase = true) && k < reorderedVisible.size) {
-                                    reorderedVisible[k++]
-                                } else existing
+        Crossfade(
+            targetState = isAppsTab,
+            animationSpec = tween(170, easing = FastOutSlowInEasing),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            label = "launcherTabCrossfade",
+        ) { appsSelected ->
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)) {
+                if (appsSelected) {
+                    PagedLauncherGrid(
+                        items = visibleApps,
+                        keyOf = { it.id },
+                        pagerState = appPager,
+                        reordering = appReordering,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        rows = gridRows,
+                        gap = gap,
+                        tileRadius = tileRadius,
+                        onTap = { a ->
+                            if (Core.conn.state.value !is Conn.Online) {
+                                Core.toasts.tryEmit("Belum terhubung ke PC")
+                            } else {
+                                Core.conn.launch(a.id)
+                                Core.toasts.tryEmit("Membuka ${a.name} di PC…")
                             }
-                            Core.store.setApps(merged)
-                        }
-                    }
-                },
-            ) { app, isGhost ->
-                AppGridTile(app = app, wide = wide, compact = compact || narrow, ghost = isGhost)
-            }
-            if (appPageCount > 1) {
-                PageDots(appPageCount, appPager.currentPage, Modifier.fillMaxWidth())
-            }
-        } else {
-            PagedLauncherGrid(
-                items = visibleMacros,
-                keyOf = { it.id },
-                pagerState = macroPager,
-                reordering = macroReordering,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                rows = gridRows,
-                gap = gap,
-                tileRadius = tileRadius,
-                onTap = { m ->
-                    if (Core.conn.state.value !is Conn.Online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
-                        return@PagedLauncherGrid
-                    }
-                    val isRunning = prog.running && prog.id == m.id
-                    val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound"
-                    if (isRunning && !isPureSound) {
-                        Core.conn.macroCancel()
-                        Core.toasts.tryEmit("Macro dihentikan")
-                    } else {
-                        Core.conn.macroRun(m)
-                    }
-                },
-                onLongTap = { m -> macroMenu = m },
-                onAddClick = {
-                    Core.editingMacro.value = null
-                    Core.macroEditorOpen.value = true
-                },
-                onReorder = { reorderedVisible ->
-                    Core.scope.launch {
-                        if (curMacroFolder.isEmpty()) {
-                            Core.store.setMacros(reorderedVisible)
-                        } else {
-                            var k = 0
-                            val merged = macros.map { existing ->
-                                if (existing.folder.trim().equals(curMacroFolder, ignoreCase = true) && k < reorderedVisible.size) {
-                                    reorderedVisible[k++]
-                                } else existing
+                        },
+                        onLongTap = { a -> appMenu = a },
+                        onAddClick = { picker = true },
+                        onReorder = { reorderedVisible ->
+                            Core.scope.launch {
+                                if (curAppFolder.isEmpty()) {
+                                    Core.store.setApps(reorderedVisible)
+                                } else {
+                                    var k = 0
+                                    val merged = apps.map { existing ->
+                                        if (existing.folder.trim().equals(curAppFolder, ignoreCase = true) && k < reorderedVisible.size) {
+                                            reorderedVisible[k++]
+                                        } else existing
+                                    }
+                                    Core.store.setApps(merged)
+                                }
                             }
-                            Core.store.setMacros(merged)
-                        }
+                        },
+                    ) { app, isGhost ->
+                        AppGridTile(app = app, wide = wide, compact = compact || narrow, ghost = isGhost)
                     }
-                },
-            ) { m, isGhost ->
-                val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound"
-                val isActive = (prog.running && prog.id == m.id) || (soundProg.playing && isPureSound && m.steps[0].v == soundProg.id)
-                MacroGridTile(
-                    macro = m,
-                    running = isActive,
-                    wide = wide,
-                    compact = compact || narrow,
-                    ghost = isGhost,
-                    tileRadius = tileRadius,
-                )
-            }
-            if (macroPageCount > 1) {
-                PageDots(macroPageCount, macroPager.currentPage, Modifier.fillMaxWidth())
+                    if (appPageCount > 1) {
+                        PageDots(appPageCount, appPager.currentPage, Modifier.fillMaxWidth())
+                    }
+                } else {
+                    PagedLauncherGrid(
+                        items = visibleMacros,
+                        keyOf = { it.id },
+                        pagerState = macroPager,
+                        reordering = macroReordering,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        rows = gridRows,
+                        gap = gap,
+                        tileRadius = tileRadius,
+                        onTap = { m ->
+                            if (Core.conn.state.value !is Conn.Online) {
+                                Core.toasts.tryEmit("Belum terhubung ke PC")
+                                return@PagedLauncherGrid
+                            }
+                            val isRunning = prog.running && prog.id == m.id
+                            val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound"
+                            if (isRunning && !isPureSound) {
+                                Core.conn.macroCancel()
+                                Core.toasts.tryEmit("Macro dihentikan")
+                            } else {
+                                Core.conn.macroRun(m)
+                            }
+                        },
+                        onLongTap = { m -> macroMenu = m },
+                        onAddClick = {
+                            Core.editingMacro.value = null
+                            Core.macroEditorOpen.value = true
+                        },
+                        onReorder = { reorderedVisible ->
+                            Core.scope.launch {
+                                if (curMacroFolder.isEmpty()) {
+                                    Core.store.setMacros(reorderedVisible)
+                                } else {
+                                    var k = 0
+                                    val merged = macros.map { existing ->
+                                        if (existing.folder.trim().equals(curMacroFolder, ignoreCase = true) && k < reorderedVisible.size) {
+                                            reorderedVisible[k++]
+                                        } else existing
+                                    }
+                                    Core.store.setMacros(merged)
+                                }
+                            }
+                        },
+                    ) { m, isGhost ->
+                        val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound"
+                        val isActive = (prog.running && prog.id == m.id) || (soundProg.playing && isPureSound && m.steps[0].v == soundProg.id)
+                        MacroGridTile(
+                            macro = m,
+                            running = isActive,
+                            wide = wide,
+                            compact = compact || narrow,
+                            ghost = isGhost,
+                            tileRadius = tileRadius,
+                        )
+                    }
+                    if (macroPageCount > 1) {
+                        PageDots(macroPageCount, macroPager.currentPage, Modifier.fillMaxWidth())
+                    }
+                }
             }
         }
 
-        // Bar aktif Soundboard / Macro selalu mudah dijangkau di bagian bawah
-        ActiveProgressStrip(prog = prog, soundProg = soundProg, compact = compact || narrow, narrow = narrow)
+        // Bar aktif Soundboard / Macro selalu mudah dijangkau dengan animasi muncul/hilang lembut
+        AnimatedVisibility(
+            visible = prog.running || soundProg.playing,
+            enter = fadeIn(tween(180)) + expandVertically(tween(200, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(140)) + shrinkVertically(tween(170)),
+        ) {
+            ActiveProgressStrip(prog = prog, soundProg = soundProg, compact = compact || narrow, narrow = narrow)
+        }
     }
 
     if (picker) {
@@ -1172,16 +1211,24 @@ private fun AppGridTile(app: AppItem, wide: Boolean, compact: Boolean, ghost: Bo
 private fun MacroGridTile(macro: Macro, running: Boolean, wide: Boolean, compact: Boolean, ghost: Boolean, tileRadius: Dp = 20.dp) {
     val hasSound = macro.steps.any { it.kind == "sound" }
     val isPureSound = macro.steps.size == 1 && macro.steps[0].kind == "sound"
-    val bg = when {
-        running -> PlayingCardBg
-        ghost -> Surf2
-        else -> Surf
-    }
-    val iconBoxBg = when {
-        running -> Color(0x590A6CDB)
-        hasSound -> Color(0x2E0A6CDB)
-        else -> Surf2
-    }
+    val bg by animateColorAsState(
+        when {
+            running -> PlayingCardBg
+            ghost -> Surf2
+            else -> Surf
+        },
+        tween(180),
+        label = "macroTileBg",
+    )
+    val iconBoxBg by animateColorAsState(
+        when {
+            running -> Color(0x590A6CDB)
+            hasSound -> Color(0x2E0A6CDB)
+            else -> Surf2
+        },
+        tween(180),
+        label = "macroIconBoxBg",
+    )
     val iconTint = when {
         running -> Ink
         hasSound -> AccentTint

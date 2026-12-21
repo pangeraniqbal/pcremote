@@ -3,8 +3,15 @@ package com.pcremote
 import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -99,7 +106,7 @@ private val lyricsHttp = OkHttpClient.Builder()
     .readTimeout(5, TimeUnit.SECONDS)
     .build()
 
-private const val LYRICS_APP_UA = "PCRemote/22.1 (https://github.com/pcremote)"
+private const val LYRICS_APP_UA = "PCRemote/22.2 (https://github.com/pcremote)"
 private const val LYRICS_WEB_UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private val EXT_RX = Regex("(?i)\\.(mp3|flac|wav|m4a|ogg|aac|mp4|mkv|webm)$")
@@ -772,93 +779,112 @@ fun MusicPage() {
                 .background(Surf),
             contentAlignment = Alignment.Center,
         ) {
-            if (lyricsOpen) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = if (narrow) 14.dp else 20.dp, vertical = if (narrow) 10.dp else 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp),
-                ) {
-                    when (val st = lyricsState) {
-                        LyricsState.Idle, LyricsState.Loading -> {
-                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = Accent, modifier = Modifier.size(if (narrow) 22.dp else 28.dp))
-                            }
-                        }
-                        is LyricsState.Error -> {
-                            Column(
-                                Modifier.weight(1f).fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Text(st.msg, color = Muted, fontSize = if (narrow) 12.5.sp else 14.sp, textAlign = TextAlign.Center)
-                                TextButton(onClick = { retryTick++ }) {
-                                    Text("Coba lagi", color = AccentTint, fontSize = if (narrow) 12.5.sp else 14.sp)
+            Crossfade(
+                targetState = lyricsOpen,
+                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                label = "musicArtLyrics",
+            ) { showL ->
+                if (showL) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = if (narrow) 14.dp else 20.dp, vertical = if (narrow) 10.dp else 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp),
+                    ) {
+                        when (val st = lyricsState) {
+                            LyricsState.Idle, LyricsState.Loading -> {
+                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = Accent, modifier = Modifier.size(if (narrow) 22.dp else 28.dp))
                                 }
                             }
-                        }
-                        is LyricsState.Loaded -> {
-                            if (!narrow) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                            is LyricsState.Error -> {
+                                Column(
+                                    Modifier.weight(1f).fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
                                 ) {
-                                    Text(
-                                        if (st.synced) "Lirik tersinkronisasi" else "Lirik",
-                                        color = Muted,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(st.source, color = Muted, fontSize = 11.sp)
+                                    Text(st.msg, color = Muted, fontSize = if (narrow) 12.5.sp else 14.sp, textAlign = TextAlign.Center)
+                                    TextButton(onClick = { retryTick++ }) {
+                                        Text("Coba lagi", color = AccentTint, fontSize = if (narrow) 12.5.sp else 14.sp)
+                                    }
                                 }
                             }
-                            LazyColumn(
-                                state = lyricsListState,
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                contentPadding = PaddingValues(vertical = if (narrow) 4.dp else 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 14.dp),
-                            ) {
-                                itemsIndexed(st.lines) { i, line ->
-                                    val isCurrent = st.synced && i == activeIdx
-                                    val rowMod = if (st.synced && m.canSeek) {
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { c.seek(line.sec) }
-                                            .padding(vertical = 2.dp, horizontal = 4.dp)
-                                    } else {
-                                        Modifier.fillMaxWidth().padding(vertical = 2.dp, horizontal = 4.dp)
+                            is LyricsState.Loaded -> {
+                                if (!narrow) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            if (st.synced) "Lirik tersinkronisasi" else "Lirik",
+                                            color = Muted,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Text(st.source, color = Muted, fontSize = 11.sp)
                                     }
-                                    Text(
-                                        text = line.text,
-                                        color = if (isCurrent || !st.synced) Ink else Muted,
-                                        fontSize = when {
-                                            narrow -> if (isCurrent) 15.sp else 12.5.sp
-                                            compact -> if (isCurrent) 17.sp else 13.5.sp
-                                            else -> if (isCurrent) 20.sp else 15.sp
-                                        },
-                                        lineHeight = when {
-                                            narrow -> if (isCurrent) 20.sp else 17.sp
-                                            compact -> if (isCurrent) 23.sp else 19.sp
-                                            else -> if (isCurrent) 27.sp else 21.sp
-                                        },
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                        textAlign = TextAlign.Center,
-                                        modifier = rowMod,
-                                    )
+                                }
+                                LazyColumn(
+                                    state = lyricsListState,
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    contentPadding = PaddingValues(vertical = if (narrow) 4.dp else 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 14.dp),
+                                ) {
+                                    itemsIndexed(st.lines) { i, line ->
+                                        val isCurrent = st.synced && i == activeIdx
+                                        val lineColor by animateColorAsState(
+                                            targetValue = if (isCurrent || !st.synced) Ink else Muted,
+                                            animationSpec = tween(220),
+                                            label = "lyricLineColor",
+                                        )
+                                        val lineScale by animateFloatAsState(
+                                            targetValue = if (isCurrent) 1.03f else 1f,
+                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                                            label = "lyricLineScale",
+                                        )
+                                        val rowMod = if (st.synced && m.canSeek) {
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .scaleLayer(lineScale)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { c.seek(line.sec) }
+                                                .padding(vertical = 2.dp, horizontal = 4.dp)
+                                        } else {
+                                            Modifier.fillMaxWidth().scaleLayer(lineScale).padding(vertical = 2.dp, horizontal = 4.dp)
+                                        }
+                                        Text(
+                                            text = line.text,
+                                            color = lineColor,
+                                            fontSize = when {
+                                                narrow -> if (isCurrent) 15.sp else 12.5.sp
+                                                compact -> if (isCurrent) 17.sp else 13.5.sp
+                                                else -> if (isCurrent) 20.sp else 15.sp
+                                            },
+                                            lineHeight = when {
+                                                narrow -> if (isCurrent) 20.sp else 17.sp
+                                                compact -> if (isCurrent) 23.sp else 19.sp
+                                                else -> if (isCurrent) 27.sp else 21.sp
+                                            },
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                            textAlign = TextAlign.Center,
+                                            modifier = rowMod,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = if (hasTrack) Ink.copy(alpha = 0.65f) else Muted.copy(alpha = 0.55f),
+                            modifier = Modifier.size(if (narrow) 46.dp else if (compact) 60.dp else 92.dp),
+                        )
+                    }
                 }
-            } else {
-                Icon(
-                    Icons.Default.MusicNote,
-                    contentDescription = null,
-                    tint = if (hasTrack) Ink.copy(alpha = 0.65f) else Muted.copy(alpha = 0.55f),
-                    modifier = Modifier.size(if (narrow) 46.dp else if (compact) 60.dp else 92.dp),
-                )
             }
         }
     }
@@ -901,13 +927,16 @@ fun MusicPage() {
                 }
             }
             if (hasTrack) {
+                val (lyrInt, lyrScale) = rememberPressInteraction(0.93f)
+                val lyrBg by animateColorAsState(if (showLyrics) Accent else Surf, tween(170), label = "lyrBtnBg")
                 if (narrow) {
                     Box(
                         Modifier
+                            .scaleLayer(lyrScale)
                             .size(36.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (showLyrics) Accent else Surf)
-                            .clickable {
+                            .background(lyrBg)
+                            .clickable(interactionSource = lyrInt, indication = LocalIndication.current) {
                                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showLyrics = !showLyrics
                             },
@@ -918,10 +947,11 @@ fun MusicPage() {
                 } else {
                     Row(
                         Modifier
+                            .scaleLayer(lyrScale)
                             .height(if (isTight) 38.dp else 44.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (showLyrics) Accent else Surf)
-                            .clickable {
+                            .background(lyrBg)
+                            .clickable(interactionSource = lyrInt, indication = LocalIndication.current) {
                                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showLyrics = !showLyrics
                             }

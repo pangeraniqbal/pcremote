@@ -3,6 +3,9 @@ package com.pcremote
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -253,7 +256,6 @@ fun MacroEditorHost() {
     val cur = Core.editingMacro.value
     fun close() {
         Core.macroEditorOpen.value = false
-        Core.editingMacro.value = null
     }
     key(cur?.id ?: "new_macro") {
         MacroEditorScreen(
@@ -570,11 +572,13 @@ private fun MacroEditorScreen(initial: Macro?, onSave: (Macro) -> Unit, onDelete
 
 @Composable
 private fun StepAddTile(label: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) {
+    val (interaction, scale) = rememberPressInteraction(0.94f)
     Column(
         modifier
+            .scaleLayer(scale)
             .clip(RoundedCornerShape(14.dp))
             .background(Surf)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
@@ -792,13 +796,18 @@ fun HotkeyEditor(mods: List<String>, key: String, onChange: (List<String>, Strin
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("ctrl" to "Ctrl", "alt" to "Alt", "shift" to "Shift", "win" to "Win").forEach { (id, label) ->
                 val active = id in mods
+                val (modInt, modScale) = rememberPressInteraction(0.94f)
+                val bg by animateColorAsState(if (active) Accent else Surf2, tween(150), label = "hkModBg")
                 Box(
                     Modifier
                         .weight(1f)
+                        .scaleLayer(modScale)
                         .height(40.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (active) Accent else Surf2)
-                        .clickable { onChange(if (active) mods - id else mods + id, key) },
+                        .background(bg)
+                        .clickable(interactionSource = modInt, indication = LocalIndication.current) {
+                            onChange(if (active) mods - id else mods + id, key)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(label, color = Ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)

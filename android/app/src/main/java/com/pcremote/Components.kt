@@ -3,9 +3,13 @@ package com.pcremote
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +17,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,6 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -66,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -161,7 +168,25 @@ fun V2SectionLabel(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Segmented control V2 (#1C1C1E / #000000 track + #48484A active pill). */
+/** Interaksi sentuh lembut (scale 0.95× dengan spring cepat) untuk seluruh tombol & kartu V2. */
+@Composable
+fun rememberPressInteraction(pressedScale: Float = 0.95f): Pair<MutableInteractionSource, Float> {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 640f),
+        label = "pressScale",
+    )
+    return interaction to scale
+}
+
+fun Modifier.scaleLayer(scale: Float): Modifier = graphicsLayer {
+    scaleX = scale
+    scaleY = scale
+}
+
+/** Segmented control V2 dengan pil indikator geser halus (#1C1C1E / #000000 track + #48484A active pill). */
 @Composable
 fun V2SegmentedControl(
     options: List<String>,
@@ -173,39 +198,65 @@ fun V2SegmentedControl(
     fontSize: TextUnit = 14.sp,
 ) {
     val hf = LocalHapticFeedback.current
-    Row(
+    val count = options.size.coerceAtLeast(1)
+    val safeIdx = selectedIndex.coerceIn(0, count - 1)
+    BoxWithConstraints(
         modifier = modifier
             .height(height)
             .clip(RoundedCornerShape(12.dp))
             .background(trackBg)
             .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        options.forEachIndexed { idx, label ->
-            val sel = idx == selectedIndex
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (sel) SegActive else Color.Transparent)
-                    .clickable {
-                        if (!sel) {
-                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(idx)
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    color = if (sel) Ink else Muted,
-                    fontSize = fontSize,
-                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        val segW = maxWidth / count
+        val thumbX by animateDpAsState(
+            targetValue = segW * safeIdx,
+            animationSpec = spring(dampingRatio = 0.84f, stiffness = 520f),
+            label = "segThumbX",
+        )
+        Box(
+            Modifier
+                .offset(x = thumbX)
+                .width(segW)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(9.dp))
+                .background(SegActive),
+        )
+        Row(
+            Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEachIndexed { idx, label ->
+                val sel = idx == safeIdx
+                val textColor by animateColorAsState(
+                    targetValue = if (sel) Ink else Muted,
+                    animationSpec = tween(160),
+                    label = "segTxt",
                 )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            if (!sel) {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(idx)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = textColor,
+                        fontSize = fontSize,
+                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -253,7 +304,7 @@ fun IosSwitch(
     }
 }
 
-/** Tombol ikon bundar V2 (Header, Back, Flash, Mixer). */
+/** Tombol ikon bundar V2 (Header, Back, Flash, Mixer) dengan transisi warna & press-scale halus. */
 @Composable
 fun V2IconCircleBtn(
     icon: ImageVector,
@@ -267,18 +318,22 @@ fun V2IconCircleBtn(
     tint: Color = Ink,
 ) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.92f)
+    val animBg by animateColorAsState(if (active) Accent else bg, tween(160), label = "iconCircleBg")
+    val animTint by animateColorAsState(if (active) Ink else tint, tween(160), label = "iconCircleTint")
     Box(
         modifier = modifier
+            .scaleLayer(scale)
             .size(size)
             .clip(CircleShape)
-            .background(if (active) Accent else bg)
-            .clickable {
+            .background(animBg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription, tint = if (active) Ink else tint, modifier = Modifier.size(iconSize))
+        Icon(icon, contentDescription, tint = animTint, modifier = Modifier.size(iconSize))
     }
 }
 
@@ -380,10 +435,22 @@ fun V2BottomSheet(
     val latestDismiss = rememberUpdatedState(onDismiss)
     HostOverlay {
         BackHandler(onBack = { latestDismiss.value() })
+        var entered by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { entered = true }
+        val backdropAlpha by animateFloatAsState(
+            targetValue = if (entered) 1f else 0f,
+            animationSpec = tween(180, easing = FastOutSlowInEasing),
+            label = "sheetBackdrop",
+        )
+        val sheetOffset by animateDpAsState(
+            targetValue = if (entered) 0.dp else 56.dp,
+            animationSpec = tween(210, easing = FastOutSlowInEasing),
+            label = "sheetSlide",
+        )
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xA6000000))
+                .background(Color(0xA6000000).copy(alpha = 0.65f * backdropAlpha))
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
@@ -403,6 +470,10 @@ fun V2BottomSheet(
                         .fillMaxWidth()
                         .widthIn(max = 560.dp)
                         .heightIn(max = maxSheetH)
+                        .graphicsLayer {
+                            translationY = sheetOffset.toPx()
+                            alpha = 0.25f + 0.75f * backdropAlpha
+                        }
                         .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                         .background(SurfClick)
                         .clickable(
@@ -454,10 +525,22 @@ fun V2AlertDialog(
     val latestConfirm = rememberUpdatedState(onConfirm)
     HostOverlay {
         BackHandler(onBack = { latestDismiss.value() })
+        var entered by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { entered = true }
+        val backdropAlpha by animateFloatAsState(
+            targetValue = if (entered) 1f else 0f,
+            animationSpec = tween(160, easing = FastOutSlowInEasing),
+            label = "dlgBackdrop",
+        )
+        val dlgScale by animateFloatAsState(
+            targetValue = if (entered) 1f else 0.94f,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 580f),
+            label = "dlgScale",
+        )
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xA6000000))
+                .background(Color(0xA6000000).copy(alpha = 0.65f * backdropAlpha))
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
@@ -471,6 +554,11 @@ fun V2AlertDialog(
                     .padding(horizontal = 24.dp, vertical = 16.dp)
                     .widthIn(max = 340.dp)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = dlgScale
+                        scaleY = dlgScale
+                        alpha = backdropAlpha
+                    }
                     .clip(RoundedCornerShape(24.dp))
                     .background(SurfClick)
                     .clickable(
@@ -536,20 +624,28 @@ fun Tile(
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.95f)
     val shape = RoundedCornerShape(radius)
-    val bg = if (active) Accent else Surf
-    val fg = when {
-        active -> Ink
-        danger -> Danger
-        warn -> Warn
-        else -> Ink
-    }
+    val bg by animateColorAsState(if (active) Accent else Surf, tween(160), label = "tileBg")
+    val fg by animateColorAsState(
+        when {
+            active -> Ink
+            danger -> Danger
+            warn -> Warn
+            else -> Ink
+        },
+        tween(160),
+        label = "tileFg",
+    )
     Column(
         modifier = modifier
+            .scaleLayer(scale)
             .heightIn(min = 64.dp)
             .clip(shape)
             .background(bg)
             .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
                 onClick = {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
@@ -591,16 +687,19 @@ fun Tile(
     }
 }
 
-/** Tombol lingkaran V2: filled = biru #0A6CDB, unfilled = #1C1C1E borderless. */
+/** Tombol lingkaran V2: filled = biru #0A6CDB, unfilled = #1C1C1E borderless, dengan press-scale interaktif. */
 @Composable
 fun CircleBtn(icon: ImageVector, size: Dp = 64.dp, filled: Boolean = false, onClick: () -> Unit) {
     val hf = LocalHapticFeedback.current
+    val (interaction, scale) = rememberPressInteraction(0.92f)
+    val bg by animateColorAsState(if (filled) Accent else Surf, tween(160), label = "circleBtnBg")
     Box(
         Modifier
+            .scaleLayer(scale)
             .size(size)
             .clip(CircleShape)
-            .background(if (filled) Accent else Surf)
-            .clickable {
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             },
@@ -620,18 +719,22 @@ fun Pill(
     unselectedBg: Color = Surf,
     onClick: () -> Unit,
 ) {
+    val (interaction, scale) = rememberPressInteraction(0.94f)
+    val bg by animateColorAsState(if (selected) Accent else unselectedBg, tween(160), label = "pillBg")
+    val fg by animateColorAsState(if (selected) Ink else ChipText, tween(160), label = "pillFg")
     Box(
         modifier
+            .scaleLayer(scale)
             .height(if (compact) 32.dp else 38.dp)
             .clip(CircleShape)
-            .background(if (selected) Accent else unselectedBg)
-            .clickable(onClick = onClick)
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .padding(horizontal = if (compact) 14.dp else 18.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
-            color = if (selected) Ink else ChipText,
+            color = fg,
             fontSize = if (compact) 12.5.sp else 14.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -669,7 +772,13 @@ fun CleanSlider(
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val frac = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     var widthPx by remember { mutableIntStateOf(0) }
-    val trackH = if (slim) 7.dp else 8.dp
+    var dragging by remember { mutableStateOf(false) }
+    val baseTrackH = if (slim) 7.dp else 8.dp
+    val trackH by animateDpAsState(
+        targetValue = if (dragging) baseTrackH + 3.dp else baseTrackH,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 540f),
+        label = "sliderTrackH",
+    )
     val touchH = if (slim) 22.dp else 28.dp
     val latestOnChange = rememberUpdatedState(onValueChange)
     val latestOnFinished = rememberUpdatedState(onValueChangeFinished)
@@ -688,6 +797,7 @@ fun CleanSlider(
                         latestOnChange.value(valueRange.start + f * span)
                     }
                     down.consume()
+                    dragging = true
                     emitAt(down.position.x)
                     try {
                         while (true) {
@@ -698,6 +808,7 @@ fun CleanSlider(
                             emitAt(p.position.x)
                         }
                     } finally {
+                        dragging = false
                         latestOnFinished.value?.invoke()
                     }
                 }
