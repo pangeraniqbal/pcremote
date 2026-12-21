@@ -177,7 +177,7 @@ private fun PageDots(count: Int, current: Int, modifier: Modifier = Modifier) {
 }
 
 /**
- * Grid adaptif V2 (3×3 normal atau 3×2 saat panel sempit Landscape+Layar) dengan ubin "+ Tambah" di sel terakhir + drag-and-drop lintas slide.
+ * Grid adaptif V2 (3×3 Portrait, 4×2 Landscape, 3×2 Landscape+Layar) dengan ubin "+ Tambah" di sel terakhir + drag-and-drop lintas slide.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -187,6 +187,7 @@ private fun <T> PagedLauncherGrid(
     pagerState: PagerState,
     reordering: Boolean,
     modifier: Modifier = Modifier,
+    cols: Int = PAGE_COLS,
     rows: Int = PAGE_ROWS,
     gap: Dp = 10.dp,
     tileRadius: Dp = 20.dp,
@@ -204,8 +205,9 @@ private fun <T> PagedLauncherGrid(
     var fingerPos by remember { mutableStateOf(Offset.Zero) }
     var edgeDir by remember { mutableIntStateOf(0) }
 
+    val safeCols = cols.coerceIn(1, 4)
     val safeRows = rows.coerceIn(1, PAGE_ROWS)
-    val pageSize = PAGE_COLS * safeRows
+    val pageSize = safeCols * safeRows
     val shown = if (draggingKey != null) working else items
     val totalSlots = if (reordering) shown.size else shown.size + 1
     val pageCount = maxOf(1, (totalSlots + pageSize - 1) / pageSize)
@@ -214,6 +216,7 @@ private fun <T> PagedLauncherGrid(
     val latestKeyOf = rememberUpdatedState(keyOf)
     val latestOnReorder = rememberUpdatedState(onReorder)
     val latestPageCount = rememberUpdatedState(pageCount)
+    val latestCols = rememberUpdatedState(safeCols)
     val latestRows = rememberUpdatedState(safeRows)
 
     LaunchedEffect(reordering) {
@@ -240,7 +243,7 @@ private fun <T> PagedLauncherGrid(
             val maxPage = (latestPageCount.value - 1).coerceAtLeast(0)
             val next = (cur + edgeDir).coerceIn(0, maxPage)
             if (next == cur) break
-            val curPageSize = PAGE_COLS * latestRows.value
+            val curPageSize = latestCols.value * latestRows.value
             val fromIdx = working.indexOfFirst { latestKeyOf.value(it) == dKey }
             if (fromIdx >= 0 && working.isNotEmpty()) {
                 val targetIdx = if (edgeDir > 0) {
@@ -266,11 +269,12 @@ private fun <T> PagedLauncherGrid(
                     val w = boxSize.width.toFloat()
                     val h = boxSize.height.toFloat()
                     if (w <= 0f || h <= 0f) return@detectDragGestures
+                    val cCnt = latestCols.value
                     val rCnt = latestRows.value
-                    val pSz = PAGE_COLS * rCnt
-                    val col = (startOffset.x / (w / PAGE_COLS)).toInt().coerceIn(0, PAGE_COLS - 1)
+                    val pSz = cCnt * rCnt
+                    val col = (startOffset.x / (w / cCnt)).toInt().coerceIn(0, cCnt - 1)
                     val row = (startOffset.y / (h / rCnt)).toInt().coerceIn(0, rCnt - 1)
-                    val idx = pagerState.currentPage * pSz + row * PAGE_COLS + col
+                    val idx = pagerState.currentPage * pSz + row * cCnt + col
                     val listNow = latestItems.value
                     if (idx !in listNow.indices) return@detectDragGestures
                     working.clear()
@@ -295,13 +299,14 @@ private fun <T> PagedLauncherGrid(
                         else -> 0
                     }
 
+                    val cCnt = latestCols.value
                     val rCnt = latestRows.value
-                    val pSz = PAGE_COLS * rCnt
-                    val col = (fingerPos.x / (w / PAGE_COLS)).toInt().coerceIn(0, PAGE_COLS - 1)
+                    val pSz = cCnt * rCnt
+                    val col = (fingerPos.x / (w / cCnt)).toInt().coerceIn(0, cCnt - 1)
                     val row = (fingerPos.y / (h / rCnt)).toInt().coerceIn(0, rCnt - 1)
                     val fromIdx = working.indexOfFirst { latestKeyOf.value(it) == dKey }
                     if (fromIdx >= 0 && working.isNotEmpty()) {
-                        val targetIdx = (pagerState.currentPage * pSz + row * PAGE_COLS + col).coerceIn(0, working.lastIndex)
+                        val targetIdx = (pagerState.currentPage * pSz + row * cCnt + col).coerceIn(0, working.lastIndex)
                         if (targetIdx != fromIdx) {
                             val movedItem = working.removeAt(fromIdx)
                             working.add(targetIdx, movedItem)
@@ -351,8 +356,8 @@ private fun <T> PagedLauncherGrid(
                         Modifier.weight(1f).fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(gap),
                     ) {
-                        for (c in 0 until PAGE_COLS) {
-                            val idx = start + r * PAGE_COLS + c
+                        for (c in 0 until safeCols) {
+                            val idx = start + r * safeCols + c
                             if (idx in shown.indices) {
                                 val item = shown[idx]
                                 val isDraggingThis = draggingKey == keyOf(item)
@@ -431,7 +436,7 @@ private fun <T> PagedLauncherGrid(
             val ghost = working.firstOrNull { keyOf(it) == dKey }
             if (ghost != null) {
                 val gapPx = with(density) { gap.toPx() }
-                val cellWpx = ((boxSize.width - gapPx * (PAGE_COLS - 1)) / PAGE_COLS).coerceAtLeast(1f)
+                val cellWpx = ((boxSize.width - gapPx * (safeCols - 1)) / safeCols).coerceAtLeast(1f)
                 val cellHpx = ((boxSize.height - gapPx * (safeRows - 1)) / safeRows).coerceAtLeast(1f)
                 val cellWdp = with(density) { cellWpx.toDp() }
                 val cellHdp = with(density) { cellHpx.toDp() }
@@ -660,8 +665,9 @@ fun AppsPage() {
     val wide = isWideLayout()
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
-    val gridRows = if (narrow) 2 else PAGE_ROWS
-    val pageSize = PAGE_COLS * gridRows
+    val gridCols = if (wide) 4 else PAGE_COLS
+    val gridRows = if (wide || narrow) 2 else PAGE_ROWS
+    val pageSize = gridCols * gridRows
     val gap = if (narrow) 7.dp else if (compact) 8.dp else 10.dp
     val tileRadius = if (narrow) 14.dp else if (compact) 16.dp else 20.dp
 
@@ -835,6 +841,7 @@ fun AppsPage() {
                         pagerState = appPager,
                         reordering = appReordering,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
+                        cols = gridCols,
                         rows = gridRows,
                         gap = gap,
                         tileRadius = tileRadius,
@@ -876,6 +883,7 @@ fun AppsPage() {
                         pagerState = macroPager,
                         reordering = macroReordering,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
+                        cols = gridCols,
                         rows = gridRows,
                         gap = gap,
                         tileRadius = tileRadius,
@@ -1155,16 +1163,17 @@ private fun AppGridTile(app: AppItem, wide: Boolean, compact: Boolean, ghost: Bo
             Modifier
                 .fillMaxSize()
                 .background(bg)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AppIconBadge(app = app, size = 42.dp, fontSize = 17.sp)
+            AppIconBadge(app = app, size = 38.dp, fontSize = 16.sp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     app.name,
                     color = Ink,
-                    fontSize = 14.5.sp,
+                    fontSize = 13.5.sp,
+                    lineHeight = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1172,7 +1181,8 @@ private fun AppGridTile(app: AppItem, wide: Boolean, compact: Boolean, ghost: Bo
                 Text(
                     app.folder.ifBlank { "Aplikasi" },
                     color = Muted,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
+                    lineHeight = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1183,21 +1193,21 @@ private fun AppGridTile(app: AppItem, wide: Boolean, compact: Boolean, ghost: Bo
             Modifier
                 .fillMaxSize()
                 .background(bg)
-                .padding(if (compact) 6.dp else 10.dp),
+                .padding(if (compact) 6.dp else 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
             AppIconBadge(
                 app = app,
-                size = if (compact) 36.dp else 46.dp,
-                fontSize = if (compact) 14.sp else 18.sp,
+                size = if (compact) 36.dp else 44.dp,
+                fontSize = if (compact) 14.sp else 17.sp,
             )
-            Spacer(Modifier.height(if (compact) 5.dp else 8.dp))
+            Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
             Text(
                 app.name,
                 color = Ink,
                 fontSize = if (compact) 11.5.sp else 13.sp,
-                lineHeight = if (compact) 13.5.sp else 15.sp,
+                lineHeight = if (compact) 14.sp else 16.sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -1250,30 +1260,30 @@ private fun MacroGridTile(macro: Macro, running: Boolean, wide: Boolean, compact
 
     if (wide) {
         Row(
-            baseMod.padding(horizontal = 14.dp, vertical = 10.dp),
+            baseMod.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
-                Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(iconBoxBg),
+                Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(iconBoxBg),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(if (hasSound) Icons.Default.VolumeUp else Icons.Default.Bolt, null, tint = iconTint, modifier = Modifier.size(22.dp))
+                Icon(if (hasSound) Icons.Default.VolumeUp else Icons.Default.Bolt, null, tint = iconTint, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(macro.name, color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(sub, color = if (running) AccentTint else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(macro.name, color = Ink, fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sub, color = if (running) AccentTint else Muted, fontSize = 11.5.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     } else {
         Column(
-            baseMod.padding(if (compact) 6.dp else 10.dp),
+            baseMod.padding(if (compact) 6.dp else 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
             Box(
                 Modifier
-                    .size(if (compact) 34.dp else 44.dp)
+                    .size(if (compact) 36.dp else 44.dp)
                     .clip(RoundedCornerShape(if (compact) 10.dp else 13.dp))
                     .background(iconBoxBg),
                 contentAlignment = Alignment.Center,
@@ -1285,12 +1295,12 @@ private fun MacroGridTile(macro: Macro, running: Boolean, wide: Boolean, compact
                     modifier = Modifier.size(if (compact) 18.dp else 22.dp),
                 )
             }
-            Spacer(Modifier.height(if (compact) 4.dp else 7.dp))
+            Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
             Text(
                 macro.name,
                 color = Ink,
                 fontSize = if (compact) 11.5.sp else 13.sp,
-                lineHeight = if (compact) 13.5.sp else 15.sp,
+                lineHeight = if (compact) 14.sp else 16.sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -1300,6 +1310,7 @@ private fun MacroGridTile(macro: Macro, running: Boolean, wide: Boolean, compact
                 sub,
                 color = if (running) AccentTint else Muted,
                 fontSize = if (compact) 10.sp else 11.sp,
+                lineHeight = if (compact) 12.sp else 14.sp,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1356,7 +1367,6 @@ fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss:
                             Modifier
                                 .fillMaxWidth()
                                 .weight(1f, fill = false)
-                                .heightIn(max = 420.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Surf),
                         ) {

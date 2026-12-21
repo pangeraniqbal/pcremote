@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -60,10 +62,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -78,6 +82,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +93,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun isLandscape(): Boolean = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -423,7 +430,10 @@ private fun HostOverlay(content: @Composable () -> Unit) {
 }
 
 /**
- * Bottom Sheet V2 (#242426, sudut atas 24dp, grabber 36×5dp #48484A, backdrop #000000A6).
+ * Bottom Sheet V2 (#242426, sudut atas 24dp, pegangan garis putih interaktif).
+ * - Tahan & geser garis putih ke atas/bawah untuk mengatur ukuran popup secara mulus.
+ * - Tarik ke bawah melewati batas minimum (atau usap cepat ke bawah) untuk menutup popup.
+ * - Ketuk ganda garis putih untuk memperluas penuh / mengembalikan ukuran semula.
  * Aman 100% di atas navigation bar & keyboard IME pada portrait maupun landscape.
  */
 @Composable
@@ -434,27 +444,70 @@ fun V2BottomSheet(
 ) {
     val latestDismiss = rememberUpdatedState(onDismiss)
     HostOverlay {
-        BackHandler(onBack = { latestDismiss.value() })
+        val hf = LocalHapticFeedback.current
+        val density = LocalDensity.current
+        val scope = rememberCoroutineScope()
+
         var entered by remember { mutableStateOf(false) }
+        var closing by remember { mutableStateOf(false) }
+        var dragging by remember { mutableStateOf(false) }
+        var measuredNaturalPx by remember { mutableFloatStateOf(0f) }
+        var customHeightPx by remember { mutableFloatStateOf(-1f) }
+        var dismissOffsetPx by remember { mutableFloatStateOf(0f) }
+        var lastDragDy by remember { mutableFloatStateOf(0f) }
+
+        fun dismissSmooth() {
+            if (closing) return
+            closing = true
+            scope.launch {
+                delay(160L)
+                latestDismiss.value()
+            }
+        }
+
+        BackHandler(onBack = { dismissSmooth() })
         LaunchedEffect(Unit) { entered = true }
+
+        val dimRangePx = with(density) { 260.dp.toPx() }.coerceAtLeast(1f)
+        val backdropTarget = if (entered && !closing) {
+            (1f - (dismissOffsetPx / dimRangePx).coerceIn(0f, 0.72f))
+        } else {
+            0f
+        }
         val backdropAlpha by animateFloatAsState(
-            targetValue = if (entered) 1f else 0f,
-            animationSpec = tween(180, easing = FastOutSlowInEasing),
+            targetValue = backdropTarget,
+            animationSpec = tween(if (dragging) 0 else 170, easing = FastOutSlowInEasing),
             label = "sheetBackdrop",
         )
-        val sheetOffset by animateDpAsState(
-            targetValue = if (entered) 0.dp else 56.dp,
-            animationSpec = tween(210, easing = FastOutSlowInEasing),
-            label = "sheetSlide",
+        val enterOffsetPx by animateFloatAsState(
+            targetValue = if (entered && !closing) 0f else with(density) { 72.dp.toPx() },
+            animationSpec = tween(if (closing) 155 else 210, easing = FastOutSlowInEasing),
+            label = "sheetEnterSlide",
         )
+        val animatedDismissPx by animateFloatAsState(
+            targetValue = if (closing) with(density) { 360.dp.toPx() } else dismissOffsetPx,
+            animationSpec = if (dragging) tween(0) else spring(dampingRatio = 0.85f, stiffness = 540f),
+            label = "sheetDismissOffset",
+        )
+        val grabberWidth by animateDpAsState(
+            targetValue = if (dragging) 52.dp else 40.dp,
+            animationSpec = spring(dampingRatio = 0.75f, stiffness = 560f),
+            label = "grabberW",
+        )
+        val grabberColor by animateColorAsState(
+            targetValue = if (dragging) Color(0xEBFFFFFF) else Color(0x9EFFFFFF),
+            animationSpec = tween(140),
+            label = "grabberCol",
+        )
+
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xA6000000).copy(alpha = 0.65f * backdropAlpha))
+                .background(Color.Black.copy(alpha = 0.65f * backdropAlpha))
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
-                    onClick = { latestDismiss.value() },
+                    onClick = { dismissSmooth() },
                 ),
         ) {
             BoxWithConstraints(
@@ -465,14 +518,52 @@ fun V2BottomSheet(
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 val maxSheetH = if (maxHeight > 12.dp) maxHeight - 12.dp else maxHeight
+                val initialMaxH = if (scrollable) {
+                    maxSheetH
+                } else {
+                    val pref = (maxHeight * 0.72f).coerceAtLeast(240.dp.coerceAtMost(maxSheetH))
+                    minOf(maxSheetH, pref)
+                }
+                LaunchedEffect(maxSheetH) {
+                    if (!dragging) {
+                        customHeightPx = -1f
+                        dismissOffsetPx = 0f
+                    }
+                }
+                val maxSheetHpx = with(density) { maxSheetH.toPx() }.coerceAtLeast(1f)
+                val minResizePx = with(density) {
+                    (if (maxHeight < 420.dp) 168.dp else 210.dp).toPx()
+                }.let { floorPx ->
+                    if (measuredNaturalPx > 0f) minOf(floorPx, measuredNaturalPx) else floorPx
+                }.coerceAtMost(maxSheetHpx)
+                val dismissThreshPx = with(density) { 82.dp.toPx() }
+                val clampedCustomPx = if (customHeightPx > 0f) customHeightPx.coerceIn(minResizePx, maxSheetHpx) else -1f
+                val animatedCustomH by animateDpAsState(
+                    targetValue = with(density) {
+                        (if (clampedCustomPx > 0f) clampedCustomPx else if (measuredNaturalPx > 0f) measuredNaturalPx else maxSheetHpx).toDp()
+                    },
+                    animationSpec = if (dragging) tween(0) else spring(dampingRatio = 0.86f, stiffness = 520f),
+                    label = "sheetCustomH",
+                )
+                val sheetSizeMod = if (clampedCustomPx > 0f) {
+                    Modifier.height(animatedCustomH)
+                } else {
+                    Modifier.heightIn(max = initialMaxH)
+                }
+
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .widthIn(max = 560.dp)
-                        .heightIn(max = maxSheetH)
+                        .then(sheetSizeMod)
+                        .onSizeChanged { sz ->
+                            if (!dragging && customHeightPx < 0f && sz.height > 0) {
+                                measuredNaturalPx = sz.height.toFloat()
+                            }
+                        }
                         .graphicsLayer {
-                            translationY = sheetOffset.toPx()
-                            alpha = 0.25f + 0.75f * backdropAlpha
+                            translationY = enterOffsetPx + animatedDismissPx
+                            alpha = if (closing) backdropAlpha else (0.25f + 0.75f * backdropAlpha).coerceIn(0f, 1f)
                         }
                         .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                         .background(SurfClick)
@@ -482,16 +573,85 @@ fun V2BottomSheet(
                             onClick = {},
                         )
                         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 18.dp),
+                        .padding(start = 16.dp, end = 16.dp, bottom = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    // Garis pegangan putih interaktif: tahan & geser naik/turun untuk atur ukuran atau tarik ke bawah untuk menutup
                     Box(
                         Modifier
-                            .size(width = 36.dp, height = 5.dp)
-                            .clip(CircleShape)
-                            .background(SegActive),
-                    )
-                    Spacer(Modifier.height(14.dp))
+                            .fillMaxWidth()
+                            .pointerInput(maxSheetHpx, minResizePx) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        customHeightPx = if (customHeightPx > 0f && customHeightPx >= maxSheetHpx * 0.9f) {
+                                            -1f
+                                        } else {
+                                            maxSheetHpx
+                                        }
+                                    },
+                                )
+                            }
+                            .pointerInput(maxSheetHpx, minResizePx) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        dragging = true
+                                        lastDragDy = 0f
+                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (customHeightPx < 0f) {
+                                            customHeightPx = measuredNaturalPx.coerceIn(minResizePx, maxSheetHpx)
+                                        }
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        lastDragDy = dragAmount
+                                        if (dismissOffsetPx > 0f) {
+                                            val nextDismiss = dismissOffsetPx + dragAmount
+                                            if (nextDismiss >= 0f) {
+                                                dismissOffsetPx = nextDismiss
+                                            } else {
+                                                dismissOffsetPx = 0f
+                                                customHeightPx = (customHeightPx - nextDismiss).coerceIn(minResizePx, maxSheetHpx)
+                                            }
+                                        } else if (dragAmount < 0f) {
+                                            customHeightPx = (customHeightPx - dragAmount).coerceIn(minResizePx, maxSheetHpx)
+                                        } else if (dragAmount > 0f) {
+                                            val nextH = customHeightPx - dragAmount
+                                            if (nextH >= minResizePx) {
+                                                customHeightPx = nextH
+                                            } else {
+                                                val overflow = minResizePx - nextH
+                                                customHeightPx = minResizePx
+                                                dismissOffsetPx += overflow
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        dragging = false
+                                        val fastFlickDown = lastDragDy > with(density) { 10.dp.toPx() }
+                                        if (dismissOffsetPx >= dismissThreshPx || (fastFlickDown && dismissOffsetPx > with(density) { 12.dp.toPx() })) {
+                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            dismissSmooth()
+                                        } else {
+                                            dismissOffsetPx = 0f
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragging = false
+                                        dismissOffsetPx = 0f
+                                    },
+                                )
+                            }
+                            .padding(top = 10.dp, bottom = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = grabberWidth, height = 5.dp)
+                                .clip(CircleShape)
+                                .background(grabberColor),
+                        )
+                    }
                     if (scrollable) {
                         Column(
                             Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),

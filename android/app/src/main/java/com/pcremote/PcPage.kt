@@ -370,31 +370,33 @@ fun PcPage() {
         }
     }
 
-    // 2 kartu grup vertikal Daya (khusus Portrait tanpa layar)
-    val portraitPowerCards: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { rowH ->
-        GroupedCard(radius = 16.dp) {
-            PowerListRow("Kunci layar", Icons.Default.Lock, Ink, rowH) {
-                c.power("lock")
-                Core.toasts.tryEmit("PC dikunci")
+    // 2 kartu grup vertikal Daya (khusus Portrait tanpa layar — tinggi Kunci layar, Sleep, Restart, Shutdown 100% sama & konsisten)
+    val portraitPowerCards: @Composable (androidx.compose.ui.unit.Dp, Modifier) -> Unit = { gap, mod ->
+        Column(mod.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+            GroupedCard(Modifier.weight(1f), radius = 16.dp) {
+                PowerListRow("Kunci layar", Icons.Default.Lock, Ink, Modifier.weight(1f)) {
+                    c.power("lock")
+                    Core.toasts.tryEmit("PC dikunci")
+                }
+                InsetDivider(startInset = 50.dp)
+                PowerListRow("Sleep", Icons.Default.Bedtime, Ink, Modifier.weight(1f)) {
+                    confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+                }
             }
-            InsetDivider(startInset = 50.dp)
-            PowerListRow("Sleep", Icons.Default.Bedtime, Ink, rowH) {
-                confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
-            }
-        }
-        GroupedCard(radius = 16.dp) {
-            PowerListRow("Restart", Icons.Default.RestartAlt, Warn, rowH) {
-                confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
-            }
-            InsetDivider(startInset = 50.dp)
-            PowerListRow("Shutdown", Icons.Default.PowerSettingsNew, Danger, rowH) {
-                confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
+            GroupedCard(Modifier.weight(1f), radius = 16.dp) {
+                PowerListRow("Restart", Icons.Default.RestartAlt, Warn, Modifier.weight(1f)) {
+                    confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
+                }
+                InsetDivider(startInset = 50.dp)
+                PowerListRow("Shutdown", Icons.Default.PowerSettingsNew, Danger, Modifier.weight(1f)) {
+                    confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
+                }
             }
         }
     }
 
     if (wide) {
-        // Landscape tanpa layar: NON-SCROLL, 2 kolom seimbang pas satu layar
+        // Landscape tanpa layar: NON-SCROLL, 2 kolom simetris (baris atas & tombol bawah sejajar sama tinggi)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val shortLand = maxHeight < 290.dp
             val gap = if (shortLand) 8.dp else 12.dp
@@ -405,12 +407,12 @@ fun PcPage() {
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                    displayAndSoundCard(true, Modifier.weight(1.38f))
-                    connectivityRow(shortLand, Modifier.weight(0.62f).heightIn(min = 48.dp, max = 82.dp))
+                    displayAndSoundCard(true, Modifier.weight(1.30f))
+                    connectivityRow(shortLand, Modifier.weight(0.70f).heightIn(min = 60.dp, max = 92.dp))
                 }
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                    timerCard(true, Modifier.weight(1.18f))
-                    compactPowerRow(Modifier.weight(0.82f).heightIn(min = 64.dp, max = 104.dp))
+                    timerCard(true, Modifier.weight(1.30f))
+                    compactPowerRow(Modifier.weight(0.70f).heightIn(min = 60.dp, max = 92.dp))
                 }
             }
         }
@@ -447,27 +449,20 @@ fun PcPage() {
             }
         }
     } else {
-        // Portrait tanpa layar: NON-SCROLL, pas penuh tanpa terpotong di semua tinggi layar HP
+        // Portrait tanpa layar: NON-SCROLL, pas penuh & 4 tombol Daya (Kunci layar, Sleep, Restart, Shutdown) 100% sama tinggi
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val snug = maxHeight < 590.dp
-            val gap = if (snug) 8.dp else 12.dp
-            val powerRowH = when {
-                maxHeight < 540.dp -> 42.dp
-                snug -> 46.dp
-                else -> 52.dp
-            }
+            val snug = maxHeight < 620.dp
+            val gap = if (snug) 9.dp else 12.dp
             Column(
                 Modifier
                     .fillMaxSize()
                     .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (snug) 8.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(if (maxHeight >= 630.dp) 14.dp else gap),
+                verticalArrangement = Arrangement.spacedBy(gap),
             ) {
                 displayAndSoundCard(snug, Modifier)
-                connectivityRow(snug, Modifier.height(if (snug) 46.dp else 54.dp))
+                connectivityRow(snug, Modifier.height(if (snug) 48.dp else 54.dp))
                 timerCard(snug, Modifier)
-                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                    portraitPowerCards(powerRowH)
-                }
+                portraitPowerCards(gap, Modifier.weight(1f).heightIn(min = 176.dp, max = 236.dp))
             }
         }
     }
@@ -556,16 +551,15 @@ private fun PowerListRow(
     label: String,
     icon: ImageVector,
     tint: Color,
-    rowHeight: androidx.compose.ui.unit.Dp = 52.dp,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
     val (interaction, scale) = rememberPressInteraction(0.98f)
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .scaleLayer(scale)
-            .height(rowHeight)
             .clickable(interactionSource = interaction, indication = LocalIndication.current) {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -575,7 +569,7 @@ private fun PowerListRow(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
-        Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Icon(Icons.Default.KeyboardArrowRight, null, tint = Muted, modifier = Modifier.size(20.dp))
     }
 }
@@ -609,6 +603,7 @@ private fun PowerGridTile(
             label,
             color = tint,
             fontSize = if (compact) 11.5.sp else 13.sp,
+            lineHeight = if (compact) 14.sp else 16.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

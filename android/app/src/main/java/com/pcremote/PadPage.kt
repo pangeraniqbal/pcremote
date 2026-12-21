@@ -304,8 +304,8 @@ fun PadPage() {
         // InputRow (LiveInput + Mic + Keyboard biru), Clicks, Modifiers — pas di atas IME tanpa tumpang tindih!
         val kbState = rememberLiveKeyboardState(c)
         val tight = landscape
-        val rowH = if (tight) 38.dp else 46.dp
-        val iconSz = if (tight) 38.dp else 48.dp
+        val rowH = if (tight) 38.dp else 44.dp
+        val iconSz = if (tight) 38.dp else 44.dp
         Column(
             Modifier
                 .fillMaxSize()
@@ -332,7 +332,7 @@ fun PadPage() {
             LiveModifiersRow(kbState, compact = tight)
         }
     } else if (wide) {
-        // Landscape tanpa layar V2 (785:5566): Kiri Trackpad+ScrollStrip penuh, kanan 264dp (Klik kiri besar, Klik kanan, Dikte+Keyboard)
+        // Landscape tanpa layar V2: Kiri Trackpad+ScrollStrip penuh, kanan 264dp (Klik kiri & Klik kanan sama besar + Dikte & Keyboard sama besar)
         Row(
             Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -348,8 +348,8 @@ fun PadPage() {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { pad.holdDown("left") }, { pad.holdUp("left") }, radius = 18.dp)
-                HoldButton("Klik kanan", Modifier.fillMaxWidth().height(92.dp), { pad.holdDown("right") }, { pad.holdUp("right") }, radius = 18.dp)
-                Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HoldButton("Klik kanan", Modifier.fillMaxWidth().weight(1f), { pad.holdDown("right") }, { pad.holdUp("right") }, radius = 18.dp)
+                Row(Modifier.fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
                     ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
                 }

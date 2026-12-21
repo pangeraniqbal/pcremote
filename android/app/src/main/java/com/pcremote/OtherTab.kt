@@ -117,8 +117,7 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
                 LazyColumn(
                     Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .heightIn(max = 420.dp),
+                        .weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(items, key = { "${it.name}_${it.devId}" }) { m ->
@@ -903,13 +902,13 @@ fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (() -> Un
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
+                        .height(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Surf)
                         .clickable(onClick = onDelete),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Hapus hotkey", color = Danger, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Hapus hotkey", color = Danger, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

@@ -427,7 +427,7 @@ private fun DeckKeycap(
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 8.dp else 12.dp),
+            .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -437,6 +437,7 @@ private fun DeckKeycap(
             label,
             color = if (danger && !active) Danger else Ink,
             fontSize = if (compact) 13.sp else 15.sp,
+            lineHeight = if (compact) 16.sp else 18.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             maxLines = 1,
@@ -448,6 +449,7 @@ private fun DeckKeycap(
                 sub,
                 color = if (active) Ink.copy(alpha = 0.8f) else Muted,
                 fontSize = if (compact) 11.sp else 12.5.sp,
+                lineHeight = if (compact) 13.sp else 15.sp,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -486,9 +488,9 @@ private fun AppsDeckTab() {
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val minRowH = when {
-            narrow -> 68.dp
-            compact -> 66.dp
-            else -> 76.dp
+            narrow -> 74.dp
+            compact -> 74.dp
+            else -> 80.dp
         }
         val maxRowH = if (wide) 128.dp else 136.dp
         val tileH = ((maxHeight - gap * (rowCount - 1) - 4.dp) / rowCount).coerceIn(minRowH, maxRowH)
@@ -625,7 +627,7 @@ private fun ShortcutsTab() {
             Modifier
                 .fillMaxWidth()
                 .scaleLayer(scale)
-                .height(if (narrow) 46.dp else if (compact) 44.dp else 50.dp)
+                .height(if (narrow) 48.dp else if (compact) 44.dp else 50.dp)
                 .clip(RoundedCornerShape(cardRad))
                 .background(Surf)
                 .clickable(interactionSource = interaction, indication = LocalIndication.current) {
@@ -658,27 +660,28 @@ private fun ShortcutsTab() {
             label = "navGridMode",
         ) { dpadOn ->
             if (!dpadOn) {
-                // 2×2 WinGrid V2 bersih tanpa label kombinasi tombol
+                // 2×2 WinGrid V2 bersih tanpa label kombinasi tombol; di Portrait+Layar ikon murni, di Landscape+Layar kartu lega 70dp
+                val showNavLabel = !(compact && !narrow)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        NavWinCard("Ganti window", Icons.Default.FlipToFront, compact && !narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                        NavWinCard("Ganti window", Icons.Default.FlipToFront, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                             Core.conn.combo("Tab", "alt")
                         }
-                        NavWinCard("Ganti tab", Icons.Default.Tab, compact && !narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                        NavWinCard("Ganti tab", Icons.Default.Tab, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                             Core.conn.combo("Tab", "ctrl")
                         }
                     }
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        NavWinCard("Semua window", Icons.Default.Dashboard, compact && !narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                        NavWinCard("Semua window", Icons.Default.Dashboard, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                             Core.conn.combo("Tab", "win")
                         }
-                        NavWinCard("Desktop", Icons.Default.DesktopWindows, compact && !narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                        NavWinCard("Desktop", Icons.Default.DesktopWindows, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                             Core.conn.combo("D", "win")
                         }
                     }
                 }
             } else {
-                // 3×3 DPadGrid V2: 4 sudut hanya ikon (tanpa tulisan Window/Tab/Semua/Desktop yang terpotong), Enter di tengah biru
+                // 3×3 DPadGrid V2: 4 sudut hanya ikon (tanpa tulisan Window/Tab/Semua/Desktop), Enter di tengah biru
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         DpadCell("Ganti window", Icons.Default.FlipToFront, showLabel = false, compact = compact, radius = cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Tab", "alt") }
@@ -726,22 +729,22 @@ private fun ShortcutsTab() {
             }
         }
     } else if (narrow) {
-        // Landscape + Tampil Layar: dapat di-scroll dengan ukuran tombol lega agar nyaman ditekan & nol teks terpotong
+        // Landscape + Tampil Layar: dapat di-scroll dengan ukuran tombol lega & konsisten agar nyaman ditekan dan nol teks terpotong
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            captureRow(Modifier.height(60.dp))
+            captureRow(Modifier.height(62.dp))
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 V2SectionLabel("Navigasi", Modifier.weight(1f))
                 dpadTogglePill()
             }
-            navGridBlock(Modifier.height(if (showDpad) 178.dp else 132.dp))
+            navGridBlock(Modifier.height(if (showDpad) 190.dp else 148.dp))
 
-            editRow(Modifier.height(60.dp))
+            editRow(Modifier.height(62.dp))
 
             closeActiveBtn()
             Spacer(Modifier.height(4.dp))
@@ -834,7 +837,8 @@ private fun ShortcutMiniTile(
             Text(
                 label,
                 color = Ink,
-                fontSize = if (compact) 10.5.sp else 12.sp,
+                fontSize = if (compact) 11.sp else 12.sp,
+                lineHeight = if (compact) 13.5.sp else 15.sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -858,7 +862,8 @@ private fun ShortcutMiniTile(
 private fun NavWinCard(
     label: String,
     icon: ImageVector,
-    compact: Boolean,
+    showLabel: Boolean,
+    narrow: Boolean,
     radius: Dp,
     modifier: Modifier,
     onClick: () -> Unit,
@@ -874,17 +879,18 @@ private fun NavWinCard(
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 6.dp else 10.dp),
+            .padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = if (narrow) 6.dp else 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, label, tint = Ink, modifier = Modifier.size(if (compact) 21.dp else 24.dp))
-        if (!compact) {
-            Spacer(Modifier.height(6.dp))
+        Icon(icon, label, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else if (!showLabel) 22.dp else 24.dp))
+        if (showLabel) {
+            Spacer(Modifier.height(if (narrow) 4.dp else 6.dp))
             Text(
                 label,
                 color = Ink,
-                fontSize = 14.sp,
+                fontSize = if (narrow) 12.5.sp else 14.sp,
+                lineHeight = if (narrow) 15.sp else 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -990,7 +996,6 @@ private fun CustomHotkeysSheet(
                     Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 360.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Surf),
                 ) {
