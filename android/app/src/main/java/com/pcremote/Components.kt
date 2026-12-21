@@ -1,6 +1,7 @@
 package com.pcremote
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -14,11 +15,14 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,26 +31,36 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,8 +80,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
@@ -313,19 +325,61 @@ fun V2TextField(
     }
 }
 
-/** Bottom Sheet V2 (#242426, top corners 24dp, grabber 36×5dp #48484A, backdrop #000000A6). */
+/**
+ * Host overlay di dalam jendela utama MainActivity sehingga Bottom Sheet & Alert Dialog
+ * selalu menerima WindowInsets asli Android 15/16 (gesture/3-tombol nav bar, cutout, dan keyboard IME)
+ * tanpa pernah terpotong di bawah seperti Dialog terpisah.
+ */
+internal class OverlayEntry(
+    val id: Long,
+    val content: MutableState<@Composable () -> Unit>,
+)
+
+internal class OverlayHostState {
+    val entries = mutableStateListOf<OverlayEntry>()
+    private var nextId = 0L
+    fun allocId(): Long = ++nextId
+}
+
+internal val LocalOverlayHost = staticCompositionLocalOf<OverlayHostState?> { null }
+
+@Composable
+internal fun AppOverlayHost(host: OverlayHostState) {
+    host.entries.forEach { entry ->
+        key(entry.id) {
+            entry.content.value()
+        }
+    }
+}
+
+@Composable
+private fun HostOverlay(content: @Composable () -> Unit) {
+    val host = LocalOverlayHost.current
+    if (host == null) {
+        content()
+        return
+    }
+    val entry = remember(host) { OverlayEntry(host.allocId(), mutableStateOf(content)) }
+    entry.content.value = content
+    DisposableEffect(host, entry) {
+        host.entries.add(entry)
+        onDispose { host.entries.remove(entry) }
+    }
+}
+
+/**
+ * Bottom Sheet V2 (#242426, sudut atas 24dp, grabber 36×5dp #48484A, backdrop #000000A6).
+ * Aman 100% di atas navigation bar & keyboard IME pada portrait maupun landscape.
+ */
 @Composable
 fun V2BottomSheet(
     onDismiss: () -> Unit,
+    scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
+    val latestDismiss = rememberUpdatedState(onDismiss)
+    HostOverlay {
+        BackHandler(onBack = { latestDismiss.value() })
         Box(
             Modifier
                 .fillMaxSize()
@@ -333,33 +387,52 @@ fun V2BottomSheet(
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
-                    onClick = onDismiss,
+                    onClick = { latestDismiss.value() },
                 ),
-            contentAlignment = Alignment.BottomCenter,
         ) {
-            Column(
+            BoxWithConstraints(
                 Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(SurfClick)
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() },
-                        onClick = {},
-                    )
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)),
+                contentAlignment = Alignment.BottomCenter,
             ) {
-                Box(
+                val maxSheetH = if (maxHeight > 12.dp) maxHeight - 12.dp else maxHeight
+                Column(
                     Modifier
-                        .size(width = 36.dp, height = 5.dp)
-                        .clip(CircleShape)
-                        .background(SegActive),
-                )
-                Spacer(Modifier.height(14.dp))
-                content()
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .heightIn(max = maxSheetH)
+                        .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                        .background(SurfClick)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            onClick = {},
+                        )
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 36.dp, height = 5.dp)
+                            .clip(CircleShape)
+                            .background(SegActive),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    if (scrollable) {
+                        Column(
+                            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                            content = content,
+                        )
+                    } else {
+                        Column(
+                            Modifier.fillMaxWidth().weight(1f, fill = false),
+                            content = content,
+                        )
+                    }
+                }
             }
         }
     }
@@ -377,10 +450,10 @@ fun V2AlertDialog(
     confirmColor: Color = DangerFill,
 ) {
     val hf = LocalHapticFeedback.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    val latestDismiss = rememberUpdatedState(onDismiss)
+    val latestConfirm = rememberUpdatedState(onConfirm)
+    HostOverlay {
+        BackHandler(onBack = { latestDismiss.value() })
         Box(
             Modifier
                 .fillMaxSize()
@@ -388,14 +461,15 @@ fun V2AlertDialog(
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
-                    onClick = onDismiss,
-                ),
+                    onClick = { latestDismiss.value() },
+                )
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime)),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 Modifier
-                    .padding(horizontal = 28.dp)
-                    .widthIn(max = 336.dp)
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .widthIn(max = 340.dp)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
                     .background(SurfClick)
@@ -404,6 +478,7 @@ fun V2AlertDialog(
                         interactionSource = remember { MutableInteractionSource() },
                         onClick = {},
                     )
+                    .verticalScroll(rememberScrollState())
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -420,7 +495,7 @@ fun V2AlertDialog(
                             .height(48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Surf2)
-                            .clickable(onClick = onDismiss),
+                            .clickable { latestDismiss.value() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(cancelLabel, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -433,7 +508,7 @@ fun V2AlertDialog(
                             .background(confirmColor)
                             .clickable {
                                 hf.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onConfirm()
+                                latestConfirm.value()
                             },
                         contentAlignment = Alignment.Center,
                     ) {

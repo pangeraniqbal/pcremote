@@ -1,18 +1,16 @@
 package com.pcremote
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.speech.RecognizerIntent
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewConfiguration
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -59,6 +58,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -71,7 +71,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -88,6 +87,8 @@ class PadSender(private val c: ConnectionManager) {
     @Volatile var sens = 1.4f
     @Volatile var natural = true
     @Volatile var density = 2.75f
+    @Volatile var leftBtnHeld = false
+    @Volatile var rightBtnHeld = false
     private var mx = 0f
     private var my = 0f
     private var sx = 0f
@@ -157,6 +158,16 @@ class PadSender(private val c: ConnectionManager) {
     fun click(b: String) = c.send("mouse.btn") { put("b", b); put("s", "click") }
     fun down(b: String) = c.send("mouse.btn") { put("b", b); put("s", "down") }
     fun up(b: String) = c.send("mouse.btn") { put("b", b); put("s", "up") }
+    fun holdDown(b: String) {
+        if (b == "left") leftBtnHeld = true
+        else if (b == "right") rightBtnHeld = true
+        down(b)
+    }
+    fun holdUp(b: String) {
+        if (b == "left") leftBtnHeld = false
+        else if (b == "right") rightBtnHeld = false
+        up(b)
+    }
 }
 
 /**
@@ -248,8 +259,8 @@ fun PadPage() {
                     Modifier.fillMaxWidth().height(if (showPad) 48.dp else 44.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = !showPad)
-                    HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = !showPad)
+                    HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = !showPad)
+                    HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = !showPad)
                     IconBox(Icons.Default.Mic, false, Modifier.width(48.dp).fillMaxHeight()) { startVoice() }
                     IconBox(Icons.Default.Keyboard, true, Modifier.width(48.dp).fillMaxHeight()) { kb = false }
                 }
@@ -261,14 +272,14 @@ fun PadPage() {
         // InputRow (LiveInput + Mic + Keyboard biru), Clicks, Modifiers — pas di atas IME tanpa tumpang tindih!
         val kbState = rememberLiveKeyboardState(c)
         val tight = landscape
-        val rowH = if (tight) 42.dp else 46.dp
-        val iconSz = if (tight) 42.dp else 48.dp
+        val rowH = if (tight) 38.dp else 46.dp
+        val iconSz = if (tight) 38.dp else 48.dp
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = if (narrow) 4.dp else 16.dp, vertical = if (tight) 4.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(if (tight) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (tight) 6.dp else 10.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -283,8 +294,8 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(rowH),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = tight)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = tight)
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = tight)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = tight)
             }
             LiveModifiersRow(kbState, compact = tight)
         }
@@ -304,8 +315,8 @@ fun PadPage() {
                 Modifier.width(264.dp).fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { pad.down("left") }, { pad.up("left") }, radius = 18.dp)
-                HoldButton("Klik kanan", Modifier.fillMaxWidth().height(92.dp), { pad.down("right") }, { pad.up("right") }, radius = 18.dp)
+                HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { pad.holdDown("left") }, { pad.holdUp("left") }, radius = 18.dp)
+                HoldButton("Klik kanan", Modifier.fillMaxWidth().height(92.dp), { pad.holdDown("right") }, { pad.holdUp("right") }, radius = 18.dp)
                 Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
                     ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
@@ -332,8 +343,8 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(btnH),
                 horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
             ) {
-                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = true, radius = 14.dp)
-                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = true, radius = 14.dp)
+                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = true, radius = 14.dp)
+                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = true, radius = 14.dp)
                 IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { startVoice() }
                 IconBox(Icons.Default.Keyboard, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { kb = true }
             }
@@ -356,8 +367,8 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(60.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, radius = 18.dp)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, radius = 18.dp)
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, radius = 18.dp)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, radius = 18.dp)
             }
             Row(
                 Modifier.fillMaxWidth().height(52.dp),
@@ -370,7 +381,8 @@ fun PadPage() {
     }
 }
 
-/** Kartu Trackpad terpadu V2: permukaan sentuh #1C1C1E bersih (nol teks/titik) + strip scroll menyatu #262628 di sisi kanan. */
+/** Kartu Trackpad terpadu V2: permukaan sentuh Compose murni #1C1C1E (mendukung multi-touch bersamaan dengan tombol tahan Klik kiri/kanan + sample historis 120–480 Hz) + strip scroll menyatu #262628 di sisi kanan. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun UnifiedTrackpadCard(
     pad: PadSender,
@@ -383,24 +395,151 @@ private fun UnifiedTrackpadCard(
             .clip(RoundedCornerShape(radius))
             .background(Surf),
     ) {
-        Box(Modifier.weight(1f).fillMaxHeight()) {
-            AndroidView(
-                factory = { ctx ->
-                    RawTouchPadView(ctx).apply {
-                        this.pad = pad
-                        isClickable = true
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .pointerInput(pad) {
+                    val slop = viewConfiguration.touchSlop
+                    val moveSlop = slop * 0.50f
+                    var lastTapUpAt = 0L
+
+                    awaitEachGesture {
+                        val first = awaitFirstDown(requireUnconsumed = false)
+                        first.consume()
+                        val downAt = first.uptimeMillis
+                        val dragCandidate = !pad.leftBtnHeld && (downAt - lastTapUpAt) in 1L..299L
+                        var activeId = first.id
+                        var lastX = first.position.x
+                        var lastY = first.position.y
+                        var lastCx = 0f
+                        var lastCy = 0f
+                        var inMulti = false
+                        var maxPtr = 1
+                        var moved = false
+                        var scrolled = false
+                        var dragging = false
+                        var totalX = 0f
+                        var totalY = 0f
+                        var sTotalX = 0f
+                        var sTotalY = 0f
+                        var lastEventTime = downAt
+                        var cancelled = false
+
+                        pad.resetStroke()
+
+                        fun feedSingleMove(dx: Float, dy: Float, tMs: Long) {
+                            if (dx == 0f && dy == 0f) return
+                            totalX += dx
+                            totalY += dy
+                            if (!moved && hypot(totalX, totalY) > moveSlop) {
+                                moved = true
+                                if (dragCandidate && !pad.leftBtnHeld) {
+                                    dragging = true
+                                    pad.down("left")
+                                }
+                                pad.move(totalX * 0.5f, totalY * 0.5f, tMs)
+                                pad.flush(force = true)
+                            } else if (moved) {
+                                pad.move(dx, dy, tMs)
+                                pad.flush(force = false)
+                            }
+                        }
+
+                        fun feedScroll(dx: Float, dy: Float) {
+                            if (dx == 0f && dy == 0f) return
+                            sTotalX += dx
+                            sTotalY += dy
+                            if (!scrolled && hypot(sTotalX, sTotalY) > slop) scrolled = true
+                            if (scrolled) {
+                                pad.scroll(dx, dy)
+                                pad.flush(force = false)
+                            }
+                        }
+
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val pressed = ev.changes.filter { it.pressed }
+                                val count = pressed.size
+                                ev.changes.firstOrNull()?.let { lastEventTime = it.uptimeMillis }
+                                if (count == 0) {
+                                    ev.changes.forEach { it.consume() }
+                                    break
+                                }
+                                if (count > maxPtr) maxPtr = count
+
+                                if (count >= 2) {
+                                    var cx = 0f
+                                    var cy = 0f
+                                    for (ch in pressed) {
+                                        cx += ch.position.x
+                                        cy += ch.position.y
+                                    }
+                                    cx /= count
+                                    cy /= count
+                                    if (!inMulti) {
+                                        inMulti = true
+                                        lastCx = cx
+                                        lastCy = cy
+                                    } else {
+                                        feedScroll(cx - lastCx, cy - lastCy)
+                                        lastCx = cx
+                                        lastCy = cy
+                                    }
+                                    ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                } else if (maxPtr == 1 && count == 1) {
+                                    inMulti = false
+                                    val p = pressed.firstOrNull { it.id == activeId } ?: pressed[0].also {
+                                        activeId = it.id
+                                        lastX = it.position.x
+                                        lastY = it.position.y
+                                    }
+                                    val hist = p.historical
+                                    for (h in hist) {
+                                        feedSingleMove(h.position.x - lastX, h.position.y - lastY, h.uptimeMillis)
+                                        lastX = h.position.x
+                                        lastY = h.position.y
+                                    }
+                                    feedSingleMove(p.position.x - lastX, p.position.y - lastY, p.uptimeMillis)
+                                    lastX = p.position.x
+                                    lastY = p.position.y
+                                    if (p.positionChanged()) p.consume()
+                                } else {
+                                    inMulti = false
+                                    ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            cancelled = true
+                            throw t
+                        } finally {
+                            pad.flush(force = true)
+                            pad.resetStroke()
+                            val wasDrag = dragging
+                            if (dragging) {
+                                dragging = false
+                                pad.up("left")
+                            }
+                            if (!cancelled) {
+                                val dur = (lastEventTime - downAt).coerceAtLeast(0L)
+                                if (!wasDrag && !pad.leftBtnHeld && maxPtr == 1 && !moved && dur < 260L) {
+                                    pad.click("left")
+                                    lastTapUpAt = lastEventTime
+                                } else if (!pad.rightBtnHeld && maxPtr == 2 && !scrolled && dur < 320L) {
+                                    pad.click("right")
+                                }
+                            }
+                        }
                     }
                 },
-                update = { v -> v.pad = pad },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        )
         Column(
             Modifier
                 .width(stripWidth)
                 .fillMaxHeight()
                 .background(ScrollStripBg)
-                .pointerInput(Unit) {
+                .pointerInput(pad) {
                     detectVerticalDragGestures(
                         onDragEnd = { pad.flush() },
                         onDragCancel = { pad.flush() },
@@ -470,207 +609,6 @@ private fun IconBox(
     }
 }
 
-/**
- * View sentuh native Android (langsung membaca MotionEvent + historical samples 120–480 Hz):
- * bebas jeda rekomposisi Compose & tetap menjaga semua gestur (geser, klik kiri, klik kanan 2 jari, scroll 2 jari, drag).
- */
-private class RawTouchPadView(context: Context) : View(context) {
-    var pad: PadSender? = null
-    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val moveSlop = slop * 0.50f
-    private var lastTapUpAt = 0L
-    private var downAt = 0L
-    private var dragCandidate = false
-    private var activeId = MotionEvent.INVALID_POINTER_ID
-    private var lastX = 0f
-    private var lastY = 0f
-    private var lastCx = 0f
-    private var lastCy = 0f
-    private var inMulti = false
-    private var maxPtr = 0
-    private var moved = false
-    private var scrolled = false
-    private var dragging = false
-    private var totalX = 0f
-    private var totalY = 0f
-    private var sTotalX = 0f
-    private var sTotalY = 0f
-
-    private fun centroidX(ev: MotionEvent, histIdx: Int = -1): Float {
-        val n = ev.pointerCount
-        if (n == 0) return 0f
-        var s = 0f
-        for (i in 0 until n) s += if (histIdx >= 0) ev.getHistoricalX(i, histIdx) else ev.getX(i)
-        return s / n
-    }
-
-    private fun centroidY(ev: MotionEvent, histIdx: Int = -1): Float {
-        val n = ev.pointerCount
-        if (n == 0) return 0f
-        var s = 0f
-        for (i in 0 until n) s += if (histIdx >= 0) ev.getHistoricalY(i, histIdx) else ev.getY(i)
-        return s / n
-    }
-
-    private fun feedSingleMove(p: PadSender, dx: Float, dy: Float, tMs: Long) {
-        if (dx == 0f && dy == 0f) return
-        totalX += dx
-        totalY += dy
-        if (!moved && hypot(totalX, totalY) > moveSlop) {
-            moved = true
-            if (dragCandidate) {
-                dragging = true
-                p.down("left")
-            }
-            p.move(totalX * 0.5f, totalY * 0.5f, tMs)
-            p.flush(force = true)
-        } else if (moved) {
-            p.move(dx, dy, tMs)
-            p.flush(force = false)
-        }
-    }
-
-    private fun feedScroll(p: PadSender, dx: Float, dy: Float) {
-        if (dx == 0f && dy == 0f) return
-        sTotalX += dx
-        sTotalY += dy
-        if (!scrolled && hypot(sTotalX, sTotalY) > slop) scrolled = true
-        if (scrolled) {
-            p.scroll(dx, dy)
-            p.flush(force = false)
-        }
-    }
-
-    private fun releaseDragIfNeeded() {
-        if (dragging) {
-            dragging = false
-            pad?.up("left")
-        }
-    }
-
-    override fun performClick(): Boolean = super.performClick()
-
-    override fun onTouchEvent(ev: MotionEvent): Boolean {
-        val p = pad ?: return false
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                downAt = ev.eventTime
-                dragCandidate = (downAt - lastTapUpAt) in 1L..299L
-                activeId = ev.getPointerId(0)
-                lastX = ev.getX(0)
-                lastY = ev.getY(0)
-                inMulti = false
-                maxPtr = 1
-                moved = false
-                scrolled = false
-                dragging = false
-                totalX = 0f; totalY = 0f
-                sTotalX = 0f; sTotalY = 0f
-                p.resetStroke()
-                return true
-            }
-
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                if (ev.pointerCount > maxPtr) maxPtr = ev.pointerCount
-                if (ev.pointerCount >= 2) {
-                    inMulti = true
-                    lastCx = centroidX(ev)
-                    lastCy = centroidY(ev)
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                val count = ev.pointerCount
-                if (count > maxPtr) maxPtr = count
-                if (count >= 2) {
-                    if (!inMulti) {
-                        inMulti = true
-                        lastCx = centroidX(ev)
-                        lastCy = centroidY(ev)
-                    }
-                    val hist = ev.historySize
-                    for (h in 0 until hist) {
-                        val cx = centroidX(ev, h)
-                        val cy = centroidY(ev, h)
-                        feedScroll(p, cx - lastCx, cy - lastCy)
-                        lastCx = cx; lastCy = cy
-                    }
-                    val cx = centroidX(ev)
-                    val cy = centroidY(ev)
-                    feedScroll(p, cx - lastCx, cy - lastCy)
-                    lastCx = cx; lastCy = cy
-                } else if (maxPtr == 1 && count == 1) {
-                    val idx = ev.findPointerIndex(activeId).takeIf { it >= 0 } ?: 0
-                    val hist = ev.historySize
-                    for (h in 0 until hist) {
-                        val hx = ev.getHistoricalX(idx, h)
-                        val hy = ev.getHistoricalY(idx, h)
-                        feedSingleMove(p, hx - lastX, hy - lastY, ev.getHistoricalEventTime(h))
-                        lastX = hx; lastY = hy
-                    }
-                    val cx = ev.getX(idx)
-                    val cy = ev.getY(idx)
-                    feedSingleMove(p, cx - lastX, cy - lastY, ev.eventTime)
-                    lastX = cx; lastY = cy
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_POINTER_UP -> {
-                val upIdx = ev.actionIndex
-                val rem = ev.pointerCount - 1
-                if (rem >= 2) {
-                    var sx = 0f; var sy = 0f
-                    for (i in 0 until ev.pointerCount) {
-                        if (i != upIdx) { sx += ev.getX(i); sy += ev.getY(i) }
-                    }
-                    lastCx = sx / rem; lastCy = sy / rem
-                } else {
-                    inMulti = false
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_UP -> {
-                p.flush(force = true)
-                p.resetStroke()
-                val wasDrag = dragging
-                releaseDragIfNeeded()
-                val dur = ev.eventTime - downAt
-                if (!wasDrag && maxPtr == 1 && !moved && dur < 260L) {
-                    p.click("left")
-                    lastTapUpAt = ev.eventTime
-                    performClick()
-                } else if (maxPtr == 2 && !scrolled && dur < 320L) {
-                    p.click("right")
-                }
-                activeId = MotionEvent.INVALID_POINTER_ID
-                inMulti = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                return true
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                p.flush(force = true)
-                p.resetStroke()
-                releaseDragIfNeeded()
-                activeId = MotionEvent.INVALID_POINTER_ID
-                inMulti = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                return true
-            }
-        }
-        return super.onTouchEvent(ev)
-    }
-
-    override fun onDetachedFromWindow() {
-        releaseDragIfNeeded()
-        super.onDetachedFromWindow()
-    }
-}
-
 @Composable
 private fun HoldButton(
     label: String,
@@ -681,23 +619,35 @@ private fun HoldButton(
     radius: Dp = 16.dp,
 ) {
     val hf = LocalHapticFeedback.current
+    val latestOnDown = rememberUpdatedState(onDown)
+    val latestOnUp = rememberUpdatedState(onUp)
     var pressed by remember { mutableStateOf(false) }
     Box(
         modifier
             .clip(RoundedCornerShape(radius))
             .background(if (pressed) Accent else SurfClick)
             .pointerInput(Unit) {
-                detectTapGestures(onPress = {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
                     pressed = true
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onDown()
+                    latestOnDown.value()
                     try {
-                        tryAwaitRelease()
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) {
+                                ch.consume()
+                                break
+                            }
+                            ch.consume()
+                        }
                     } finally {
                         pressed = false
-                        onUp()
+                        latestOnUp.value()
                     }
-                })
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -782,7 +732,7 @@ private fun LiveInputBox(state: LiveKeyboardState, compact: Boolean, modifier: M
         value = state.tf,
         onValueChange = { state.onChange(it) },
         modifier = modifier
-            .height(if (compact) 42.dp else 44.dp)
+            .height(if (compact) 38.dp else 44.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(Surf)
             .border(1.dp, Surf2, RoundedCornerShape(12.dp))
@@ -806,7 +756,7 @@ private fun LiveInputBox(state: LiveKeyboardState, compact: Boolean, modifier: M
 
 @Composable
 private fun LiveModifiersRow(state: LiveKeyboardState, compact: Boolean) {
-    val h = if (compact) 38.dp else 40.dp
+    val h = if (compact) 34.dp else 40.dp
     LazyRow(horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 7.dp)) {
         item { KeyModChip("Ctrl", state.ctrl, h) { state.ctrl = !state.ctrl } }
         item { KeyModChip("Alt", state.alt, h) { state.alt = !state.alt } }
@@ -876,7 +826,7 @@ internal fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false, onClo
             if (onClose != null) {
                 Box(
                     Modifier
-                        .height(if (compact) 42.dp else 44.dp)
+                        .height(if (compact) 38.dp else 44.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Surf2)
                         .clickable(onClick = onClose)

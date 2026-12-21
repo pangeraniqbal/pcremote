@@ -316,13 +316,13 @@ sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(400, 586);
+        ClientSize = new Size(412, 672);
         Font = new Font("Segoe UI", 9.5f);
         DoubleBuffered = true;
 
         var root = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(18, 16, 18, 16), BackColor = Bg,
+            Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(18, 16, 18, 18), BackColor = Bg,
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -335,7 +335,7 @@ sealed class MainForm : Form
         }
 
         // ---- Header V2
-        var head = new Panel { Size = new Size(364, 52), BackColor = Bg };
+        var head = new Panel { Size = new Size(376, 60), BackColor = Bg };
         var titleLbl = new Label
         {
             Text = "PC Remote", AutoSize = true, Location = new Point(0, 0),
@@ -343,14 +343,14 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v21.0", AutoSize = false, Size = new Size(64, 24), Location = new Point(300, 4),
+            Text = "v22.1", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
         };
         status.AutoSize = false;
-        status.Size = new Size(362, 20);
-        status.Location = new Point(1, 31);
+        status.Size = new Size(374, 24);
+        status.Location = new Point(1, 36);
         status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         status.AutoEllipsis = true;
         status.Font = new Font("Segoe UI Semibold", 9f);
@@ -359,7 +359,7 @@ sealed class MainForm : Form
         AddRow(head);
 
         // ---- Card 1: Unified PIN + IP Link + Tampilkan QR / PIN baru
-        var pinCard = new RoundedPanel { Size = new Size(364, 140), FillColor = Panel, Radius = 16 };
+        var pinCard = new RoundedPanel { Size = new Size(376, 156), FillColor = Panel, Radius = 16 };
         var pinCap = new Label
         {
             Text = "PIN untuk HP", AutoSize = true, Location = new Point(16, 12),
@@ -367,13 +367,13 @@ sealed class MainForm : Form
         };
         pinLabel.AutoSize = true;
         pinLabel.Location = new Point(14, 30);
-        pinLabel.Font = new Font("Consolas", 23f, FontStyle.Bold);
+        pinLabel.Font = new Font("Consolas", 22f, FontStyle.Bold);
         pinLabel.ForeColor = Ink;
         pinLabel.BackColor = Panel;
 
         addrLink.AutoSize = false;
-        addrLink.Size = new Size(332, 20);
-        addrLink.Location = new Point(16, 68);
+        addrLink.Size = new Size(344, 24);
+        addrLink.Location = new Point(16, 74);
         addrLink.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         addrLink.AutoEllipsis = true;
         addrLink.Font = new Font("Segoe UI Semibold", 9f);
@@ -384,7 +384,7 @@ sealed class MainForm : Form
 
         var qrBtn = new PillButton("Tampilkan QR")
         {
-            Size = new Size(162, 38), Location = new Point(16, 92),
+            Size = new Size(167, 38), Location = new Point(16, 104),
             FillColor = Accent, HoverColor = AccentHover, TextColor = Ink, Radius = 12,
         };
         tip.SetToolTip(qrBtn, "Tampilkan kode QR untuk dipindai dari PC Remote di HP");
@@ -392,25 +392,36 @@ sealed class MainForm : Form
 
         var newPinBtn = new PillButton("PIN baru")
         {
-            Size = new Size(162, 38), Location = new Point(186, 92),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Size = new Size(167, 38), Location = new Point(193, 104),
             FillColor = Surf2, HoverColor = Color.FromArgb(62, 62, 66), TextColor = Ink, Radius = 12,
         };
         newPinBtn.Click += (_, _) => pin.Regenerate();
+
+        void LayoutPinButtons()
+        {
+            int pad = (int)Math.Round(16 * DeviceDpi / 96f);
+            int gap = (int)Math.Round(10 * DeviceDpi / 96f);
+            int w = Math.Max(60, (pinCard.ClientSize.Width - pad * 2 - gap) / 2);
+            qrBtn.Left = pad;
+            qrBtn.Width = w;
+            newPinBtn.Left = pad + w + gap;
+            newPinBtn.Width = pinCard.ClientSize.Width - pad - newPinBtn.Left;
+        }
+        pinCard.Resize += (_, _) => LayoutPinButtons();
 
         pinCard.Controls.AddRange(new Control[] { pinCap, pinLabel, addrLink, qrBtn, newPinBtn });
         AddRow(pinCard, 10);
 
         // ---- Card 2: Perangkat (Grouped List + Empty State + Hapus perangkat)
-        var devHdr = new Panel { Size = new Size(364, 20), BackColor = Bg };
+        var devHdr = new Panel { Size = new Size(376, 22), BackColor = Bg };
         devHdr.Controls.Add(new Label
         {
-            Text = "Perangkat", AutoSize = true, Location = new Point(4, 1),
+            Text = "Perangkat", AutoSize = true, Location = new Point(4, 2),
             ForeColor = Muted, Font = new Font("Segoe UI Semibold", 8.8f), BackColor = Bg,
         });
         devCount.AutoSize = false;
         devCount.Size = new Size(64, 18);
-        devCount.Location = new Point(296, 1);
+        devCount.Location = new Point(308, 2);
         devCount.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         devCount.TextAlign = ContentAlignment.MiddleRight;
         devCount.Font = new Font("Segoe UI Semibold", 8.5f);
@@ -419,9 +430,9 @@ sealed class MainForm : Form
         devHdr.Controls.Add(devCount);
         AddRow(devHdr, 12);
 
-        var devCard = new RoundedPanel { Size = new Size(364, 146), FillColor = Panel, Radius = 16 };
+        var devCard = new RoundedPanel { Size = new Size(376, 152), FillColor = Panel, Radius = 16 };
         list.Location = new Point(8, 8);
-        list.Size = new Size(348, 92);
+        list.Size = new Size(360, 96);
         list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         list.BackColor = Panel;
         list.ForeColor = Ink;
@@ -434,8 +445,8 @@ sealed class MainForm : Form
 
         emptyTitle.Text = "Belum ada HP terhubung";
         emptyTitle.AutoSize = false;
-        emptyTitle.Size = new Size(332, 24);
-        emptyTitle.Location = new Point(16, 46);
+        emptyTitle.Size = new Size(344, 24);
+        emptyTitle.Location = new Point(16, 48);
         emptyTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         emptyTitle.TextAlign = ContentAlignment.MiddleCenter;
         emptyTitle.ForeColor = Ink;
@@ -444,16 +455,16 @@ sealed class MainForm : Form
 
         emptySub.Text = "Pindai QR atau masukkan PIN di HP";
         emptySub.AutoSize = false;
-        emptySub.Size = new Size(332, 20);
-        emptySub.Location = new Point(16, 72);
+        emptySub.Size = new Size(344, 22);
+        emptySub.Location = new Point(16, 74);
         emptySub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         emptySub.TextAlign = ContentAlignment.MiddleCenter;
         emptySub.ForeColor = Muted;
         emptySub.BackColor = Panel;
         emptySub.Font = new Font("Segoe UI", 8.6f);
 
-        removeRow.Location = new Point(8, 102);
-        removeRow.Size = new Size(348, 38);
+        removeRow.Location = new Point(8, 106);
+        removeRow.Size = new Size(360, 40);
         removeRow.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         removeRow.TextColor = Danger;
         removeRow.Font = new Font("Segoe UI Semibold", 9.3f);
@@ -465,23 +476,28 @@ sealed class MainForm : Form
         AddRow(devCard, 6);
 
         // ---- Card 3: Pengaturan (iOS Grouped 4-Row Card)
-        var setHdr = new Panel { Size = new Size(364, 20), BackColor = Bg };
+        var setHdr = new Panel { Size = new Size(376, 22), BackColor = Bg };
         setHdr.Controls.Add(new Label
         {
-            Text = "Pengaturan", AutoSize = true, Location = new Point(4, 1),
+            Text = "Pengaturan", AutoSize = true, Location = new Point(4, 2),
             ForeColor = Muted, Font = new Font("Segoe UI Semibold", 8.8f), BackColor = Bg,
         });
         AddRow(setHdr, 12);
 
-        var setCard = new RoundedPanel { Size = new Size(364, 166), FillColor = Panel, Radius = 16 };
+        var setCard = new RoundedPanel { Size = new Size(376, 174), FillColor = Panel, Radius = 16 };
 
-        var autoRow = new Panel { Location = new Point(6, 4), Size = new Size(352, 39), BackColor = Panel };
+        var autoRow = new Panel
+        {
+            Location = new Point(6, 6), Size = new Size(364, 40),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            BackColor = Panel,
+        };
         var autoLbl = new Label
         {
             Text = "Mulai otomatis", AutoSize = true, Location = new Point(10, 10),
             ForeColor = Ink, BackColor = Panel, Font = new Font("Segoe UI", 9.5f), Cursor = Cursors.Hand,
         };
-        auto.Location = new Point(294, 7);
+        auto.Location = new Point(306, 7);
         auto.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         bool autoOn = IsAutoStart();
         if (autoOn) SetAutoStart(true);
@@ -493,7 +509,7 @@ sealed class MainForm : Form
         bool elevated = IsElevated();
         var adminRow = new GroupedRowButton("Mode Admin")
         {
-            Location = new Point(6, 43), Size = new Size(352, 39),
+            Location = new Point(6, 46), Size = new Size(364, 40),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
             RightText = elevated ? "Aktif ✓" : "›",
             RightTextColor = elevated ? Good : Muted,
@@ -506,13 +522,13 @@ sealed class MainForm : Form
 
         var fwRow = new GroupedRowButton("Izinkan di Firewall")
         {
-            Location = new Point(6, 82), Size = new Size(352, 39),
+            Location = new Point(6, 86), Size = new Size(364, 40),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
         };
         fwRow.Click += (_, _) => AllowFirewall();
 
-        refreshNetRow.Location = new Point(6, 121);
-        refreshNetRow.Size = new Size(352, 39);
+        refreshNetRow.Location = new Point(6, 126);
+        refreshNetRow.Size = new Size(364, 40);
         refreshNetRow.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         refreshNetRow.Click += (_, _) => RefreshNetwork();
 
@@ -521,11 +537,41 @@ sealed class MainForm : Form
 
         Controls.Add(root);
         ResumeLayout(true);
+        LayoutPinButtons();
         list.ItemHeight = (int)Math.Round(36 * DeviceDpi / 96f);
+
+        // Pastikan tinggi jendela & elemen dalam kartu selalu cukup di segala skala DPI / Text Size agar tidak pernah terpotong
+        void EnsureFitHeight()
+        {
+            float scale = DeviceDpi / 96f;
+            int minStatusTop = titleLbl.Bottom + (int)Math.Round(2 * scale);
+            if (status.Top < minStatusTop) status.Top = minStatusTop;
+            int needHeadH = status.Bottom + (int)Math.Round(2 * scale);
+            if (head.Height < needHeadH) head.Height = needHeadH;
+
+            int minAddrTop = pinLabel.Bottom + (int)Math.Round(4 * scale);
+            if (addrLink.Top < minAddrTop) addrLink.Top = minAddrTop;
+            int minBtnTop = addrLink.Bottom + (int)Math.Round(6 * scale);
+            if (qrBtn.Top < minBtnTop) { qrBtn.Top = minBtnTop; newPinBtn.Top = minBtnTop; }
+            int needPinH = qrBtn.Bottom + (int)Math.Round(14 * scale);
+            if (pinCard.Height < needPinH) pinCard.Height = needPinH;
+
+            int needSetH = refreshNetRow.Bottom + (int)Math.Round(8 * scale);
+            if (setCard.Height < needSetH) setCard.Height = needSetH;
+
+            root.PerformLayout();
+            int prefH = Math.Max(
+                root.GetPreferredSize(new Size(ClientSize.Width, 0)).Height,
+                setCard.Bottom + root.Padding.Bottom + (int)Math.Round(4 * scale));
+            if (prefH > ClientSize.Height) ClientSize = new Size(ClientSize.Width, prefH);
+            LayoutPinButtons();
+        }
+        Load += (_, _) => EnsureFitHeight();
+        DpiChanged += (_, _) => EnsureFitHeight();
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "PC Remote v21.0";
+        tray.Text = "PC Remote v22.1";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -742,7 +788,7 @@ sealed class MainForm : Form
             ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Siap, menunggu HP";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v21.0";
+        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v22.1";
         trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 
@@ -958,14 +1004,14 @@ sealed class QrPairForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(300, 412);
+        ClientSize = new Size(308, 424);
         Font = new Font("Segoe UI", 9.5f);
         DoubleBuffered = true;
 
         var qrCard = new RoundedPanel
         {
             Size = new Size(244, 244),
-            Location = new Point(28, 20),
+            Location = new Point(32, 20),
             FillColor = Color.White,
             Radius = 18,
         };
@@ -976,7 +1022,7 @@ sealed class QrPairForm : Form
         qrCard.Controls.Add(pic);
 
         pinLbl.AutoSize = false;
-        pinLbl.Size = new Size(264, 36);
+        pinLbl.Size = new Size(272, 38);
         pinLbl.Location = new Point(18, 276);
         pinLbl.TextAlign = ContentAlignment.MiddleCenter;
         pinLbl.Font = new Font("Consolas", 21f, FontStyle.Bold);
@@ -984,8 +1030,8 @@ sealed class QrPairForm : Form
         pinLbl.BackColor = Bg;
 
         infoLbl.AutoSize = false;
-        infoLbl.Size = new Size(264, 22);
-        infoLbl.Location = new Point(18, 314);
+        infoLbl.Size = new Size(272, 24);
+        infoLbl.Location = new Point(18, 318);
         infoLbl.TextAlign = ContentAlignment.MiddleCenter;
         infoLbl.AutoEllipsis = true;
         infoLbl.Font = new Font("Segoe UI", 8.8f);
@@ -994,8 +1040,8 @@ sealed class QrPairForm : Form
 
         var newPinBtn = new PillButton("PIN baru")
         {
-            Size = new Size(117, 40),
-            Location = new Point(28, 350),
+            Size = new Size(117, 42),
+            Location = new Point(32, 356),
             FillColor = Surf2,
             HoverColor = Color.FromArgb(62, 62, 66),
             TextColor = Ink,
@@ -1005,8 +1051,8 @@ sealed class QrPairForm : Form
 
         var doneBtn = new PillButton("Selesai")
         {
-            Size = new Size(117, 40),
-            Location = new Point(155, 350),
+            Size = new Size(117, 42),
+            Location = new Point(159, 356),
             FillColor = Accent,
             HoverColor = AccentHover,
             TextColor = Ink,
@@ -1015,6 +1061,11 @@ sealed class QrPairForm : Form
         doneBtn.Click += (_, _) => Close();
 
         Controls.AddRange(new Control[] { qrCard, pinLbl, infoLbl, newPinBtn, doneBtn });
+        Load += (_, _) =>
+        {
+            int needH = doneBtn.Bottom + (int)Math.Round(20 * DeviceDpi / 96f);
+            if (needH > ClientSize.Height) ClientSize = new Size(ClientSize.Width, needH);
+        };
     }
 
     protected override void OnHandleCreated(EventArgs e)

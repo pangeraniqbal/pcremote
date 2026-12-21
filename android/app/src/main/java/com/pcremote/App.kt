@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -72,6 +73,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -128,6 +130,7 @@ private fun Context.findActivity(): Activity? {
 @Composable
 fun App() {
     val st by Core.conn.state.collectAsStateWithLifecycle()
+    val overlayHost = remember { OverlayHostState() }
     LaunchedEffect(st) {
         if (st is Conn.Unpaired) {
             Core.showSettings.value = false
@@ -136,13 +139,16 @@ fun App() {
             Core.screenFullscreen.value = false
         }
     }
-    Box(Modifier.fillMaxSize().background(Bg)) {
-        when (val s = st) {
-            is Conn.Boot -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Accent)
+    CompositionLocalProvider(LocalOverlayHost provides overlayHost) {
+        Box(Modifier.fillMaxSize().background(Bg)) {
+            when (val s = st) {
+                is Conn.Boot -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
+                is Conn.Unpaired -> PairScreen(s.reason)
+                else -> MainScreen()
             }
-            is Conn.Unpaired -> PairScreen(s.reason)
-            else -> MainScreen()
+            AppOverlayHost(overlayHost)
         }
     }
 }
@@ -623,7 +629,7 @@ private fun ScreenMonitorView(
                     }
                 }
 
-                // HUD kontrol pil mengambang V2 di pojok kanan atas
+                // HUD kontrol pil mengambang V2 di pojok kanan atas (adaptif Portrait & Landscape agar tidak terpotong)
                 AnimatedVisibility(
                     visible = showHud,
                     enter = fadeIn(),
@@ -633,19 +639,24 @@ private fun ScreenMonitorView(
                         .windowInsetsPadding(WindowInsets.displayCutout)
                         .padding(12.dp),
                 ) {
+                    val pillH = if (landscape) 42.dp else 36.dp
+                    val pillFs = if (landscape) 14.sp else 12.5.sp
+                    val pillPad = if (landscape) 12.dp else 9.dp
+                    val pillRad = if (landscape) 14.dp else 12.dp
                     Row(
                         Modifier
-                            .clip(RoundedCornerShape(26.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(Surf.copy(alpha = 0.94f))
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = if (landscape) 6.dp else 5.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // Mode: Pad vs Sentuh
                         Row(
                             Modifier
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .height(pillH)
+                                .clip(RoundedCornerShape(pillRad))
                                 .background(if (directTouch) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -653,20 +664,24 @@ private fun ScreenMonitorView(
                                     hudTick++
                                     Core.toasts.tryEmit(if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad")
                                 }
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = pillPad),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
                                 Icons.Default.TouchApp,
                                 contentDescription = if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad",
                                 tint = Ink,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
                             )
                             Text(
-                                if (directTouch) "Mode: Sentuh" else "Mode: Pad",
+                                if (landscape) {
+                                    if (directTouch) "Mode: Sentuh" else "Mode: Pad"
+                                } else {
+                                    if (directTouch) "Sentuh" else "Pad"
+                                },
                                 color = Ink,
-                                fontSize = 14.sp,
+                                fontSize = pillFs,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
@@ -674,55 +689,57 @@ private fun ScreenMonitorView(
                         // Keyboard
                         Row(
                             Modifier
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .height(pillH)
+                                .clip(RoundedCornerShape(pillRad))
                                 .background(if (showKb) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showKb = !showKb
                                     hudTick++
                                 }
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = pillPad),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
                                 Icons.Default.Keyboard,
                                 contentDescription = "Keyboard",
                                 tint = Ink,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
                             )
-                            Text(
-                                "Keyboard",
-                                color = Ink,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
+                            if (landscape) {
+                                Text(
+                                    "Keyboard",
+                                    color = Ink,
+                                    fontSize = pillFs,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                         if (scale > 1.02f) {
                             Row(
                                 Modifier
-                                    .height(42.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .height(pillH)
+                                    .clip(RoundedCornerShape(pillRad))
                                     .background(Surf2)
                                     .clickable {
                                         scale = 1f
                                         offset = Offset.Zero
                                         hudTick++
                                     }
-                                    .padding(horizontal = 10.dp),
+                                    .padding(horizontal = if (landscape) 10.dp else 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(16.dp))
-                                Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(15.dp))
+                                Text("${"%.1f".format(scale)}×", color = Ink, fontSize = if (landscape) 13.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
                         Box(
                             Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .size(pillH)
+                                .clip(RoundedCornerShape(pillRad))
                                 .background(if (cropFill) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -737,26 +754,26 @@ private fun ScreenMonitorView(
                                 Icons.Default.AspectRatio,
                                 contentDescription = if (cropFill) "Pas layar" else "Penuhi layar",
                                 tint = Ink,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
                             )
                         }
                         Box(
                             Modifier
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .height(pillH)
+                                .clip(RoundedCornerShape(pillRad))
                                 .background(Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showKb = false
                                     Core.screenFullscreen.value = false
                                 }
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = if (landscape) 14.dp else 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 "Keluar",
                                 color = Danger,
-                                fontSize = 14.sp,
+                                fontSize = pillFs,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
@@ -764,7 +781,7 @@ private fun ScreenMonitorView(
                     }
                 }
 
-                // Dock Keyboard mengambang V2 di bagian bawah layar penuh (#121214 tepat di atas IME)
+                // Dock Keyboard mengambang V2 di bagian bawah layar penuh (#121214 tepat di atas IME / nav bar)
                 if (showKb) {
                     Column(
                         Modifier
@@ -772,7 +789,11 @@ private fun ScreenMonitorView(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                             .background(NavBg.copy(alpha = 0.96f))
-                            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)))
+                            .windowInsetsPadding(
+                                WindowInsets.ime
+                                    .union(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                                    .union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                            )
                             .pointerInput(Unit) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = true)
@@ -1167,9 +1188,9 @@ private fun MainScreen() {
                 }
                 val screenH = LocalConfiguration.current.screenHeightDp
                 val portraitScreenMax = if (hideNav) {
-                    if (screenH >= 800) 196.dp else 148.dp
+                    if (screenH >= 800) 180.dp else 140.dp
                 } else {
-                    if (screenH >= 800) 216.dp else 184.dp
+                    if (screenH >= 800) 204.dp else 168.dp
                 }
                 Column(mod) {
                     if (screenOn) {
@@ -1231,7 +1252,7 @@ private fun TopBar(
         Modifier
             .fillMaxWidth()
             .let { if (sides != null) it.windowInsetsPadding(WindowInsets.safeDrawing.only(sides)) else it }
-            .height(if (padTyping) 44.dp else 56.dp)
+            .height(if (padTyping) 38.dp else if (narrow) 50.dp else 54.dp)
             .padding(horizontal = if (padTyping) 4.dp else if (narrow) 14.dp else 16.dp)
     } else {
         Modifier
@@ -1241,20 +1262,21 @@ private fun TopBar(
     }
 
     val btnSize = when {
-        padTyping -> 36.dp
-        narrow -> 40.dp
+        padTyping -> 32.dp
+        narrow -> 38.dp
         else -> 44.dp
     }
     val btnIcon = when {
-        padTyping -> 18.dp
-        narrow -> 20.dp
+        padTyping -> 16.dp
+        narrow -> 19.dp
         else -> 22.dp
     }
-    val btnGap = if (padTyping) 8.dp else 10.dp
+    val btnGap = if (padTyping) 6.dp else if (narrow) 8.dp else 10.dp
     val titleSize = when {
-        padTyping -> 22.sp
-        compact -> 26.sp
-        else -> 30.sp
+        padTyping -> 19.sp
+        narrow -> 23.sp
+        compact -> 25.sp
+        else -> 29.sp
     }
 
     val statusColor = when (st) {

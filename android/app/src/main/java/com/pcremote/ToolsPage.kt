@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -439,49 +440,41 @@ private fun AppsDeckTab() {
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
 
-    // Deteksi aplikasi 100% otomatis di belakang layar (banner informatif read-only tanpa tombol ganti manual)
+    // Deteksi aplikasi 100% otomatis di belakang layar tanpa banner status agar UI bersih
     val curDeck = detectDeck(activeApp)
     val micOff = audio.mic == "off"
     val cols = if (wide) 4 else 2
     val gap = if (narrow) 7.dp else if (compact) 8.dp else 10.dp
-
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
-        // Banner konteks Deck V2 (#141A24 + border biru halus, read-only)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(if (narrow) 34.dp else 38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(DeckBannerBg)
-                .border(1.dp, DeckBannerBorder, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(Good))
-            Text(
-                "Otomatis · ${curDeck.title}",
-                color = Ink,
-                fontSize = if (narrow) 12.sp else 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "${curDeck.acts.size} aksi",
-                color = Muted,
-                fontSize = if (narrow) 11.sp else 12.sp,
-                maxLines = 1,
-            )
+    val rowCount = remember(curDeck.id, cols) {
+        var r = 1
+        var used = 0
+        for (a in curDeck.acts) {
+            val sp = a.span.coerceAtMost(cols)
+            if (used + sp > cols) {
+                r++
+                used = sp
+            } else {
+                used += sp
+            }
         }
+        r.coerceAtLeast(1)
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val minRowH = when {
+            narrow -> 56.dp
+            compact -> 64.dp
+            else -> 76.dp
+        }
+        val maxRowH = if (wide) 128.dp else 136.dp
+        val tileH = ((maxHeight - gap * (rowCount - 1) - 4.dp) / rowCount).coerceIn(minRowH, maxRowH)
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols),
             horizontalArrangement = Arrangement.spacedBy(gap),
             verticalArrangement = Arrangement.spacedBy(gap),
             contentPadding = PaddingValues(bottom = 4.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.fillMaxSize(),
         ) {
             items(
                 items = curDeck.acts,
@@ -489,21 +482,15 @@ private fun AppsDeckTab() {
                 span = { GridItemSpan(it.span.coerceAtMost(cols)) },
             ) { a ->
                 val isMic = a.cmd == "mic.toggle"
-                val shortcutSub = when {
+                val subLabel = when {
                     isMic -> if (micOff) "Mati" else "Aktif"
-                    !a.hint.isNullOrBlank() -> "${a.hint} · ${comboText(a.mods, a.key)}"
-                    a.key.isNotBlank() -> comboText(a.mods, a.key)
+                    !a.hint.isNullOrBlank() -> a.hint
                     else -> null
-                }
-                val tileH = when {
-                    narrow -> 68.dp
-                    compact -> 78.dp
-                    else -> 92.dp
                 }
                 DeckKeycap(
                     label = if (isMic && micOff) "Mic Mati" else a.label,
                     icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
-                    sub = shortcutSub,
+                    sub = subLabel,
                     modifier = Modifier.height(tileH),
                     active = isMic && micOff,
                     primary = a.primary,
@@ -609,7 +596,7 @@ private fun ShortcutsTab() {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(if (narrow) 40.dp else if (compact) 44.dp else 50.dp)
+                .height(if (narrow) 36.dp else if (compact) 44.dp else 50.dp)
                 .clip(RoundedCornerShape(cardRad))
                 .background(Surf)
                 .clickable {
@@ -624,7 +611,7 @@ private fun ShortcutsTab() {
             Text(
                 "Tutup aplikasi aktif",
                 color = Danger,
-                fontSize = if (narrow) 13.sp else 14.5.sp,
+                fontSize = if (narrow) 12.5.sp else 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
@@ -633,21 +620,21 @@ private fun ShortcutsTab() {
 
     val navGridBlock: @Composable (Modifier) -> Unit = { mod ->
         if (!showDpad) {
-            // 2×2 WinGrid V2 (806:5914)
+            // 2×2 WinGrid V2 bersih tanpa label kombinasi tombol
             Column(mod.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    NavWinCard("Ganti window", "Alt + Tab", Icons.Default.FlipToFront, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                    NavWinCard("Ganti window", Icons.Default.FlipToFront, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                         Core.conn.combo("Tab", "alt")
                     }
-                    NavWinCard("Ganti tab", "Ctrl + Tab", Icons.Default.Tab, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                    NavWinCard("Ganti tab", Icons.Default.Tab, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                         Core.conn.combo("Tab", "ctrl")
                     }
                 }
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    NavWinCard("Semua window", "Win + Tab", Icons.Default.Dashboard, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                    NavWinCard("Semua window", Icons.Default.Dashboard, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                         Core.conn.combo("Tab", "win")
                     }
-                    NavWinCard("Desktop", "Win + D", Icons.Default.DesktopWindows, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                    NavWinCard("Desktop", Icons.Default.DesktopWindows, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                         Core.conn.combo("D", "win")
                     }
                 }
@@ -704,9 +691,9 @@ private fun ShortcutsTab() {
     } else {
         // Portrait, Portrait + Layar, dan Landscape + Layar
         val miniRowH = when {
-            narrow -> if (showDpad) 48.dp else 54.dp
-            compact -> if (showDpad) 54.dp else 62.dp
-            else -> if (showDpad) 66.dp else 76.dp
+            narrow -> if (showDpad) 44.dp else 52.dp
+            compact -> if (showDpad) 52.dp else 62.dp
+            else -> if (showDpad) 64.dp else 76.dp
         }
         Column(
             Modifier.fillMaxSize(),
@@ -810,7 +797,6 @@ private fun ShortcutMiniTile(
 @Composable
 private fun NavWinCard(
     label: String,
-    shortcut: String,
     icon: ImageVector,
     compact: Boolean,
     radius: Dp,
@@ -830,12 +816,17 @@ private fun NavWinCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = Ink, modifier = Modifier.size(if (compact) 19.dp else 23.dp))
-        Spacer(Modifier.height(if (compact) 3.dp else 5.dp))
-        Text(label, color = Ink, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!compact) {
-            Text(shortcut, color = Muted, fontSize = 11.5.sp, maxLines = 1)
-        }
+        Icon(icon, null, tint = Ink, modifier = Modifier.size(if (compact) 19.dp else 24.dp))
+        Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+        Text(
+            label,
+            color = Ink,
+            fontSize = if (compact) 12.sp else 14.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -858,17 +849,17 @@ private fun DpadCell(
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(4.dp),
+            .padding(if (compact) 2.dp else 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, label, tint = Ink, modifier = Modifier.size(if (compact) 17.dp else 21.dp))
+        Icon(icon, label, tint = Ink, modifier = Modifier.size(if (compact) 16.dp else 21.dp))
         if (!compact || primary) {
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(if (compact) 1.dp else 2.dp))
             Text(
                 label,
                 color = Ink,
-                fontSize = if (compact) 10.5.sp else 12.sp,
+                fontSize = if (compact) 9.5.sp else 12.sp,
                 fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -911,8 +902,7 @@ private fun CustomHotkeysSheet(
     onDismiss: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
-    val landscape = isLandscape()
-    V2BottomSheet(onDismiss = onDismiss) {
+    V2BottomSheet(onDismiss = onDismiss, scrollable = false) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Hotkey kustom", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             if (keys.isEmpty()) {
@@ -930,7 +920,8 @@ private fun CustomHotkeysSheet(
                 LazyColumn(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = if (landscape) 180.dp else 320.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(max = 360.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Surf),
                 ) {

@@ -96,7 +96,7 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
         onDispose { c.watchMixer(false) }
     }
 
-    V2BottomSheet(onDismiss = onDismiss) {
+    V2BottomSheet(onDismiss = onDismiss, scrollable = false) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Volume aplikasi", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             if (items.isEmpty()) {
@@ -112,7 +112,10 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
                 }
             } else {
                 LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = if (landscape) 200.dp else 380.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(items, key = { "${it.name}_${it.devId}" }) { m ->
@@ -845,7 +848,7 @@ fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (() -> Un
 
     V2BottomSheet(onDismiss = onDismiss) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(if (initial == null) "Hotkey baru" else "Ubah hotkey", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)

@@ -93,7 +93,6 @@ import kotlin.math.roundToInt
 
 private const val PAGE_COLS = 3
 private const val PAGE_ROWS = 3
-private const val PAGE_SIZE = PAGE_COLS * PAGE_ROWS // 9 sel per slide (8 item + ubin + Tambah)
 private val APP_QUICK_FOLDERS = listOf("Kerja", "Coding", "Desain", "Media", "Gaming")
 
 private val iconBmpCache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
@@ -160,7 +159,7 @@ private fun PageDots(count: Int, current: Int, modifier: Modifier = Modifier) {
 }
 
 /**
- * Grid 3×3 V2 dengan ubin "+ Tambah" di sel terakhir + drag-and-drop lintas slide saat mode susun.
+ * Grid adaptif V2 (3×3 normal atau 3×2 saat panel sempit Landscape+Layar) dengan ubin "+ Tambah" di sel terakhir + drag-and-drop lintas slide.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -170,6 +169,7 @@ private fun <T> PagedLauncherGrid(
     pagerState: PagerState,
     reordering: Boolean,
     modifier: Modifier = Modifier,
+    rows: Int = PAGE_ROWS,
     gap: Dp = 10.dp,
     tileRadius: Dp = 20.dp,
     onTap: (T) -> Unit,
@@ -186,14 +186,17 @@ private fun <T> PagedLauncherGrid(
     var fingerPos by remember { mutableStateOf(Offset.Zero) }
     var edgeDir by remember { mutableIntStateOf(0) }
 
+    val safeRows = rows.coerceIn(1, PAGE_ROWS)
+    val pageSize = PAGE_COLS * safeRows
     val shown = if (draggingKey != null) working else items
     val totalSlots = if (reordering) shown.size else shown.size + 1
-    val pageCount = maxOf(1, (totalSlots + PAGE_SIZE - 1) / PAGE_SIZE)
+    val pageCount = maxOf(1, (totalSlots + pageSize - 1) / pageSize)
 
     val latestItems = rememberUpdatedState(items)
     val latestKeyOf = rememberUpdatedState(keyOf)
     val latestOnReorder = rememberUpdatedState(onReorder)
     val latestPageCount = rememberUpdatedState(pageCount)
+    val latestRows = rememberUpdatedState(safeRows)
 
     LaunchedEffect(reordering) {
         if (!reordering) {
@@ -209,7 +212,7 @@ private fun <T> PagedLauncherGrid(
     }
 
     // Pindah slide otomatis saat menyeret tombol ke tepi kiri/kanan pada mode susun
-    LaunchedEffect(draggingKey, edgeDir) {
+    LaunchedEffect(draggingKey, edgeDir, pageSize) {
         val dKey = draggingKey ?: return@LaunchedEffect
         if (edgeDir == 0) return@LaunchedEffect
         while (draggingKey == dKey && edgeDir != 0) {
@@ -219,12 +222,13 @@ private fun <T> PagedLauncherGrid(
             val maxPage = (latestPageCount.value - 1).coerceAtLeast(0)
             val next = (cur + edgeDir).coerceIn(0, maxPage)
             if (next == cur) break
+            val curPageSize = PAGE_COLS * latestRows.value
             val fromIdx = working.indexOfFirst { latestKeyOf.value(it) == dKey }
             if (fromIdx >= 0 && working.isNotEmpty()) {
                 val targetIdx = if (edgeDir > 0) {
-                    (next * PAGE_SIZE).coerceAtMost(working.lastIndex)
+                    (next * curPageSize).coerceAtMost(working.lastIndex)
                 } else {
-                    (next * PAGE_SIZE + PAGE_SIZE - 1).coerceAtMost(working.lastIndex)
+                    (next * curPageSize + curPageSize - 1).coerceAtMost(working.lastIndex)
                 }
                 if (targetIdx != fromIdx) {
                     val movedItem = working.removeAt(fromIdx)
@@ -244,9 +248,11 @@ private fun <T> PagedLauncherGrid(
                     val w = boxSize.width.toFloat()
                     val h = boxSize.height.toFloat()
                     if (w <= 0f || h <= 0f) return@detectDragGestures
+                    val rCnt = latestRows.value
+                    val pSz = PAGE_COLS * rCnt
                     val col = (startOffset.x / (w / PAGE_COLS)).toInt().coerceIn(0, PAGE_COLS - 1)
-                    val row = (startOffset.y / (h / PAGE_ROWS)).toInt().coerceIn(0, PAGE_ROWS - 1)
-                    val idx = pagerState.currentPage * PAGE_SIZE + row * PAGE_COLS + col
+                    val row = (startOffset.y / (h / rCnt)).toInt().coerceIn(0, rCnt - 1)
+                    val idx = pagerState.currentPage * pSz + row * PAGE_COLS + col
                     val listNow = latestItems.value
                     if (idx !in listNow.indices) return@detectDragGestures
                     working.clear()
@@ -271,11 +277,13 @@ private fun <T> PagedLauncherGrid(
                         else -> 0
                     }
 
+                    val rCnt = latestRows.value
+                    val pSz = PAGE_COLS * rCnt
                     val col = (fingerPos.x / (w / PAGE_COLS)).toInt().coerceIn(0, PAGE_COLS - 1)
-                    val row = (fingerPos.y / (h / PAGE_ROWS)).toInt().coerceIn(0, PAGE_ROWS - 1)
+                    val row = (fingerPos.y / (h / rCnt)).toInt().coerceIn(0, rCnt - 1)
                     val fromIdx = working.indexOfFirst { latestKeyOf.value(it) == dKey }
                     if (fromIdx >= 0 && working.isNotEmpty()) {
-                        val targetIdx = (pagerState.currentPage * PAGE_SIZE + row * PAGE_COLS + col).coerceIn(0, working.lastIndex)
+                        val targetIdx = (pagerState.currentPage * pSz + row * PAGE_COLS + col).coerceIn(0, working.lastIndex)
                         if (targetIdx != fromIdx) {
                             val movedItem = working.removeAt(fromIdx)
                             working.add(targetIdx, movedItem)
@@ -315,12 +323,12 @@ private fun <T> PagedLauncherGrid(
             pageSpacing = 12.dp,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
-            val start = page * PAGE_SIZE
+            val start = page * pageSize
             Column(
                 Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-                for (r in 0 until PAGE_ROWS) {
+                for (r in 0 until safeRows) {
                     Row(
                         Modifier.weight(1f).fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(gap),
@@ -400,7 +408,7 @@ private fun <T> PagedLauncherGrid(
             if (ghost != null) {
                 val gapPx = with(density) { gap.toPx() }
                 val cellWpx = ((boxSize.width - gapPx * (PAGE_COLS - 1)) / PAGE_COLS).coerceAtLeast(1f)
-                val cellHpx = ((boxSize.height - gapPx * (PAGE_ROWS - 1)) / PAGE_ROWS).coerceAtLeast(1f)
+                val cellHpx = ((boxSize.height - gapPx * (safeRows - 1)) / safeRows).coerceAtLeast(1f)
                 val cellWdp = with(density) { cellWpx.toDp() }
                 val cellHdp = with(density) { cellHpx.toDp() }
                 Box(
@@ -625,10 +633,18 @@ fun AppsPage() {
         if (curMacroFolder.isEmpty()) macros else macros.filter { it.folder.trim().equals(curMacroFolder, ignoreCase = true) }
     }
 
+    val wide = isWideLayout()
+    val narrow = isNarrowPane()
+    val compact = isCompactChrome()
+    val gridRows = if (narrow) 2 else PAGE_ROWS
+    val pageSize = PAGE_COLS * gridRows
+    val gap = if (narrow) 7.dp else if (compact) 8.dp else 10.dp
+    val tileRadius = if (narrow) 14.dp else if (compact) 16.dp else 20.dp
+
     val appSlots = if (appReordering) visibleApps.size else visibleApps.size + 1
     val macroSlots = if (macroReordering) visibleMacros.size else visibleMacros.size + 1
-    val appPageCount = maxOf(1, (appSlots + PAGE_SIZE - 1) / PAGE_SIZE)
-    val macroPageCount = maxOf(1, (macroSlots + PAGE_SIZE - 1) / PAGE_SIZE)
+    val appPageCount = maxOf(1, (appSlots + pageSize - 1) / pageSize)
+    val macroPageCount = maxOf(1, (macroSlots + pageSize - 1) / pageSize)
     val appPager = rememberPagerState(initialPage = 0, pageCount = { appPageCount })
     val macroPager = rememberPagerState(initialPage = 0, pageCount = { macroPageCount })
 
@@ -637,7 +653,7 @@ fun AppsPage() {
     var prevMacrosFolder by remember { mutableStateOf(curMacroFolder) }
     var prevMacrosCount by remember { mutableIntStateOf(-1) }
 
-    LaunchedEffect(appsState != null, curAppFolder, visibleApps.size) {
+    LaunchedEffect(appsState != null, curAppFolder, visibleApps.size, pageSize) {
         if (appsState == null) return@LaunchedEffect
         when {
             curAppFolder != prevAppsFolder -> {
@@ -650,14 +666,14 @@ fun AppsPage() {
                 if (appPager.currentPage != 0) appPager.scrollToPage(0)
             }
             else -> {
-                if (visibleApps.size > prevAppsCount && visibleApps.size > PAGE_SIZE) {
-                    appPager.animateScrollToPage((visibleApps.size - 1) / PAGE_SIZE)
+                if (visibleApps.size > prevAppsCount && visibleApps.size > pageSize) {
+                    appPager.animateScrollToPage((visibleApps.size - 1) / pageSize)
                 }
                 prevAppsCount = visibleApps.size
             }
         }
     }
-    LaunchedEffect(macrosState != null, curMacroFolder, visibleMacros.size) {
+    LaunchedEffect(macrosState != null, curMacroFolder, visibleMacros.size, pageSize) {
         if (macrosState == null) return@LaunchedEffect
         when {
             curMacroFolder != prevMacrosFolder -> {
@@ -670,19 +686,13 @@ fun AppsPage() {
                 if (macroPager.currentPage != 0) macroPager.scrollToPage(0)
             }
             else -> {
-                if (visibleMacros.size > prevMacrosCount && visibleMacros.size > PAGE_SIZE) {
-                    macroPager.animateScrollToPage((visibleMacros.size - 1) / PAGE_SIZE)
+                if (visibleMacros.size > prevMacrosCount && visibleMacros.size > pageSize) {
+                    macroPager.animateScrollToPage((visibleMacros.size - 1) / pageSize)
                 }
                 prevMacrosCount = visibleMacros.size
             }
         }
     }
-
-    val wide = isWideLayout()
-    val narrow = isNarrowPane()
-    val compact = isCompactChrome()
-    val gap = if (narrow) 7.dp else if (compact) 8.dp else 10.dp
-    val tileRadius = if (narrow) 14.dp else if (compact) 16.dp else 20.dp
 
     val isAppsTab = activeTab == 0
     val curReordering = if (isAppsTab) appReordering else macroReordering
@@ -794,6 +804,7 @@ fun AppsPage() {
                 pagerState = appPager,
                 reordering = appReordering,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
+                rows = gridRows,
                 gap = gap,
                 tileRadius = tileRadius,
                 onTap = { a ->
@@ -834,6 +845,7 @@ fun AppsPage() {
                 pagerState = macroPager,
                 reordering = macroReordering,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
+                rows = gridRows,
                 gap = gap,
                 tileRadius = tileRadius,
                 onTap = { m ->
@@ -1254,11 +1266,10 @@ private fun MacroGridTile(macro: Macro, running: Boolean, wide: Boolean, compact
 fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss: () -> Unit) {
     val list by Core.conn.pcApps.collectAsStateWithLifecycle()
     val st by Core.conn.state.collectAsStateWithLifecycle()
-    val landscape = isLandscape()
     var q by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { Core.conn.requestApps() }
 
-    V2BottomSheet(onDismiss = onDismiss) {
+    V2BottomSheet(onDismiss = onDismiss, scrollable = false) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Aplikasi di PC", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             V2TextField(
@@ -1282,27 +1293,41 @@ fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss:
                     }
                 else -> {
                     val filtered = l.filter { it.name.contains(q, ignoreCase = true) }
-                    LazyColumn(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = if (landscape) 190.dp else 360.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Surf),
-                    ) {
-                        items(filtered, key = { it.id }) { a ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onPick(a) }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                AppIconBadge(a, size = 34.dp, fontSize = 14.sp)
-                                Text(a.name, color = Ink, fontSize = 14.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (a.id in selected) Icon(Icons.Default.Check, null, tint = Good, modifier = Modifier.size(20.dp))
+                    if (filtered.isEmpty()) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Surf)
+                                .padding(20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Tidak ada aplikasi yang cocok.", color = Muted, fontSize = 13.5.sp)
+                        }
+                    } else {
+                        LazyColumn(
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(max = 420.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Surf),
+                        ) {
+                            items(filtered, key = { it.id }) { a ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onPick(a) }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    AppIconBadge(a, size = 34.dp, fontSize = 14.sp)
+                                    Text(a.name, color = Ink, fontSize = 14.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (a.id in selected) Icon(Icons.Default.Check, null, tint = Good, modifier = Modifier.size(20.dp))
+                                }
+                                InsetDivider(startInset = 60.dp)
                             }
-                            InsetDivider(startInset = 60.dp)
                         }
                     }
                 }

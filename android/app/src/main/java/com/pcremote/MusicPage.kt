@@ -99,7 +99,7 @@ private val lyricsHttp = OkHttpClient.Builder()
     .readTimeout(5, TimeUnit.SECONDS)
     .build()
 
-private const val LYRICS_APP_UA = "PCRemote/21.0 (https://github.com/pcremote)"
+private const val LYRICS_APP_UA = "PCRemote/22.1 (https://github.com/pcremote)"
 private const val LYRICS_WEB_UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private val EXT_RX = Regex("(?i)\\.(mp3|flac|wav|m4a|ogg|aac|mp4|mkv|webm)$")
@@ -979,9 +979,9 @@ fun MusicPage() {
                 artworkOrLyricsCard(Modifier.weight(1f).fillMaxHeight())
                 Column(
                     Modifier.weight(1f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
                 ) {
-                    trackAndControls(false)
+                    trackAndControls(true)
                 }
             }
         } else if (compact) {

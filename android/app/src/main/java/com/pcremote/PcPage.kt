@@ -280,8 +280,9 @@ fun PcPage() {
                     color = Ink,
                     fontSize = if (narrow) 13.5.sp else 15.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (timerActive) {
                     val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
