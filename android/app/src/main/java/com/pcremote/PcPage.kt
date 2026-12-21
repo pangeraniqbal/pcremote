@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,20 +23,17 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Brightness6
-import androidx.compose.material.icons.filled.BrightnessHigh
-import androidx.compose.material.icons.filled.BrightnessLow
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,17 +45,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
+/**
+ * Halaman PC V2 — Unified Control Center:
+ * Kecerahan + Volume PC (+ Mixer Aplikasi), Wi-Fi & Bluetooth, Timer otomatis, dan Daya PC.
+ */
 @Composable
 fun PcPage() {
     val c = Core.conn
     val st by c.state.collectAsStateWithLifecycle()
     val sys by c.sys.collectAsStateWithLifecycle()
+    val a by c.audio.collectAsStateWithLifecycle()
+    val hf = LocalHapticFeedback.current
 
     LaunchedEffect(st) {
         if (st is Conn.Online) c.requestSys()
@@ -82,8 +89,23 @@ fun PcPage() {
 
     var confirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }  // aksi, judul, pesan
     var confirmWifiOff by remember { mutableStateOf(false) }
+    var showMixer by rememberSaveable { mutableStateOf(false) }
+
     var bdrag by remember { mutableStateOf<Float?>(null) }
     var lastBright by remember { mutableLongStateOf(0L) }
+
+    var vdrag by remember { mutableStateOf<Float?>(null) }
+    var vHoldUntil by remember { mutableLongStateOf(0L) }
+    var lastVol by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(vHoldUntil) {
+        if (vHoldUntil > 0L) {
+            val wait = (vHoldUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (wait > 0L) delay(wait)
+            vdrag = null
+            vHoldUntil = 0L
+        }
+    }
+    val volShown = if (vdrag != null && (SystemClock.elapsedRealtime() < vHoldUntil || vHoldUntil == 0L)) vdrag!! else a.vol.toFloat()
 
     val brightOk = sys.brightness >= 0
     val displayBright = (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()).toInt()
@@ -92,36 +114,34 @@ fun PcPage() {
     val wide = isWideLayout()
     val narrow = isNarrowPane()
     val compact = isCompactChrome()
-    val tileH = if (narrow) 72.dp else if (compact) 78.dp else 92.dp
 
-    val brightnessCard: @Composable (Modifier) -> Unit = { cardMod ->
+    // Kartu 1: Layar & Suara (Kecerahan + Volume PC + tombol bundar Mixer Aplikasi)
+    val displayAndSoundCard: @Composable (Boolean) -> Unit = { tight ->
+        val padH = if (narrow) 12.dp else if (tight) 14.dp else 16.dp
+        val padV = if (narrow) 10.dp else if (tight) 12.dp else 14.dp
         Column(
-            cardMod
+            Modifier
                 .fillMaxWidth()
-                .surfaceCard(18.dp)
-                .padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (narrow) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.Center,
+                .surfaceCard(if (narrow) 16.dp else 20.dp)
+                .padding(horizontal = padH, vertical = padV),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else if (tight) 10.dp else 12.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Brightness6, null, tint = Ink, modifier = Modifier.size(if (narrow) 18.dp else 19.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Kecerahan", color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                Text(
-                    when {
-                        brightOk -> "$displayBright%"
-                        !sys.loaded -> "…"
-                        else -> "–"
-                    },
-                    color = Muted, fontSize = if (narrow) 12.sp else 13.sp, fontWeight = FontWeight.Medium,
-                )
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(
-                    enabled = brightOk,
-                    modifier = Modifier.size(if (narrow) 30.dp else 34.dp),
-                    onClick = { c.setBrightness((displayBright - 10).coerceIn(0, 100)) },
-                ) {
-                    Icon(Icons.Default.BrightnessLow, "Kurangi kecerahan", tint = if (brightOk) Ink else Line, modifier = Modifier.size(20.dp))
+            // Kecerahan
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Brightness6, null, tint = if (brightOk) Ink else Muted, modifier = Modifier.size(if (narrow) 17.dp else 19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Kecerahan", color = Ink, fontSize = if (narrow) 13.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(
+                        when {
+                            brightOk -> "$displayBright%"
+                            !sys.loaded -> "…"
+                            else -> "–"
+                        },
+                        color = Muted,
+                        fontSize = if (narrow) 12.5.sp else 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
                 CleanSlider(
                     value = if (brightOk) (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()) else 0f,
@@ -139,26 +159,91 @@ fun PcPage() {
                     },
                     valueRange = 0f..100f,
                     enabled = brightOk,
-                    modifier = Modifier.weight(1f),
+                    slim = tight,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                IconButton(
-                    enabled = brightOk,
-                    modifier = Modifier.size(if (narrow) 30.dp else 34.dp),
-                    onClick = { c.setBrightness((displayBright + 10).coerceIn(0, 100)) },
-                ) {
-                    Icon(Icons.Default.BrightnessHigh, "Tambah kecerahan", tint = if (brightOk) Ink else Line, modifier = Modifier.size(20.dp))
+            }
+
+            InsetDivider(startInset = 0.dp)
+
+            // Volume PC + Tombol Mixer Aplikasi
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            contentDescription = "Mute volume PC",
+                            tint = if (a.muted) Danger else Ink,
+                            modifier = Modifier
+                                .size(if (narrow) 17.dp else 19.dp)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    c.toggleMute()
+                                },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Volume PC", color = Ink, fontSize = if (narrow) 13.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text(
+                            if (a.muted) "Bisu" else "${volShown.toInt()}%",
+                            color = if (a.muted) Danger else Muted,
+                            fontSize = if (narrow) 12.5.sp else 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    CleanSlider(
+                        value = volShown,
+                        onValueChange = {
+                            vdrag = it
+                            vHoldUntil = 0L
+                            val t = SystemClock.elapsedRealtime()
+                            if (t - lastVol > 50) {
+                                lastVol = t
+                                c.setVol(it.toInt())
+                            }
+                        },
+                        onValueChangeFinished = {
+                            vdrag?.let { c.setVol(it.toInt()) }
+                            vHoldUntil = SystemClock.elapsedRealtime() + 300L
+                        },
+                        valueRange = 0f..100f,
+                        slim = tight,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
+                V2IconCircleBtn(
+                    icon = Icons.Default.Tune,
+                    contentDescription = "Volume aplikasi",
+                    onClick = { showMixer = true },
+                    size = if (narrow) 36.dp else if (tight) 40.dp else 44.dp,
+                    iconSize = if (narrow) 18.dp else 20.dp,
+                    active = showMixer,
+                    bg = Surf2,
+                )
             }
         }
     }
 
-    val radioRow: @Composable (Modifier) -> Unit = { rowMod ->
-        Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Tile(
+    // Baris Konektivitas (Wi-Fi & Bluetooth — tanpa teks status, #0A6CDB saat aktif)
+    val connectivityRow: @Composable (Boolean) -> Unit = { tight ->
+        val h = when {
+            wide -> 62.dp
+            narrow -> 44.dp
+            tight -> 48.dp
+            else -> 54.dp
+        }
+        val rad = if (narrow) 14.dp else 16.dp
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
+            ConnectivityPillBtn(
                 label = "Wi-Fi",
                 icon = if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
-                modifier = Modifier.fillMaxHeight().weight(1f),
                 active = wifiOn,
+                compact = narrow,
+                modifier = Modifier.weight(1f).height(h),
+                radius = rad,
             ) {
                 when {
                     sys.wifi == "none" -> Core.toasts.tryEmit("Wi-Fi tidak tersedia di PC")
@@ -166,11 +251,13 @@ fun PcPage() {
                     else -> c.toggleWifi()
                 }
             }
-            Tile(
+            ConnectivityPillBtn(
                 label = "Bluetooth",
                 icon = if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
-                modifier = Modifier.fillMaxHeight().weight(1f),
                 active = btOn,
+                compact = narrow,
+                modifier = Modifier.weight(1f).height(h),
+                radius = rad,
             ) {
                 if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
                 else c.toggleBluetooth()
@@ -178,453 +265,320 @@ fun PcPage() {
         }
     }
 
-    val timerCard: @Composable (Modifier) -> Unit = { cardMod ->
+    // Kartu Timer otomatis V2
+    val timerCard: @Composable (Boolean) -> Unit = { tight ->
         Column(
-            cardMod.fillMaxWidth().surfaceCard(18.dp).padding(if (narrow) 10.dp else 13.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp, Alignment.CenterVertically),
+            Modifier
+                .fillMaxWidth()
+                .surfaceCard(if (narrow) 16.dp else 20.dp)
+                .padding(horizontal = if (narrow) 12.dp else 16.dp, vertical = if (narrow) 10.dp else if (tight) 12.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Timer, null, tint = if (timerActive) Good else Ink, modifier = Modifier.size(19.dp))
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Timer", color = Ink, fontSize = if (narrow) 13.sp else 14.sp, fontWeight = FontWeight.Medium)
-                    if (timerActive) {
-                        val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
-                        Text(
-                            "$actLabel dalam ${fmtTime(remSec.toDouble())}",
-                            color = Good, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
+                Text(
+                    "Timer otomatis",
+                    color = Ink,
+                    fontSize = if (narrow) 13.5.sp else 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                )
                 if (timerActive) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Surf2)
-                            .clickable { c.setPowerTimer("", 0); Core.toasts.tryEmit("Timer dibatalkan") }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text("Batalkan", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
+                    Text(
+                        "$actLabel · ${fmtTime(remSec.toDouble())}",
+                        color = Good,
+                        fontSize = if (narrow) 11.5.sp else 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                    Text(
+                        "Batalkan",
+                        color = Danger,
+                        fontSize = if (narrow) 11.5.sp else 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                c.setPowerTimer("", 0)
+                                Core.toasts.tryEmit("Timer dibatalkan")
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
                 } else {
-                    // Tombol mode ikon-saja: Sleep (bulan) & Shutdown (power)
-                    Row(
-                        Modifier.clip(RoundedCornerShape(12.dp)).background(Surf2).padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        val isSleep = timerMode == "sleep"
-                        Box(
-                            Modifier
-                                .height(30.dp)
-                                .width(if (narrow) 36.dp else 42.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (isSleep) Ink else Surf2)
-                                .clickable { timerMode = "sleep" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Default.Bedtime,
-                                contentDescription = "Sleep",
-                                tint = if (isSleep) Bg else Muted,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                        val isShut = timerMode == "shutdown"
-                        Box(
-                            Modifier
-                                .height(30.dp)
-                                .width(if (narrow) 36.dp else 42.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (isShut) Danger else Surf2)
-                                .clickable { timerMode = "shutdown" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Default.PowerSettingsNew,
-                                contentDescription = "Shutdown",
-                                tint = if (isShut) Bg else Danger,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                    }
+                    Text("Nonaktif", color = Muted, fontSize = if (narrow) 12.sp else 13.sp)
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp)) {
+
+            V2SegmentedControl(
+                options = listOf("Sleep", "Shutdown"),
+                selectedIndex = if (timerMode == "shutdown") 1 else 0,
+                onSelect = { idx -> timerMode = if (idx == 1) "shutdown" else "sleep" },
+                height = if (narrow) 34.dp else if (tight) 38.dp else 40.dp,
+                trackBg = Bg,
+                fontSize = if (narrow) 12.5.sp else 13.5.sp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 7.dp)) {
                 listOf(15, 30, 60, 90, 120).forEach { min ->
                     Box(
                         Modifier
                             .weight(1f)
-                            .height(if (narrow) 32.dp else 36.dp)
-                            .surfaceCard(if (narrow) 10.dp else 12.dp, bg = Surf2)
+                            .height(if (narrow) 34.dp else if (tight) 38.dp else 42.dp)
+                            .clip(RoundedCornerShape(if (narrow) 10.dp else 12.dp))
+                            .background(Surf2)
                             .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 c.setPowerTimer(timerMode, min)
                                 val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
                                 Core.toasts.tryEmit("Timer $label: $min menit")
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("${min}m", color = Ink, fontSize = if (narrow) 11.5.sp else 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        Text(
+                            "${min}m",
+                            color = Ink,
+                            fontSize = if (narrow) 12.sp else 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
         }
     }
 
-    val powerRow1: @Composable (Modifier) -> Unit = { rowMod ->
-        Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Tile("Lock", Icons.Default.Lock, Modifier.fillMaxHeight().weight(1f)) {
+    // 4-tile horizontal PowerRow (dipakai di Landscape, Portrait + Layar, dan Landscape + Layar)
+    val compactPowerRow: @Composable () -> Unit = {
+        val h = when {
+            wide -> 92.dp
+            narrow -> 62.dp
+            else -> 74.dp
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp)) {
+            PowerGridTile("Kunci", Icons.Default.Lock, Ink, narrow, Modifier.weight(1f).height(h)) {
                 c.power("lock")
                 Core.toasts.tryEmit("PC dikunci")
             }
-            Tile("Sleep", Icons.Default.Bedtime, Modifier.fillMaxHeight().weight(1f)) {
+            PowerGridTile("Sleep", Icons.Default.Bedtime, Ink, narrow, Modifier.weight(1f).height(h)) {
                 confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+            }
+            PowerGridTile("Restart", Icons.Default.RestartAlt, Warn, narrow, Modifier.weight(1f).height(h)) {
+                confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
+            }
+            PowerGridTile("Shutdown", Icons.Default.PowerSettingsNew, Danger, narrow, Modifier.weight(1f).height(h)) {
+                confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
             }
         }
     }
 
-    val powerRow2: @Composable (Modifier) -> Unit = { rowMod ->
-        Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Tile("Restart", Icons.Default.RestartAlt, Modifier.fillMaxHeight().weight(1f)) {
+    // 2 kartu grup vertikal Daya (khusus Portrait tanpa layar — Figma V2 783:3195)
+    val portraitPowerCards: @Composable () -> Unit = {
+        GroupedCard(radius = 16.dp) {
+            PowerListRow("Kunci layar", Icons.Default.Lock, Ink) {
+                c.power("lock")
+                Core.toasts.tryEmit("PC dikunci")
+            }
+            InsetDivider(startInset = 50.dp)
+            PowerListRow("Sleep", Icons.Default.Bedtime, Ink) {
+                confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+            }
+        }
+        GroupedCard(radius = 16.dp) {
+            PowerListRow("Restart", Icons.Default.RestartAlt, Warn) {
                 confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
             }
-            Tile("Shutdown", Icons.Default.PowerSettingsNew, Modifier.fillMaxHeight().weight(1f), danger = true) {
+            InsetDivider(startInset = 50.dp)
+            PowerListRow("Shutdown", Icons.Default.PowerSettingsNew, Danger) {
                 confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
             }
         }
     }
 
     if (wide) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val fillWide = maxHeight >= 250.dp
-            if (fillWide) {
-                Row(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        brightnessCard(Modifier.weight(1f))
-                        timerCard(Modifier.weight(1f))
-                    }
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        radioRow(Modifier.weight(1f))
-                        powerRow1(Modifier.weight(1f))
-                        powerRow2(Modifier.weight(1f))
-                    }
-                }
-            } else {
-                Row(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        brightnessCard(Modifier)
-                        timerCard(Modifier)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        radioRow(Modifier.height(tileH))
-                        powerRow1(Modifier.height(tileH))
-                        powerRow2(Modifier.height(tileH))
-                    }
-                }
+        // Landscape tanpa layar V2 (785:5811): 2 kolom seimbang
+        Row(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                displayAndSoundCard(false)
+                connectivityRow(false)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                timerCard(false)
+                compactPowerRow()
             }
         }
     } else if (compact) {
-        // Mode tampil layar (Portrait maupun Landscape 40%): semua kontrol ikon-saja & ramping, pas 1 layar tanpa scroll
-        val iconSize = if (narrow) 20.dp else 24.dp
-        val cardRadius = if (narrow) 14.dp else 18.dp
+        // Portrait + Layar (785:4701) & Landscape + Layar (785:7273)
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(horizontal = if (narrow) 10.dp else 16.dp, vertical = if (narrow) 5.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = if (narrow) 12.dp else 16.dp, vertical = if (narrow) 8.dp else 6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
         ) {
-            // Kecerahan 1 baris ringkas (ikon saja + SlimSlider + persentase)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(if (narrow) 38.dp else 46.dp)
-                    .surfaceCard(cardRadius)
-                    .padding(horizontal = if (narrow) 8.dp else 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
-            ) {
-                Icon(
-                    Icons.Default.BrightnessLow,
-                    contentDescription = "Kurangi kecerahan",
-                    tint = if (brightOk) Ink else Line,
-                    modifier = Modifier
-                        .size(if (narrow) 18.dp else 20.dp)
-                        .clickable(enabled = brightOk) { c.setBrightness((displayBright - 10).coerceIn(0, 100)) },
-                )
-                SlimSlider(
-                    value = if (brightOk) (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()) else 0f,
-                    onValueChange = {
-                        bdrag = it
-                        val t = SystemClock.elapsedRealtime()
-                        if (t - lastBright > 90) {
-                            lastBright = t
-                            c.setBrightness(it.toInt())
-                        }
-                    },
-                    onValueChangeFinished = {
-                        bdrag?.let { c.setBrightness(it.toInt()) }
-                        bdrag = null
-                    },
-                    valueRange = 0f..100f,
-                    enabled = brightOk,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    Icons.Default.BrightnessHigh,
-                    contentDescription = "Tambah kecerahan",
-                    tint = if (brightOk) Ink else Line,
-                    modifier = Modifier
-                        .size(if (narrow) 18.dp else 20.dp)
-                        .clickable(enabled = brightOk) { c.setBrightness((displayBright + 10).coerceIn(0, 100)) },
-                )
-                Text(
-                    if (brightOk) "$displayBright%" else "–",
-                    color = Muted,
-                    fontSize = if (narrow) 11.sp else 12.sp,
-                    maxLines = 1,
-                )
-            }
-
-            // Wi-Fi & Bluetooth ikon-saja
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp)) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .surfaceCard(cardRadius, bg = if (wifiOn) Ink else Surf, showBorder = !wifiOn)
-                        .clickable {
-                            when {
-                                sys.wifi == "none" -> Core.toasts.tryEmit("Wi-Fi tidak tersedia di PC")
-                                wifiOn -> confirmWifiOff = true
-                                else -> c.toggleWifi()
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
-                        contentDescription = "Wi-Fi",
-                        tint = if (wifiOn) Bg else Ink,
-                        modifier = Modifier.size(iconSize),
-                    )
-                }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .surfaceCard(cardRadius, bg = if (btOn) Ink else Surf, showBorder = !btOn)
-                        .clickable {
-                            if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
-                            else c.toggleBluetooth()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (btOn) Icons.Default.Bluetooth else Icons.Default.BluetoothDisabled,
-                        contentDescription = "Bluetooth",
-                        tint = if (btOn) Bg else Ink,
-                        modifier = Modifier.size(iconSize),
-                    )
-                }
-            }
-
-            // Timer ringkas (ikon timer + mode ikon Sleep/Shutdown + tombol menit)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .surfaceCard(cardRadius)
-                    .padding(if (narrow) 8.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Timer, "Timer", tint = if (timerActive) Good else Ink, modifier = Modifier.size(if (narrow) 18.dp else 20.dp))
-                    if (timerActive) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            fmtTime(remSec.toDouble()),
-                            color = Good,
-                            fontSize = if (narrow) 12.sp else 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Box(
-                            Modifier
-                                .size(if (narrow) 28.dp else 30.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Surf2)
-                                .clickable { c.setPowerTimer("", 0); Core.toasts.tryEmit("Timer dibatalkan") },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.Close, "Batalkan timer", tint = Danger, modifier = Modifier.size(16.dp))
-                        }
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                        Row(
-                            Modifier.clip(RoundedCornerShape(10.dp)).background(Surf2).padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            val isSleep = timerMode == "sleep"
-                            Box(
-                                Modifier
-                                    .height(if (narrow) 26.dp else 28.dp)
-                                    .width(if (narrow) 34.dp else 38.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSleep) Ink else Surf2)
-                                    .clickable { timerMode = "sleep" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Default.Bedtime, "Sleep", tint = if (isSleep) Bg else Muted, modifier = Modifier.size(16.dp))
-                            }
-                            val isShut = timerMode == "shutdown"
-                            Box(
-                                Modifier
-                                    .height(if (narrow) 26.dp else 28.dp)
-                                    .width(if (narrow) 34.dp else 38.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isShut) Danger else Surf2)
-                                    .clickable { timerMode = "shutdown" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Default.PowerSettingsNew, "Shutdown", tint = if (isShut) Bg else Danger, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp)) {
-                    listOf(15, 30, 60, 90, 120).forEach { min ->
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(if (narrow) 28.dp else 34.dp)
-                                .surfaceCard(if (narrow) 9.dp else 11.dp, bg = Surf2)
-                                .clickable {
-                                    c.setPowerTimer(timerMode, min)
-                                    val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
-                                    Core.toasts.tryEmit("Timer $label: $min menit")
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("${min}m", color = Ink, fontSize = if (narrow) 11.sp else 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                        }
-                    }
-                }
-            }
-
-            // 4 tombol daya ikon-saja (Lock, Sleep, Restart, Shutdown)
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else 8.dp)) {
-                CompactPcBtn(Icons.Default.Lock, "Lock", Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
-                    c.power("lock")
-                    Core.toasts.tryEmit("PC dikunci")
-                }
-                CompactPcBtn(Icons.Default.Bedtime, "Sleep", Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
-                    confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
-                }
-                CompactPcBtn(Icons.Default.RestartAlt, "Restart", Modifier.weight(1f).fillMaxHeight(), narrow = narrow) {
-                    confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
-                }
-                CompactPcBtn(Icons.Default.PowerSettingsNew, "Shutdown", Modifier.weight(1f).fillMaxHeight(), danger = true, narrow = narrow) {
-                    confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
-                }
-            }
+            displayAndSoundCard(true)
+            connectivityRow(true)
+            timerCard(true)
+            compactPowerRow()
+            Spacer(Modifier.height(4.dp))
         }
     } else {
-        // Portrait penuh: kartu kontrol mengisi penuh layar tanpa ruang kosong di bagian bawah
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            if (maxHeight >= 500.dp) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    brightnessCard(Modifier)
-                    radioRow(Modifier.weight(1f))
-                    timerCard(Modifier)
-                    powerRow1(Modifier.weight(1f))
-                    powerRow2(Modifier.weight(1f))
-                }
-            } else {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    brightnessCard(Modifier)
-                    radioRow(Modifier.height(tileH))
-                    timerCard(Modifier)
-                    powerRow1(Modifier.height(tileH))
-                    powerRow2(Modifier.height(tileH))
-                }
-            }
+        // Portrait penuh V2 (783:3195)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            displayAndSoundCard(false)
+            connectivityRow(false)
+            timerCard(false)
+            portraitPowerCards()
+            Spacer(Modifier.height(4.dp))
         }
     }
 
+    if (showMixer) {
+        AppMixerDialog(onDismiss = { showMixer = false })
+    }
+
     if (confirmWifiOff) {
-        AlertDialog(
-            onDismissRequest = { confirmWifiOff = false },
-            title = { Text("Matikan Wi-Fi PC?") },
-            text = { Text("Jika PC terhubung lewat Wi-Fi, koneksi ke HP akan terputus.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    c.toggleWifi()
-                    confirmWifiOff = false
-                }) { Text("Matikan", color = Danger) }
+        V2AlertDialog(
+            title = "Matikan Wi-Fi PC?",
+            message = "Jika PC terhubung lewat Wi-Fi, koneksi ke HP akan terputus.",
+            confirmLabel = "Matikan",
+            confirmColor = DangerFill,
+            onConfirm = {
+                c.toggleWifi()
+                confirmWifiOff = false
             },
-            dismissButton = { TextButton(onClick = { confirmWifiOff = false }) { Text("Batal") } },
+            onDismiss = { confirmWifiOff = false },
         )
     }
 
     confirm?.let { (action, title, msg) ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text(title) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = {
-                    c.power(action)
-                    confirm = null
-                }) { Text("Ya", color = if (action == "shutdown") Danger else Ink) }
+        V2AlertDialog(
+            title = title,
+            message = msg,
+            confirmLabel = when (action) {
+                "shutdown" -> "Matikan"
+                "restart" -> "Restart"
+                else -> "Tidurkan"
             },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Batal") } },
+            confirmColor = when (action) {
+                "shutdown" -> DangerFill
+                "restart" -> Warn
+                else -> Accent
+            },
+            onConfirm = {
+                c.power(action)
+                confirm = null
+            },
+            onDismiss = { confirm = null },
         )
     }
 }
 
 @Composable
-private fun CompactPcBtn(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    desc: String,
-    modifier: Modifier = Modifier,
-    danger: Boolean = false,
-    narrow: Boolean = false,
+private fun ConnectivityPillBtn(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    compact: Boolean,
+    modifier: Modifier,
+    radius: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
 ) {
-    val fg = if (danger) Danger else Ink
-    Box(
+    val hf = LocalHapticFeedback.current
+    Row(
         modifier
-            .surfaceCard(if (narrow) 14.dp else 16.dp)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .clip(RoundedCornerShape(radius))
+            .background(if (active) Accent else Surf)
+            .clickable {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = if (compact) 10.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp, Alignment.CenterHorizontally),
     ) {
-        Icon(icon, desc, tint = fg, modifier = Modifier.size(if (narrow) 20.dp else 23.dp))
+        Icon(icon, null, tint = Ink, modifier = Modifier.size(if (compact) 18.dp else 20.dp))
+        Text(
+            label,
+            color = Ink,
+            fontSize = if (compact) 13.sp else 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun PowerListRow(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    val hf = LocalHapticFeedback.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clickable {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+        Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Icon(Icons.Default.KeyboardArrowRight, null, tint = Muted, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun PowerGridTile(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    compact: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val hf = LocalHapticFeedback.current
+    Column(
+        modifier
+            .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
+            .background(Surf)
+            .clickable {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, label, tint = tint, modifier = Modifier.size(if (compact) 20.dp else 23.dp))
+        Text(
+            label,
+            color = tint,
+            fontSize = if (compact) 11.sp else 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

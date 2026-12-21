@@ -1218,7 +1218,8 @@ class ConnectionManager(
     }
 
     fun stepVol(d: Int) {
-        audio.value = audio.value.copy(vol = (audio.value.vol + d).coerceIn(0, 100))
+        val next = (audio.value.vol + d).coerceIn(0, 100)
+        audio.value = audio.value.copy(vol = next, muted = if (next > 0) false else audio.value.muted)
         send("vol.step") { put("d", d) }
     }
 

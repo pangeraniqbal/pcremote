@@ -1,6 +1,9 @@
 package com.pcremote
 
 import android.content.res.Configuration
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,18 +11,33 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,22 +51,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.roundToInt
 
 @Composable
 fun isLandscape(): Boolean = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -60,7 +80,7 @@ fun isScreenActive(): Boolean = Core.conn.screenStream.collectAsStateWithLifecyc
 @Composable
 fun isWideLayout(): Boolean = isLandscape() && !isScreenActive()
 
-/** True saat panel kanan landscape 40% sedang aktif (butuh spacing & font lebih ringkas agar tidak terpotong). */
+/** True saat panel kanan landscape 44% sedang aktif (butuh spacing & font lebih ringkas agar tidak terpotong). */
 @Composable
 fun isNarrowPane(): Boolean = isLandscape() && isScreenActive()
 
@@ -68,16 +88,364 @@ fun isNarrowPane(): Boolean = isLandscape() && isScreenActive()
 @Composable
 fun isCompactChrome(): Boolean = isLandscape() || isScreenActive()
 
-/** Modifier kartu seragam (permukaan Surf + garis tipis CardBorder untuk kedalaman rapi di layar OLED). */
-fun Modifier.surfaceCard(radius: Dp = 20.dp, bg: Color = Surf, showBorder: Boolean = true): Modifier {
+/** Modifier kartu V2 — secara bawaan tanpa garis tepi di atas kanvas hitam OLED #000000. */
+fun Modifier.surfaceCard(
+    radius: Dp = 20.dp,
+    bg: Color = Surf,
+    showBorder: Boolean = false,
+    borderColor: Color = CardBorder,
+): Modifier {
     val shape = RoundedCornerShape(radius)
     return this
         .clip(shape)
         .background(bg)
-        .let { if (showBorder) it.border(1.dp, CardBorder, shape) else it }
+        .let { if (showBorder) it.border(1.dp, borderColor, shape) else it }
 }
 
-/** Tombol besar (ikon + label). Dipakai konsisten di halaman PC & Tools. */
+/** Kartu daftar terkelompok ala iOS (#1C1C1E tanpa border). */
+@Composable
+fun GroupedCard(
+    modifier: Modifier = Modifier,
+    radius: Dp = 16.dp,
+    bg: Color = Surf,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(radius))
+            .background(bg),
+        content = content,
+    )
+}
+
+/** Garis pemisah inset 1dp di dalam kartu grup. */
+@Composable
+fun InsetDivider(
+    startInset: Dp = 16.dp,
+    endInset: Dp = 0.dp,
+    color: Color = Surf2,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = startInset, end = endInset)
+            .height(1.dp)
+            .background(color),
+    )
+}
+
+/** Header kategori kecil (13sp SemiBold Muted). */
+@Composable
+fun V2SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = Muted,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+/** Segmented control V2 (#1C1C1E / #000000 track + #48484A active pill). */
+@Composable
+fun V2SegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 44.dp,
+    trackBg: Color = Surf,
+    fontSize: TextUnit = 14.sp,
+) {
+    val hf = LocalHapticFeedback.current
+    Row(
+        modifier = modifier
+            .height(height)
+            .clip(RoundedCornerShape(12.dp))
+            .background(trackBg)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEachIndexed { idx, label ->
+            val sel = idx == selectedIndex
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (sel) SegActive else Color.Transparent)
+                    .clickable {
+                        if (!sel) {
+                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(idx)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = if (sel) Ink else Muted,
+                    fontSize = fontSize,
+                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** Tombol switch iOS V2: 48×28dp, track hijau #30D158 saat ON, #3A3A3C saat OFF, knob putih 24dp. */
+@Composable
+fun IosSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val hf = LocalHapticFeedback.current
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) Good else Line,
+        animationSpec = tween(160),
+        label = "iosSwitchTrack",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 2.dp,
+        animationSpec = tween(160),
+        label = "iosSwitchThumb",
+    )
+    Box(
+        modifier = modifier
+            .size(width = 48.dp, height = 28.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+            ) {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(!checked)
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .offset(x = thumbOffset)
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
+    }
+}
+
+/** Tombol ikon bundar V2 (Header, Back, Flash, Mixer). */
+@Composable
+fun V2IconCircleBtn(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    iconSize: Dp = 22.dp,
+    active: Boolean = false,
+    bg: Color = Surf,
+    tint: Color = Ink,
+) {
+    val hf = LocalHapticFeedback.current
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (active) Accent else bg)
+            .clickable {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription, tint = if (active) Ink else tint, modifier = Modifier.size(iconSize))
+    }
+}
+
+/** Field teks bersih gaya V2 (#1C1C1E atau #2C2C2E, radius 14dp). */
+@Composable
+fun V2TextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    bg: Color = Surf,
+    height: Dp = 48.dp,
+    singleLine: Boolean = true,
+    fontSize: TextUnit = 15.sp,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier
+            .height(height)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) {
+                Text(placeholder, color = Muted, fontSize = fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                textStyle = TextStyle(color = Ink, fontSize = fontSize, fontWeight = FontWeight.Normal),
+                cursorBrush = SolidColor(AccentTint),
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        trailing?.invoke()
+    }
+}
+
+/** Bottom Sheet V2 (#242426, top corners 24dp, grabber 36×5dp #48484A, backdrop #000000A6). */
+@Composable
+fun V2BottomSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xA6000000))
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(SurfClick)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = {},
+                    )
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier
+                        .size(width = 36.dp, height = 5.dp)
+                        .clip(CircleShape)
+                        .background(SegActive),
+                )
+                Spacer(Modifier.height(14.dp))
+                content()
+            }
+        }
+    }
+}
+
+/** Dialog konfirmasi terpusat V2 (hanya untuk aksi destruktif seperti Matikan Wi-Fi / Lupakan PC / Shutdown). */
+@Composable
+fun V2AlertDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    cancelLabel: String = "Batal",
+    confirmColor: Color = DangerFill,
+) {
+    val hf = LocalHapticFeedback.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xA6000000))
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier
+                    .padding(horizontal = 28.dp)
+                    .widthIn(max = 336.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(SurfClick)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = {},
+                    )
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(title, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(message, color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Surf2)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(cancelLabel, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(confirmColor)
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onConfirm()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(confirmLabel, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Tombol besar V2 (ikon + label + opsional sublabel). Borderless #1C1C1E, #0A6CDB saat aktif. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Tile(
@@ -87,19 +455,25 @@ fun Tile(
     active: Boolean = false,
     sub: String? = null,
     danger: Boolean = false,
+    warn: Boolean = false,
+    radius: Dp = 18.dp,
     onLong: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(18.dp)
-    val bg = if (active) Ink else Surf
-    val fg = if (active) Bg else if (danger) Danger else Ink
+    val shape = RoundedCornerShape(radius)
+    val bg = if (active) Accent else Surf
+    val fg = when {
+        active -> Ink
+        danger -> Danger
+        warn -> Warn
+        else -> Ink
+    }
     Column(
         modifier = modifier
-            .heightIn(min = 66.dp)
+            .heightIn(min = 64.dp)
             .clip(shape)
             .background(bg)
-            .let { if (!active) it.border(1.dp, CardBorder, shape) else it }
             .combinedClickable(
                 onClick = {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -119,19 +493,30 @@ fun Tile(
         Icon(icon, null, tint = fg, modifier = Modifier.size(24.dp))
         Spacer(Modifier.height(6.dp))
         Text(
-            label, color = fg, fontSize = 13.5.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            label,
+            color = fg,
+            fontSize = 13.5.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         if (sub != null) {
             Spacer(Modifier.height(2.dp))
             Text(
-                sub, color = if (active) Bg.copy(alpha = 0.72f) else Muted, fontSize = 11.sp,
-                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                sub,
+                color = if (active) Ink.copy(alpha = 0.8f) else Muted,
+                fontSize = 11.5.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
+/** Tombol lingkaran V2: filled = biru #0A6CDB, unfilled = #1C1C1E borderless. */
 @Composable
 fun CircleBtn(icon: ImageVector, size: Dp = 64.dp, filled: Boolean = false, onClick: () -> Unit) {
     val hf = LocalHapticFeedback.current
@@ -139,18 +524,18 @@ fun CircleBtn(icon: ImageVector, size: Dp = 64.dp, filled: Boolean = false, onCl
         Modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (filled) Ink else Surf)
-            .let { if (!filled) it.border(1.dp, CardBorder, CircleShape) else it }
+            .background(if (filled) Accent else Surf)
             .clickable {
                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = if (filled) Bg else Ink, modifier = Modifier.size(size * 0.46f))
+        Icon(icon, null, tint = Ink, modifier = Modifier.size(size * 0.44f))
     }
 }
 
+/** Chip pil filter V2 (CircleShape, #0A6CDB saat aktif, #1C1C1E borderless saat tidak aktif). */
 @Composable
 fun Pill(
     text: String,
@@ -160,21 +545,19 @@ fun Pill(
     unselectedBg: Color = Surf,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(if (compact) 14.dp else 18.dp)
     Box(
         modifier
-            .height(if (compact) 30.dp else 38.dp)
-            .clip(shape)
-            .background(if (selected) Ink else unselectedBg)
-            .let { if (!selected) it.border(1.dp, CardBorder, shape) else it }
+            .height(if (compact) 32.dp else 38.dp)
+            .clip(CircleShape)
+            .background(if (selected) Accent else unselectedBg)
             .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 12.dp else 16.dp),
+            .padding(horizontal = if (compact) 14.dp else 18.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
-            color = if (selected) Bg else Ink,
-            fontSize = if (compact) 12.sp else 13.5.sp,
+            color = if (selected) Ink else ChipText,
+            fontSize = if (compact) 12.5.sp else 14.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
@@ -185,15 +568,18 @@ fun Pill(
 @Composable
 fun Header(text: String, modifier: Modifier = Modifier) {
     Text(
-        text, style = MaterialTheme.typography.headlineSmall, color = Ink,
-        fontWeight = FontWeight.SemiBold, modifier = modifier.padding(vertical = 12.dp),
+        text,
+        style = MaterialTheme.typography.headlineSmall,
+        color = Ink,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier.padding(vertical = 10.dp),
     )
 }
 
 /**
- * Slider bersih & konsisten di seluruh aplikasi (menggantikan gaya Material3 stick-thumb agar tampil presisi dan modern).
- * - slim = false: tinggi sentuh 32dp, track 5.5dp, thumb lingkaran 16dp ber-ring rapi.
- * - slim = true : tinggi sentuh 22dp, track 4dp, thumb lingkaran 12dp untuk mode tampil layar.
+ * Slider pil V2 bergaya iOS:
+ * - Track abu #3A3A3C, fill aktif biru #0A6CDB, sudut penuh (CircleShape), tanpa tonjolan thumb.
+ * - Area sentuh tetap lega (28dp normal / 22dp slim) untuk geser presisi 120Hz.
  */
 @Composable
 fun CleanSlider(
@@ -208,10 +594,8 @@ fun CleanSlider(
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val frac = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     var widthPx by remember { mutableIntStateOf(0) }
-    val thumbSize = if (slim) 12.dp else 16.dp
-    val trackH = if (slim) 4.dp else 5.5.dp
-    val touchH = if (slim) 22.dp else 32.dp
-    val thumbPx = with(LocalDensity.current) { thumbSize.toPx() }
+    val trackH = if (slim) 7.dp else 8.dp
+    val touchH = if (slim) 22.dp else 28.dp
     val latestOnChange = rememberUpdatedState(onValueChange)
     val latestOnFinished = rememberUpdatedState(onValueChangeFinished)
 
@@ -224,9 +608,8 @@ fun CleanSlider(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     fun emitAt(x: Float) {
-                        val half = thumbPx / 2f
-                        val usable = (widthPx.toFloat() - thumbPx).coerceAtLeast(1f)
-                        val f = ((x - half) / usable).coerceIn(0f, 1f)
+                        val usable = widthPx.toFloat().coerceAtLeast(1f)
+                        val f = (x / usable).coerceIn(0f, 1f)
                         latestOnChange.value(valueRange.start + f * span)
                     }
                     down.consume()
@@ -258,23 +641,12 @@ fun CleanSlider(
                 .fillMaxWidth(frac)
                 .height(trackH)
                 .clip(CircleShape)
-                .background(if (enabled) Ink else Line),
+                .background(if (enabled) Accent else Line),
         )
-        if (widthPx > 0) {
-            val travel = (widthPx - thumbPx).coerceAtLeast(0f)
-            Box(
-                Modifier
-                    .offset { IntOffset((travel * frac).roundToInt(), 0) }
-                    .size(thumbSize)
-                    .clip(CircleShape)
-                    .background(if (enabled) Ink else Line)
-                    .border(if (slim) 1.dp else 1.5.dp, Bg, CircleShape),
-            )
-        }
     }
 }
 
-/** Alias ramping untuk mode tampil layar. */
+/** Alias ramping untuk mode tampil layar / kartu padat. */
 @Composable
 fun SlimSlider(
     value: Float,

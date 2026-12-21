@@ -15,7 +15,6 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,15 +28,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,8 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -72,7 +67,6 @@ import com.google.zxing.common.HybridBinarizer
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.min
 
 data class QrPairData(
     val host: String,
@@ -114,11 +108,12 @@ fun parseQrPairPayload(raw: String): QrPairData? {
     )
 }
 
-/** Pemindai QR offline berkecepatan tinggi (CameraX + ZXing Y-plane) untuk pairing instan 1-scan dengan PC Remote Windows. */
+/** Pemindai QR V2 (CameraX + ZXing Y-plane) dengan viewfinder kartu bulat 24dp di kanvas OLED #000000. */
 @Composable
 fun QrScannerScreen(
     onScanned: (QrPairData) -> Unit,
     onClose: () -> Unit,
+    onManualPin: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onClose)
 
@@ -142,7 +137,7 @@ fun QrScannerScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(Bg)) {
         if (hasPerm) {
             QrCameraPreview(
                 onScanned = { qr ->
@@ -150,6 +145,7 @@ fun QrScannerScreen(
                     onScanned(qr)
                 },
                 onClose = onClose,
+                onManualPin = onManualPin ?: onClose,
             )
         } else {
             Column(
@@ -161,27 +157,42 @@ fun QrScannerScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Izin Kamera Diperlukan", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text("Izin Kamera Diperlukan", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (permAsked) "Aktifkan izin kamera untuk memindai kode QR dari jendela PC Remote."
+                    if (permAsked) "Aktifkan izin kamera untuk memindai kode QR dari PC Remote Windows."
                     else "Meminta izin kamera…",
                     color = Muted,
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onClose,
-                        colors = ButtonDefaults.buttonColors(containerColor = Surf2, contentColor = Ink),
-                        shape = RoundedCornerShape(14.dp),
-                    ) { Text("Kembali") }
-                    Button(
-                        onClick = { permLauncher.launch(Manifest.permission.CAMERA) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Bg),
-                        shape = RoundedCornerShape(14.dp),
-                    ) { Text("Izinkan Kamera", fontWeight = FontWeight.SemiBold) }
+                Spacer(Modifier.height(22.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Surf2)
+                            .clickable(onClick = onClose),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Kembali", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Accent)
+                            .clickable { permLauncher.launch(Manifest.permission.CAMERA) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Izinkan Kamera", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -192,6 +203,7 @@ fun QrScannerScreen(
 private fun QrCameraPreview(
     onScanned: (QrPairData) -> Unit,
     onClose: () -> Unit,
+    onManualPin: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -206,6 +218,7 @@ private fun QrCameraPreview(
     var hasFlash by remember { mutableStateOf(false) }
     var torchOn by remember { mutableStateOf(false) }
     var camErr by remember { mutableStateOf<String?>(null) }
+    val landscape = isLandscape()
 
     DisposableEffect(lifecycleOwner) {
         var disposed = false
@@ -294,112 +307,152 @@ private fun QrCameraPreview(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { previewView },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // Bingkai viewfinder minimalis dengan sudut putih tajam (adaptif portrait & landscape)
-        Canvas(Modifier.fillMaxSize()) {
-            val side = min(size.width, size.height) * 0.62f
-            val boxSize = side.coerceAtMost(260.dp.toPx())
-            val left = (size.width - boxSize) / 2f
-            val top = (size.height - boxSize) / 2f
-            val right = left + boxSize
-            val bottom = top + boxSize
-            val scrim = Color(0x99000000)
-
-            drawRect(scrim, Offset(0f, 0f), Size(size.width, top))
-            drawRect(scrim, Offset(0f, bottom), Size(size.width, size.height - bottom))
-            drawRect(scrim, Offset(0f, top), Size(left, boxSize))
-            drawRect(scrim, Offset(right, top), Size(size.width - right, boxSize))
-
-            val corner = 26.dp.toPx()
-            val stroke = 3.5.dp.toPx()
-            val c = Ink
-            // Kiri atas
-            drawLine(c, Offset(left, top + corner), Offset(left, top), stroke, StrokeCap.Round)
-            drawLine(c, Offset(left, top), Offset(left + corner, top), stroke, StrokeCap.Round)
-            // Kanan atas
-            drawLine(c, Offset(right - corner, top), Offset(right, top), stroke, StrokeCap.Round)
-            drawLine(c, Offset(right, top), Offset(right, top + corner), stroke, StrokeCap.Round)
-            // Kiri bawah
-            drawLine(c, Offset(left, bottom - corner), Offset(left, bottom), stroke, StrokeCap.Round)
-            drawLine(c, Offset(left, bottom), Offset(left + corner, bottom), stroke, StrokeCap.Round)
-            // Kanan bawah
-            drawLine(c, Offset(right - corner, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
-            drawLine(c, Offset(right, bottom), Offset(right, bottom - corner), stroke, StrokeCap.Round)
-        }
-
-        // Bar atas mengambang (Kembali + Judul + Flash)
-        Row(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+    val viewfinder: @Composable (Modifier) -> Unit = { mod ->
+        Box(
+            mod
+                .clip(RoundedCornerShape(24.dp))
+                .background(Surf),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xCC131417))
-                    .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.ArrowBack, "Kembali", tint = Ink, modifier = Modifier.size(20.dp))
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Sudut pembidik tajam di dalam kartu viewfinder
+            Canvas(Modifier.fillMaxSize().padding(18.dp)) {
+                val corner = 28.dp.toPx()
+                val stroke = 3.5.dp.toPx()
+                val c = Ink
+                // Kiri atas
+                drawLine(c, Offset(0f, corner), Offset(0f, 0f), stroke, StrokeCap.Round)
+                drawLine(c, Offset(0f, 0f), Offset(corner, 0f), stroke, StrokeCap.Round)
+                // Kanan atas
+                drawLine(c, Offset(size.width - corner, 0f), Offset(size.width, 0f), stroke, StrokeCap.Round)
+                drawLine(c, Offset(size.width, 0f), Offset(size.width, corner), stroke, StrokeCap.Round)
+                // Kiri bawah
+                drawLine(c, Offset(0f, size.height - corner), Offset(0f, size.height), stroke, StrokeCap.Round)
+                drawLine(c, Offset(0f, size.height), Offset(corner, size.height), stroke, StrokeCap.Round)
+                // Kanan bawah
+                drawLine(c, Offset(size.width - corner, size.height), Offset(size.width, size.height), stroke, StrokeCap.Round)
+                drawLine(c, Offset(size.width, size.height), Offset(size.width, size.height - corner), stroke, StrokeCap.Round)
             }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Bg)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        // Header V2: Back lingkaran + "Pindai QR PC" + Flash lingkaran
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            V2IconCircleBtn(
+                icon = Icons.Default.ArrowBack,
+                contentDescription = "Kembali",
+                onClick = onClose,
+                size = 44.dp,
+            )
             Text(
-                "Scan QR PC",
+                "Pindai QR PC",
                 color = Ink,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
             if (hasFlash) {
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (torchOn) Ink else Color(0xCC131417))
-                        .border(1.dp, if (torchOn) Ink else CardBorder, RoundedCornerShape(12.dp))
-                        .clickable {
-                            torchOn = !torchOn
-                            runCatching { camera?.cameraControl?.enableTorch(torchOn) }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                        contentDescription = "Lampu flash",
-                        tint = if (torchOn) Bg else Ink,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                V2IconCircleBtn(
+                    icon = if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                    contentDescription = "Lampu flash",
+                    active = torchOn,
+                    onClick = {
+                        torchOn = !torchOn
+                        runCatching { camera?.cameraControl?.enableTorch(torchOn) }
+                    },
+                    size = 44.dp,
+                )
+            } else {
+                Spacer(Modifier.width(44.dp))
             }
         }
 
-        // Petunjuk bawah
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 20.dp, vertical = 22.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xCC131417))
-                .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-        ) {
-            Text(
-                camErr ?: "Buka PC Remote di Windows → tekan tombol QR",
-                color = if (camErr != null) Danger else Ink,
-                fontSize = 12.5.sp,
-                textAlign = TextAlign.Center,
-            )
+        if (landscape) {
+            Row(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+            ) {
+                viewfinder(Modifier.size(216.dp))
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Arahkan kamera ke QR di layar PC",
+                        color = Ink,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        camErr ?: "Di Windows: tekan \"Tampilkan QR\"",
+                        color = if (camErr != null) Danger else Muted,
+                        fontSize = 13.5.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Surf2)
+                            .clickable(onClick = onManualPin),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Masukkan PIN manual", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else {
+            Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                viewfinder(Modifier.size(272.dp))
+                Spacer(Modifier.height(24.dp))
+                Text(
+                    "Arahkan kamera ke QR di layar PC",
+                    color = Ink,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    camErr ?: "Di Windows: tekan \"Tampilkan QR\"",
+                    color = if (camErr != null) Danger else Muted,
+                    fontSize = 13.5.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Surf2)
+                    .clickable(onClick = onManualPin),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Masukkan PIN manual", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -29,12 +30,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -67,10 +68,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -104,7 +109,7 @@ class PadSender(private val c: ConnectionManager) {
         val dtMs = if (lastMoveAt == 0L) 8f else (eventTimeMs - lastMoveAt).coerceIn(2L, 40L).toFloat()
         lastMoveAt = eventTimeMs
 
-        val vel = hypot(dxDp, dyDp) / dtMs   // kecepatan fisik jari (dp/ms), akurat ke timestamp kernel 120-480 Hz
+        val vel = hypot(dxDp, dyDp) / dtMs
         smoothVel = if (smoothVel == 0f) vel else smoothVel * 0.68f + vel * 0.32f
         val curve = 0.68f + (smoothVel * 1.15f).coerceAtMost(2.15f)
         val gain = sens * 2.55f * curve
@@ -120,7 +125,6 @@ class PadSender(private val c: ConnectionManager) {
 
     fun flush(force: Boolean = true) {
         val now = SystemClock.uptimeMillis()
-        // Gabungkan event sentuh 120-480 Hz menjadi maks ~90 Hz (tiap 11 ms) agar tidak membanjiri kanal Wi-Fi!
         if (!force && now - lastFlushAt < 11L) return
         lastFlushAt = now
 
@@ -155,6 +159,9 @@ class PadSender(private val c: ConnectionManager) {
     fun up(b: String) = c.send("mouse.btn") { put("b", b); put("s", "up") }
 }
 
+/**
+ * Halaman Pad V2 — Trackpad bersih tanpa distraksi + strip scroll menyatu (#262628) + tombol klik #242426 + Keyboard/Dikte.
+ */
 @Composable
 fun PadPage() {
     val c = Core.conn
@@ -173,10 +180,26 @@ fun PadPage() {
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
-            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
+            val rawSpoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            val spoken = rawSpoken
+                .replace('\u00A0', ' ')
+                .replace(Regex("[\\p{Cf}]"), "")
+                .replace(Regex("[ \\t]+"), " ")
+                .trim()
             if (spoken.isNotEmpty()) {
-                c.typeText(0, spoken)
-                Core.toasts.tryEmit("Mengetik: $spoken")
+                Core.scope.launch {
+                    if (c.state.value !is Conn.Online) {
+                        withTimeoutOrNull(3000L) {
+                            c.state.first { it is Conn.Online }
+                        }
+                    }
+                    if (c.state.value is Conn.Online) {
+                        c.typeText(0, spoken)
+                        Core.toasts.tryEmit("Mengetik: $spoken")
+                    } else {
+                        Core.toasts.tryEmit("Tidak terhubung ke PC")
+                    }
+                }
             }
         }
     }
@@ -198,131 +221,243 @@ fun PadPage() {
     val compact = isCompactChrome()
     val landscape = isLandscape()
     val screenOn = isScreenActive()
+
     if (kb && !landscape && !screenOn) {
-        // Portrait tanpa tampil layar: pertahankan trackpad & scroll strip di atas keyboard agar tidak ada ruang kosong.
+        // Portrait tanpa tampil layar + Keyboard (Figma V2 785:3224):
+        // Trackpad tetap tampil di atas, diikuti InputBar, baris Klik + Mic + Keyboard biru, dan baris Modifiers.
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            if (maxHeight >= 230.dp) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        Modifier.weight(1f).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        TouchArea(pad, Modifier.weight(1f).fillMaxHeight(), showLabel = true)
-                        ScrollStrip(pad, Modifier.width(42.dp).fillMaxHeight())
-                    }
-                    KeyboardPanel(c, compact = false)
-                    Row(
-                        Modifier.fillMaxWidth().height(48.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") })
-                        HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") })
-                        IconBox(Icons.Default.Mic, false, Modifier.width(52.dp).fillMaxHeight()) { startVoice() }
-                        IconBox(Icons.Default.Keyboard, true, Modifier.width(52.dp).fillMaxHeight()) { kb = false }
-                    }
+            val showPad = maxHeight >= 210.dp
+            val kbState = rememberLiveKeyboardState(c)
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .let { if (!showPad) it.verticalScroll(rememberScrollState()) else it }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showPad) {
+                    UnifiedTrackpadCard(
+                        pad = pad,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        radius = 20.dp,
+                        stripWidth = 48.dp,
+                    )
                 }
-            } else {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                LiveInputBox(kbState, compact = !showPad, modifier = Modifier.fillMaxWidth())
+                Row(
+                    Modifier.fillMaxWidth().height(if (showPad) 48.dp else 44.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    KeyboardPanel(c, compact = true)
-                    Row(
-                        Modifier.fillMaxWidth().height(42.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = true)
-                        HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = true)
-                        IconBox(Icons.Default.Mic, false, Modifier.width(46.dp).fillMaxHeight()) { startVoice() }
-                        IconBox(Icons.Default.Keyboard, true, Modifier.width(46.dp).fillMaxHeight()) { kb = false }
-                    }
+                    HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = !showPad)
+                    HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = !showPad)
+                    IconBox(Icons.Default.Mic, false, Modifier.width(48.dp).fillMaxHeight()) { startVoice() }
+                    IconBox(Icons.Default.Keyboard, true, Modifier.width(48.dp).fillMaxHeight()) { kb = false }
                 }
+                LiveModifiersRow(kbState, compact = !showPad)
             }
         }
     } else if (kb) {
-        // Mode mengetik aktif (landscape atau portrait + tampil layar): hilangkan trackpad & scroll strip agar tidak menumpuk.
+        // Landscape + Layar + Keyboard (Figma V2 785:7054) atau Portrait + Layar + Keyboard / Landscape Keyboard:
+        // InputRow (LiveInput + Mic + Keyboard biru), Clicks, Modifiers — pas di atas IME tanpa tumpang tindih!
+        val kbState = rememberLiveKeyboardState(c)
         val tight = landscape
-        val btnH = if (tight) 36.dp else 46.dp
-        val iconW = if (narrow) 42.dp else if (compact) 46.dp else 52.dp
+        val rowH = if (tight) 42.dp else 46.dp
+        val iconSz = if (tight) 42.dp else 48.dp
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = if (narrow) 10.dp else 12.dp, vertical = if (tight) 4.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(if (tight) 5.dp else 8.dp),
+                .padding(horizontal = if (narrow) 4.dp else 16.dp, vertical = if (tight) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (tight) 8.dp else 10.dp),
         ) {
-            KeyboardPanel(c, compact = tight || narrow)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LiveInputBox(kbState, compact = tight, modifier = Modifier.weight(1f))
+                IconBox(Icons.Default.Mic, false, Modifier.size(iconSz)) { startVoice() }
+                IconBox(Icons.Default.Keyboard, true, Modifier.size(iconSz)) { kb = false }
+            }
+            Row(
+                Modifier.fillMaxWidth().height(rowH),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = tight)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = tight)
+            }
+            LiveModifiersRow(kbState, compact = tight)
+        }
+    } else if (wide) {
+        // Landscape tanpa layar V2 (785:5566): Kiri Trackpad+ScrollStrip penuh, kanan 264dp (Klik kiri besar, Klik kanan, Dikte+Keyboard)
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            UnifiedTrackpadCard(
+                pad = pad,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                radius = 24.dp,
+                stripWidth = 52.dp,
+            )
+            Column(
+                Modifier.width(264.dp).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { pad.down("left") }, { pad.up("left") }, radius = 18.dp)
+                HoldButton("Klik kanan", Modifier.fillMaxWidth().height(92.dp), { pad.down("right") }, { pad.up("right") }, radius = 18.dp)
+                Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
+                    ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
+                }
+            }
+        }
+    } else if (compact) {
+        // Portrait + Layar atau Landscape + Layar (panel kanan)
+        val btnH = if (narrow) 44.dp else 50.dp
+        val iconW = if (narrow) 42.dp else 48.dp
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (narrow) 12.dp else 16.dp, vertical = if (narrow) 8.dp else 6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
+        ) {
+            UnifiedTrackpadCard(
+                pad = pad,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                radius = if (narrow) 18.dp else 20.dp,
+                stripWidth = if (narrow) 40.dp else 46.dp,
+            )
             Row(
                 Modifier.fillMaxWidth().height(btnH),
                 horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
             ) {
-                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact || narrow)
-                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact || narrow)
-                IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight()) { startVoice() }
-                IconBox(Icons.Default.Keyboard, true, Modifier.width(iconW).fillMaxHeight()) { kb = false }
-            }
-        }
-    } else if (wide) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            TouchArea(pad, Modifier.weight(1f).fillMaxHeight())
-            ScrollStrip(pad, Modifier.width(42.dp).fillMaxHeight())
-            Column(
-                Modifier.width(124.dp).fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { pad.down("left") }, { pad.up("left") })
-                HoldButton("Klik kanan", Modifier.fillMaxWidth().weight(1f), { pad.down("right") }, { pad.up("right") })
-                Row(Modifier.fillMaxWidth().height(50.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconBox(Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
-                    IconBox(Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
-                }
+                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = true, radius = 14.dp)
+                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = true, radius = 14.dp)
+                IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { startVoice() }
+                IconBox(Icons.Default.Keyboard, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { kb = true }
             }
         }
     } else {
-        val btnH = if (narrow) 48.dp else if (compact) 52.dp else 64.dp
-        val iconW = if (narrow) 42.dp else if (compact) 48.dp else 54.dp
+        // Portrait penuh V2 (783:3111): Trackpad+ScrollStrip + baris Klik (60dp) + baris Dikte & Keyboard (52dp)
         Column(
-            Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 12.dp, vertical = if (compact) 6.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+            Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
-                TouchArea(pad, Modifier.weight(1f).fillMaxHeight(), showLabel = !isScreenActive())
-                ScrollStrip(pad, Modifier.width(if (narrow) 34.dp else if (compact) 38.dp else 42.dp).fillMaxHeight())
+            UnifiedTrackpadCard(
+                pad = pad,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                radius = 24.dp,
+                stripWidth = 52.dp,
+            )
+            Row(
+                Modifier.fillMaxWidth().height(60.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, radius = 18.dp)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, radius = 18.dp)
             }
             Row(
-                Modifier.fillMaxWidth().height(btnH),
-                horizontalArrangement = Arrangement.spacedBy(if (narrow) 5.dp else if (compact) 6.dp else 8.dp),
+                Modifier.fillMaxWidth().height(52.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.down("left") }, { pad.up("left") }, compact = compact || narrow)
-                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.down("right") }, { pad.up("right") }, compact = compact || narrow)
-                IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight()) { startVoice() }
-                IconBox(Icons.Default.Keyboard, false, Modifier.width(iconW).fillMaxHeight()) { kb = true }
+                ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
+                ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
             }
         }
     }
 }
 
+/** Kartu Trackpad terpadu V2: permukaan sentuh #1C1C1E bersih (nol teks/titik) + strip scroll menyatu #262628 di sisi kanan. */
+@Composable
+private fun UnifiedTrackpadCard(
+    pad: PadSender,
+    modifier: Modifier,
+    radius: Dp = 24.dp,
+    stripWidth: Dp = 52.dp,
+) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(radius))
+            .background(Surf),
+    ) {
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            AndroidView(
+                factory = { ctx ->
+                    RawTouchPadView(ctx).apply {
+                        this.pad = pad
+                        isClickable = true
+                    }
+                },
+                update = { v -> v.pad = pad },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Column(
+            Modifier
+                .width(stripWidth)
+                .fillMaxHeight()
+                .background(ScrollStripBg)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragEnd = { pad.flush() },
+                        onDragCancel = { pad.flush() },
+                    ) { change, dy ->
+                        change.consume()
+                        pad.scroll(0f, dy)
+                        pad.flush(force = false)
+                    }
+                },
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.Default.KeyboardArrowUp, null, tint = Muted, modifier = Modifier.size(19.dp))
+            Icon(Icons.Default.KeyboardArrowDown, null, tint = Muted, modifier = Modifier.size(19.dp))
+        }
+    }
+}
+
+@Composable
+private fun ToolPadBtn(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val hf = LocalHapticFeedback.current
+    Row(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (active) Accent else Surf)
+            .clickable {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(icon, null, tint = Ink, modifier = Modifier.size(19.dp))
+        Text(label, color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
 @Composable
 private fun IconBox(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     active: Boolean,
-    modifier: Modifier = Modifier.width(54.dp).fillMaxHeight(),
+    modifier: Modifier = Modifier.width(48.dp).fillMaxHeight(),
+    radius: Dp = 14.dp,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
     Box(
-        modifier.surfaceCard(18.dp, bg = if (active) Ink else Surf, showBorder = !active)
+        modifier
+            .clip(RoundedCornerShape(radius))
+            .background(if (active) Accent else Surf)
             .pointerInput(Unit) {
                 detectTapGestures {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -330,7 +465,9 @@ private fun IconBox(
                 }
             },
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, null, tint = if (active) Bg else Ink) }
+    ) {
+        Icon(icon, null, tint = Ink, modifier = Modifier.size(20.dp))
+    }
 }
 
 /**
@@ -534,67 +671,21 @@ private class RawTouchPadView(context: Context) : View(context) {
     }
 }
 
-/** Area sentuh: geser = gerak, ketuk = klik kiri, ketuk 2 jari = klik kanan, geser 2 jari = scroll, ketuk-tahan-geser = drag. */
 @Composable
-private fun TouchArea(pad: PadSender, modifier: Modifier, showLabel: Boolean = true) {
-    Box(
-        modifier.surfaceCard(22.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (showLabel) {
-            // Pola titik taktil minimalis (bersih tanpa teks ramai)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                repeat(3) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        repeat(3) {
-                            Box(Modifier.size(3.5.dp).clip(CircleShape).background(Line.copy(alpha = 0.55f)))
-                        }
-                    }
-                }
-            }
-        }
-        AndroidView(
-            factory = { ctx ->
-                RawTouchPadView(ctx).apply {
-                    this.pad = pad
-                    isClickable = true
-                }
-            },
-            update = { v -> v.pad = pad },
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-}
-
-@Composable
-private fun ScrollStrip(pad: PadSender, modifier: Modifier) {
-    Column(
-        modifier
-            .surfaceCard(18.dp)
-            .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onDragEnd = { pad.flush() },
-                    onDragCancel = { pad.flush() },
-                ) { change, dy ->
-                    change.consume()
-                    pad.scroll(0f, dy)
-                    pad.flush(force = false)
-                }
-            },
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(Icons.Default.KeyboardArrowUp, null, tint = Muted)
-        Icon(Icons.Default.KeyboardArrowDown, null, tint = Muted)
-    }
-}
-
-@Composable
-private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, onUp: () -> Unit, compact: Boolean = false) {
+private fun HoldButton(
+    label: String,
+    modifier: Modifier,
+    onDown: () -> Unit,
+    onUp: () -> Unit,
+    compact: Boolean = false,
+    radius: Dp = 16.dp,
+) {
     val hf = LocalHapticFeedback.current
     var pressed by remember { mutableStateOf(false) }
     Box(
-        modifier.surfaceCard(18.dp, bg = if (pressed) Ink else Surf, showBorder = !pressed)
+        modifier
+            .clip(RoundedCornerShape(radius))
+            .background(if (pressed) Accent else SurfClick)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     pressed = true
@@ -612,8 +703,8 @@ private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, on
     ) {
         Text(
             label,
-            color = if (pressed) Bg else Ink,
-            fontSize = if (compact) 12.sp else 14.sp,
+            color = Ink,
+            fontSize = if (compact) 13.sp else 15.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
@@ -623,24 +714,13 @@ private fun HoldButton(label: String, modifier: Modifier, onDown: () -> Unit, on
 
 private const val SENT = "\u200B"
 
-/**
- * Keyboard realtime. Field berisi satu karakter "sentinel" tak terlihat supaya Backspace di field kosong
- * tetap terdeteksi. Setiap perubahan teks dihitung selisihnya (hapus N + ketik X) lalu langsung dikirim,
- * sehingga koreksi otomatis/prediksi keyboard HP tetap menghasilkan teks yang sama di PC.
- */
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-internal fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false) {
-    var tf by remember { mutableStateOf(TextFieldValue(SENT, TextRange(1))) }
-    var ctrl by remember { mutableStateOf(false) }
-    var alt by remember { mutableStateOf(false) }
-    var shift by remember { mutableStateOf(false) }
-    var win by remember { mutableStateOf(false) }
-    val focus = remember { FocusRequester() }
-    val ime = LocalSoftwareKeyboardController.current
-
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    DisposableEffect(Unit) { onDispose { ime?.hide() } }
+private class LiveKeyboardState(private val c: ConnectionManager) {
+    var tf by mutableStateOf(TextFieldValue(SENT, TextRange(1)))
+    var ctrl by mutableStateOf(false)
+    var alt by mutableStateOf(false)
+    var shift by mutableStateOf(false)
+    var win by mutableStateOf(false)
+    val focus = FocusRequester()
 
     fun mods(): List<String> = buildList {
         if (ctrl) add("ctrl")
@@ -668,7 +748,7 @@ internal fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false) {
         val lim = min(prev.length, cur.length)
         while (p < lim && prev[p] == cur[p]) p++
         var bs = prev.length - p
-        if (p == 0 && prev.length > 1 && bs > 0) bs = prev.length - 1     // sentinel bukan karakter nyata di PC
+        if (p == 0 && prev.length > 1 && bs > 0) bs = prev.length - 1
         val ins = cur.substring(p).replace(SENT, "")
         val m = mods()
         if (bs > 0 || ins.isNotEmpty()) {
@@ -683,44 +763,130 @@ internal fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false) {
         val next = if (cur.isEmpty() || cur.length > 120) SENT else cur
         tf = TextFieldValue(next, TextRange(next.length))
     }
+}
 
-    val isEmptyPreview = tf.text.replace(SENT, "").isEmpty()
-    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp)) {
-        // Kotak teks selalu di paling atas agar preview ketikan selalu terlihat jelas di portrait maupun landscape
-        BasicTextField(
-            value = tf,
-            onValueChange = { onChange(it) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Surf)
-                .border(1.dp, Line, RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 11.dp)
-                .focusRequester(focus),
-            textStyle = TextStyle(color = Ink, fontSize = if (compact) 14.sp else 16.sp),
-            cursorBrush = SolidColor(Ink),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Send, autoCorrectEnabled = false),
-            keyboardActions = KeyboardActions(onSend = { key("Enter") }),
-            decorationBox = { inner ->
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                    if (isEmptyPreview) {
-                        Text("Ketik teks ke PC…", color = Muted, fontSize = if (compact) 14.sp else 15.sp, maxLines = 1)
-                    }
-                    inner()
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun rememberLiveKeyboardState(c: ConnectionManager): LiveKeyboardState {
+    val state = remember(c) { LiveKeyboardState(c) }
+    val ime = LocalSoftwareKeyboardController.current
+    LaunchedEffect(state) { state.focus.requestFocus() }
+    DisposableEffect(state) { onDispose { ime?.hide() } }
+    return state
+}
+
+@Composable
+private fun LiveInputBox(state: LiveKeyboardState, compact: Boolean, modifier: Modifier = Modifier) {
+    val isEmptyPreview = state.tf.text.replace(SENT, "").isEmpty()
+    BasicTextField(
+        value = state.tf,
+        onValueChange = { state.onChange(it) },
+        modifier = modifier
+            .height(if (compact) 42.dp else 44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Surf)
+            .border(1.dp, Surf2, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp)
+            .focusRequester(state.focus),
+        textStyle = TextStyle(color = Ink, fontSize = if (compact) 14.sp else 15.sp),
+        cursorBrush = SolidColor(AccentTint),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Send, autoCorrectEnabled = false),
+        keyboardActions = KeyboardActions(onSend = { state.key("Enter") }),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                if (isEmptyPreview) {
+                    Text("Ketik langsung ke PC…", color = Muted, fontSize = if (compact) 14.sp else 15.sp, maxLines = 1)
                 }
-            },
+                inner()
+            }
+        },
+    )
+}
+
+@Composable
+private fun LiveModifiersRow(state: LiveKeyboardState, compact: Boolean) {
+    val h = if (compact) 38.dp else 40.dp
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 7.dp)) {
+        item { KeyModChip("Ctrl", state.ctrl, h) { state.ctrl = !state.ctrl } }
+        item { KeyModChip("Alt", state.alt, h) { state.alt = !state.alt } }
+        item { KeyModChip("Shift", state.shift, h) { state.shift = !state.shift } }
+        item { KeyModChip("Win", state.win, h) { state.win = !state.win } }
+        items(
+            listOf(
+                "Esc" to "Esc",
+                "Tab" to "Tab",
+                "Del" to "Delete",
+                "←" to "Left",
+                "↑" to "Up",
+                "↓" to "Down",
+                "→" to "Right",
+                "⏎" to "Enter",
+                "⌫" to "Backspace",
+                "Home" to "Home",
+                "End" to "End",
+                "PgUp" to "PageUp",
+                "PgDn" to "PageDown",
+            ),
+        ) { (label, k) ->
+            KeyModChip(label, false, h) { state.key(k) }
+        }
+    }
+}
+
+@Composable
+private fun KeyModChip(label: String, active: Boolean, height: Dp, onClick: () -> Unit) {
+    val hf = LocalHapticFeedback.current
+    Box(
+        Modifier
+            .height(height)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) Accent else Surf)
+            .clickable {
+                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = Ink,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
         )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)) {
-            item { Pill("Ctrl", ctrl, compact = compact) { ctrl = !ctrl } }
-            item { Pill("Alt", alt, compact = compact) { alt = !alt } }
-            item { Pill("Shift", shift, compact = compact) { shift = !shift } }
-            item { Pill("Win", win, compact = compact) { win = !win } }
-            items(listOf("Esc" to "Esc", "Tab" to "Tab", "⏎" to "Enter", "⌫" to "Backspace", "Del" to "Delete",
-                "←" to "Left", "↑" to "Up", "↓" to "Down", "→" to "Right", "Home" to "Home", "End" to "End",
-                "PgUp" to "PageUp", "PgDn" to "PageDown")) { (label, k) ->
-                Pill(label, false, compact = compact) { key(k) }
+    }
+}
+
+/**
+ * Panel Keyboard mengambang V2 (dipakai di Fullscreen Keyboard Dock — Figma V2 788:5412).
+ */
+@Composable
+internal fun KeyboardPanel(c: ConnectionManager, compact: Boolean = false, onClose: (() -> Unit)? = null) {
+    val state = rememberLiveKeyboardState(c)
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LiveInputBox(state, compact = compact, modifier = Modifier.weight(1f))
+            if (onClose != null) {
+                Box(
+                    Modifier
+                        .height(if (compact) 42.dp else 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Surf2)
+                        .clickable(onClick = onClose)
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Tutup", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
+        LiveModifiersRow(state, compact = compact)
     }
 }

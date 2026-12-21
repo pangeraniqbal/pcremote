@@ -2,6 +2,9 @@ package com.pcremote
 
 import android.os.SystemClock
 import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,25 +24,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -689,14 +686,22 @@ fun MusicPage() {
     val m by c.media.collectAsStateWithLifecycle()
     val a by c.audio.collectAsStateWithLifecycle()
 
+    // Indikator sesaat saat tombol volume fisik HP mengubah volume Windows di halaman Musik
+    val volTick = Core.volHudTick.intValue
+    val initialVolTick = remember { volTick }
+    var showVolHud by remember { mutableStateOf(false) }
+    LaunchedEffect(volTick) {
+        if (volTick != initialVolTick) {
+            showVolHud = true
+            delay(1400L)
+            showVolHud = false
+        }
+    }
+
     // Posisi lagu dihitung lokal setiap 0,25 dtk saat lirik tampil (atau 0,5 dtk biasa) -> hemat jaringan & lirik presisi.
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var drag by remember { mutableStateOf<Float?>(null) }
-    var vdrag by remember { mutableStateOf<Float?>(null) }
-    var vHoldUntil by remember { mutableLongStateOf(0L) }
-    var lastVol by remember { mutableLongStateOf(0L) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
-    var showMixer by rememberSaveable { mutableStateOf(false) }
     var retryTick by remember { mutableIntStateOf(0) }
     var lyricsState by remember { mutableStateOf<LyricsState>(LyricsState.Idle) }
     val lyricsListState = rememberLazyListState()
@@ -713,16 +718,6 @@ fun MusicPage() {
     }
     val raw = if (m.playing) m.pos + (now - m.at).coerceAtLeast(0L) / 1000.0 else m.pos
     val pos = if (m.dur > 0) raw.coerceIn(0.0, m.dur) else raw.coerceAtLeast(0.0)
-
-    LaunchedEffect(vHoldUntil) {
-        if (vHoldUntil > 0L) {
-            val wait = (vHoldUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            if (wait > 0L) delay(wait)
-            vdrag = null
-            vHoldUntil = 0L
-        }
-    }
-    val volShown = if (vdrag != null && (SystemClock.elapsedRealtime() < vHoldUntil || vHoldUntil == 0L)) vdrag!! else a.vol.toFloat()
     val durMax = maxOf(m.dur.toFloat(), 1f)
     val seekShown = (drag ?: pos.toFloat()).coerceIn(0f, durMax)
 
@@ -758,157 +753,190 @@ fun MusicPage() {
         }
     }
 
-    val lyricsBody: @Composable (Modifier) -> Unit = { listMod ->
-        when (val st = lyricsState) {
-            LyricsState.Idle, LyricsState.Loading -> {
-                Box(listMod.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Ink, modifier = Modifier.size(if (narrow) 22.dp else 28.dp))
-                }
-            }
-            is LyricsState.Error -> {
+    val hasTrack = m.active && m.title.isNotBlank()
+    val lyricsOpen = showLyrics && hasTrack
+    val subtitle = buildString {
+        if (m.artist.isNotBlank()) append(m.artist)
+        if (m.app.isNotBlank()) {
+            if (isNotEmpty()) append(" · ")
+            append(m.app)
+        }
+    }
+
+    val artworkOrLyricsCard: @Composable (Modifier) -> Unit = { cardMod ->
+        val radius = if (narrow) 18.dp else if (compact) 20.dp else 24.dp
+        Box(
+            cardMod
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(radius))
+                .background(Surf),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (lyricsOpen) {
                 Column(
-                    listMod.fillMaxWidth().padding(vertical = if (narrow) 6.dp else 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(st.msg, color = Muted, fontSize = if (narrow) 12.sp else 14.sp, textAlign = TextAlign.Center)
-                    TextButton(onClick = { retryTick++ }) { Text("Coba lagi", color = Ink, fontSize = if (narrow) 12.sp else 14.sp) }
-                }
-            }
-            is LyricsState.Loaded -> {
-                if (!narrow) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (st.synced) "Lirik tersinkronisasi" else "Lirik",
-                            color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
-                        )
-                        Text(st.source, color = Muted, fontSize = 10.5.sp)
-                    }
-                }
-                LazyColumn(
-                    state = lyricsListState,
-                    modifier = listMod.fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = if (narrow) 2.dp else 6.dp),
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = if (narrow) 14.dp else 20.dp, vertical = if (narrow) 10.dp else 14.dp),
                     verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp),
                 ) {
-                    itemsIndexed(st.lines) { i, line ->
-                        val isCurrent = st.synced && i == activeIdx
-                        val rowMod = if (st.synced && m.canSeek) {
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { c.seek(line.sec) }.padding(vertical = if (narrow) 1.dp else 2.dp, horizontal = 4.dp)
-                        } else {
-                            Modifier.fillMaxWidth().padding(vertical = if (narrow) 1.dp else 2.dp, horizontal = 4.dp)
+                    when (val st = lyricsState) {
+                        LyricsState.Idle, LyricsState.Loading -> {
+                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Accent, modifier = Modifier.size(if (narrow) 22.dp else 28.dp))
+                            }
                         }
-                        Text(
-                            line.text,
-                            color = if (isCurrent || !st.synced) Ink else Muted,
-                            fontSize = if (narrow) (if (isCurrent) 14.sp else 12.sp) else (if (isCurrent) 17.sp else 14.sp),
-                            lineHeight = if (narrow) (if (isCurrent) 18.sp else 16.sp) else (if (isCurrent) 23.sp else 20.sp),
-                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                            modifier = rowMod,
-                        )
+                        is LyricsState.Error -> {
+                            Column(
+                                Modifier.weight(1f).fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(st.msg, color = Muted, fontSize = if (narrow) 12.5.sp else 14.sp, textAlign = TextAlign.Center)
+                                TextButton(onClick = { retryTick++ }) {
+                                    Text("Coba lagi", color = AccentTint, fontSize = if (narrow) 12.5.sp else 14.sp)
+                                }
+                            }
+                        }
+                        is LyricsState.Loaded -> {
+                            if (!narrow) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (st.synced) "Lirik tersinkronisasi" else "Lirik",
+                                        color = Muted,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(st.source, color = Muted, fontSize = 11.sp)
+                                }
+                            }
+                            LazyColumn(
+                                state = lyricsListState,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentPadding = PaddingValues(vertical = if (narrow) 4.dp else 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 14.dp),
+                            ) {
+                                itemsIndexed(st.lines) { i, line ->
+                                    val isCurrent = st.synced && i == activeIdx
+                                    val rowMod = if (st.synced && m.canSeek) {
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { c.seek(line.sec) }
+                                            .padding(vertical = 2.dp, horizontal = 4.dp)
+                                    } else {
+                                        Modifier.fillMaxWidth().padding(vertical = 2.dp, horizontal = 4.dp)
+                                    }
+                                    Text(
+                                        text = line.text,
+                                        color = if (isCurrent || !st.synced) Ink else Muted,
+                                        fontSize = when {
+                                            narrow -> if (isCurrent) 15.sp else 12.5.sp
+                                            compact -> if (isCurrent) 17.sp else 13.5.sp
+                                            else -> if (isCurrent) 20.sp else 15.sp
+                                        },
+                                        lineHeight = when {
+                                            narrow -> if (isCurrent) 20.sp else 17.sp
+                                            compact -> if (isCurrent) 23.sp else 19.sp
+                                            else -> if (isCurrent) 27.sp else 21.sp
+                                        },
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                        modifier = rowMod,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Icon(
+                    Icons.Default.MusicNote,
+                    contentDescription = null,
+                    tint = if (hasTrack) Ink.copy(alpha = 0.65f) else Muted.copy(alpha = 0.55f),
+                    modifier = Modifier.size(if (narrow) 46.dp else if (compact) 60.dp else 92.dp),
+                )
+            }
+        }
+    }
+
+    val trackAndControls: @Composable (Boolean) -> Unit = { isTight ->
+        val skipSz = if (narrow) 46.dp else if (isTight) 54.dp else 64.dp
+        val playSz = if (narrow) 62.dp else if (isTight) 72.dp else 86.dp
+        val btnGap = if (narrow) 18.dp else if (isTight) 22.dp else 30.dp
+
+        // Baris info lagu + tombol Lirik V2
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (hasTrack) m.title else "Tidak ada media",
+                    color = Ink,
+                    fontSize = if (narrow) 16.sp else if (isTight) 19.sp else 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = Muted,
+                        fontSize = if (narrow) 12.sp else if (isTight) 13.5.sp else 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (!hasTrack) {
+                    Text(
+                        text = "Putar musik di PC",
+                        color = Muted,
+                        fontSize = if (narrow) 12.sp else 14.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (hasTrack) {
+                if (narrow) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (showLyrics) Accent else Surf)
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showLyrics = !showLyrics
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Subtitles, "Lirik", tint = Ink, modifier = Modifier.size(18.dp))
+                    }
+                } else {
+                    Row(
+                        Modifier
+                            .height(if (isTight) 38.dp else 44.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (showLyrics) Accent else Surf)
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showLyrics = !showLyrics
+                            }
+                            .padding(horizontal = if (isTight) 12.dp else 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Default.Subtitles, null, tint = Ink, modifier = Modifier.size(if (isTight) 18.dp else 20.dp))
+                        Text("Lirik", color = Ink, fontSize = if (isTight) 14.sp else 15.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }
         }
-    }
 
-    val screenControlsBlock: @Composable () -> Unit = {
-        val barH = if (narrow) 32.dp else 36.dp
-        val skipSz = if (narrow) 32.dp else 40.dp
-        val playSz = if (narrow) 40.dp else 50.dp
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 8.dp)) {
-            // Bar durasi ramping 1 baris (waktu kiri - slider - waktu kanan) agar ruang lirik maksimal
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(fmtTime(drag?.toDouble() ?: pos), color = Muted, fontSize = if (narrow) 10.sp else 11.sp, maxLines = 1)
-                SlimSlider(
-                    value = seekShown,
-                    onValueChange = { drag = it },
-                    onValueChangeFinished = {
-                        drag?.let { c.seek(it.toDouble()) }
-                        drag = null
-                    },
-                    valueRange = 0f..durMax,
-                    enabled = m.active && m.canSeek,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(fmtTime(m.dur), color = Muted, fontSize = if (narrow) 10.sp else 11.sp, maxLines = 1)
-            }
-
-            // Transport ringkas
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                CircleBtn(Icons.Default.SkipPrevious, size = skipSz) { c.mediaCmd("prev") }
-                CircleBtn(if (m.playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = playSz, filled = true) { c.mediaCmd("playpause") }
-                CircleBtn(Icons.Default.SkipNext, size = skipSz) { c.mediaCmd("next") }
-            }
-
-            // Volume utama ramping + tombol ikon pop-up Volume Aplikasi
-            Row(
-                Modifier.fillMaxWidth().height(barH),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .surfaceCard(12.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                        contentDescription = "Mute",
-                        tint = if (a.muted) Danger else Ink,
-                        modifier = Modifier
-                            .size(if (narrow) 17.dp else 19.dp)
-                            .clickable { c.toggleMute() },
-                    )
-                    SlimSlider(
-                        value = volShown,
-                        onValueChange = {
-                            vdrag = it
-                            vHoldUntil = 0L
-                            val t = SystemClock.elapsedRealtime()
-                            if (t - lastVol > 50) { lastVol = t; c.setVol(it.toInt()) }
-                        },
-                        onValueChangeFinished = {
-                            vdrag?.let { c.setVol(it.toInt()) }
-                            vHoldUntil = SystemClock.elapsedRealtime() + 300L
-                        },
-                        valueRange = 0f..100f,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("${volShown.toInt()}%", color = Muted, fontSize = if (narrow) 10.5.sp else 11.5.sp, textAlign = TextAlign.End, modifier = Modifier.width(if (narrow) 28.dp else 34.dp))
-                }
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .width(if (narrow) 34.dp else 40.dp)
-                        .surfaceCard(12.dp, bg = if (showMixer) Ink else Surf, showBorder = !showMixer)
-                        .clickable {
-                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showMixer = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.Tune,
-                        contentDescription = "Volume aplikasi",
-                        tint = if (showMixer) Bg else Ink,
-                        modifier = Modifier.size(if (narrow) 16.dp else 18.dp),
-                    )
-                }
-            }
-        }
-    }
-
-    val controlsBlock: @Composable (Boolean) -> Unit = { isCompactCtrl ->
-        // Durasi / seek (CleanSlider presisi & rapi)
+        // Bar durasi & seek V2 (biru #0A6CDB tanpa thumb)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             CleanSlider(
                 value = seekShown,
@@ -919,378 +947,114 @@ fun MusicPage() {
                 },
                 valueRange = 0f..durMax,
                 enabled = m.active && m.canSeek,
+                slim = isTight,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(fmtTime(drag?.toDouble() ?: pos), color = Muted, fontSize = 12.sp)
-                Text(fmtTime(m.dur), color = Muted, fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(fmtTime(drag?.toDouble() ?: pos), color = Muted, fontSize = if (narrow) 11.5.sp else 13.sp, fontWeight = FontWeight.Medium)
+                Text(fmtTime(m.dur), color = Muted, fontSize = if (narrow) 11.5.sp else 13.sp, fontWeight = FontWeight.Medium)
             }
         }
 
-        // Transport
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            CircleBtn(Icons.Default.SkipPrevious, size = if (isCompactCtrl) 52.dp else 62.dp) { c.mediaCmd("prev") }
-            CircleBtn(if (m.playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = if (isCompactCtrl) 70.dp else 82.dp, filled = true) { c.mediaCmd("playpause") }
-            CircleBtn(Icons.Default.SkipNext, size = if (isCompactCtrl) 52.dp else 62.dp) { c.mediaCmd("next") }
-        }
-
-        // Volume utama + tombol ikon-saja pop-up Volume Mixer aplikasi di sampingnya
+        // Transport (Prev / Play-Pause #0A6CDB / Next)
         Row(
-            Modifier.fillMaxWidth().height(if (isCompactCtrl) 48.dp else 54.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(btnGap, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            CircleBtn(Icons.Default.SkipPrevious, size = skipSz) { c.mediaCmd("prev") }
+            CircleBtn(if (m.playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = playSz, filled = true) { c.mediaCmd("playpause") }
+            CircleBtn(Icons.Default.SkipNext, size = skipSz) { c.mediaCmd("next") }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (wide) {
+            // Landscape tanpa layar V2: 2 kolom seimbang (kiri Artwork/Lirik penuh, kanan info lagu + seek + transport)
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                artworkOrLyricsCard(Modifier.weight(1f).fillMaxHeight())
+                Column(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                ) {
+                    trackAndControls(false)
+                }
+            }
+        } else if (compact) {
+            // Portrait + Layar maupun Landscape + Layar (panel kanan)
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (narrow) 12.dp else 16.dp, vertical = if (narrow) 8.dp else 6.dp),
+                verticalArrangement = Arrangement.spacedBy(if (narrow) 10.dp else 12.dp),
+            ) {
+                artworkOrLyricsCard(Modifier.weight(1f))
+                trackAndControls(true)
+                Spacer(Modifier.height(2.dp))
+            }
+        } else {
+            // Portrait penuh V2
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                artworkOrLyricsCard(Modifier.weight(1f))
+                trackAndControls(false)
+            }
+        }
+
+        // HUD Volume PC sesaat (hanya muncul 1.4 dtk saat tombol volume fisik HP ditekan di halaman Musik)
+        AnimatedVisibility(
+            visible = showVolHud,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+        ) {
+            val pct = a.vol.coerceIn(0, 100)
             Row(
                 Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .surfaceCard(18.dp)
-                    .padding(horizontal = 10.dp),
+                    .clip(CircleShape)
+                    .background(SurfClick.copy(alpha = 0.95f))
+                    .border(1.dp, Surf2, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                IconButton(onClick = { c.toggleMute() }, modifier = Modifier.size(34.dp)) {
-                    Icon(if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (a.muted) Danger else Ink, modifier = Modifier.size(21.dp))
-                }
-                CleanSlider(
-                    value = volShown,
-                    onValueChange = {
-                        vdrag = it
-                        vHoldUntil = 0L
-                        val t = SystemClock.elapsedRealtime()
-                        if (t - lastVol > 50) { lastVol = t; c.setVol(it.toInt()) }
-                    },
-                    onValueChangeFinished = {
-                        vdrag?.let { c.setVol(it.toInt()) }
-                        vHoldUntil = SystemClock.elapsedRealtime() + 300L
-                    },
-                    valueRange = 0f..100f,
-                    modifier = Modifier.weight(1f),
-                )
-                Text("${volShown.toInt()}%", color = Muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.width(36.dp))
-            }
-            Box(
-                Modifier
-                    .fillMaxHeight()
-                    .width(50.dp)
-                    .surfaceCard(18.dp, bg = if (showMixer) Ink else Surf, showBorder = !showMixer)
-                    .clickable {
-                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showMixer = true
-                    },
-                contentAlignment = Alignment.Center,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    Icons.Default.Tune,
-                    contentDescription = "Volume aplikasi",
-                    tint = if (showMixer) Bg else Ink,
-                    modifier = Modifier.size(21.dp),
+                    if (a.muted || pct == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                    contentDescription = null,
+                    tint = if (a.muted) Danger else AccentTint,
+                    modifier = Modifier.size(18.dp),
                 )
-            }
-        }
-    }
-
-    val compactTrackHeader: @Composable (Boolean) -> Unit = { iconOnlyBtn ->
-        Row(
-            Modifier.fillMaxWidth().surfaceCard(if (narrow) 12.dp else 16.dp).padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = if (narrow) 6.dp else 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (narrow) 7.dp else 10.dp),
-        ) {
-            Box(
-                Modifier
-                    .size(if (narrow) 28.dp else 38.dp)
-                    .clip(CircleShape)
-                    .background(Surf2)
-                    .let { if (m.playing) it.border(1.dp, Ink.copy(alpha = 0.4f), CircleShape) else it },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 15.dp else 19.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
-                    color = Ink, fontWeight = FontWeight.SemiBold, fontSize = if (narrow) 12.sp else 13.5.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                val sub = buildString {
-                    if (m.artist.isNotBlank()) append(m.artist)
-                    if (m.app.isNotBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(m.app)
-                    }
-                }
-                if (sub.isNotBlank() && !narrow) {
-                    Text(sub, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (m.active && m.title.isNotBlank()) {
-                if (iconOnlyBtn) {
+                Box(
+                    Modifier
+                        .width(if (narrow) 76.dp else 110.dp)
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(Line),
+                ) {
                     Box(
                         Modifier
-                            .size(if (narrow) 28.dp else 32.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (showLyrics) Ink else Surf2)
-                            .clickable { showLyrics = !showLyrics },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (showLyrics) Icons.Default.Close else Icons.Default.Subtitles,
-                            contentDescription = if (showLyrics) "Tutup lirik" else "Lirik",
-                            tint = if (showLyrics) Bg else Ink,
-                            modifier = Modifier.size(if (narrow) 16.dp else 18.dp),
-                        )
-                    }
-                } else {
-                    Pill(if (showLyrics) "Tutup" else "Lirik", showLyrics, compact = true, unselectedBg = Surf2) { showLyrics = !showLyrics }
+                            .fillMaxWidth(pct / 100f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(if (a.muted) Danger else Accent),
+                    )
                 }
+                Text(
+                    if (a.muted) "Bisu" else "$pct%",
+                    color = Ink,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             }
         }
-    }
-
-    if (wide) {
-        val lyricsOpen = showLyrics && m.active && m.title.isNotBlank()
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (lyricsOpen) {
-                Column(
-                    Modifier.weight(1.18f).fillMaxHeight().surfaceCard(22.dp).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Surf2)
-                                .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(18.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(m.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (m.artist.isNotBlank()) Text(m.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Pill("Tutup", true, compact = true) { showLyrics = false }
-                    }
-                    lyricsBody(Modifier.weight(1f))
-                }
-            } else {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .surfaceCard(22.dp)
-                        .padding(14.dp),
-                ) {
-                    // Konten tengah dirender lebih dulu agar tombol Lirik & badge di sudut atas selalu berada di lapisan teratas (z-order)
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(top = 34.dp, bottom = 6.dp, start = 6.dp, end = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(70.dp)
-                                .clip(CircleShape)
-                                .background(Surf2)
-                                .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(34.dp))
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
-                            style = MaterialTheme.typography.titleMedium, color = Ink, fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        if (m.active && m.artist.isNotBlank()) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(m.artist, color = Muted, fontSize = 13.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (m.active && m.app.isNotBlank()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopStart)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Surf2)
-                                .border(1.dp, CardBorder, RoundedCornerShape(9.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text(m.app, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (m.active && m.title.isNotBlank()) {
-                        Box(Modifier.align(Alignment.TopEnd)) {
-                            Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
-                        }
-                    }
-                }
-            }
-            Column(
-                Modifier.weight(if (lyricsOpen) 0.94f else 1.08f).fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
-            ) {
-                controlsBlock(true)
-            }
-        }
-    } else if (compact) {
-        // Mode tampil layar (Portrait maupun Landscape 40%): kontrol ekstra ramping agar Lirik tampil lega & tombol lirik ikon-saja
-        Column(
-            Modifier.fillMaxSize().padding(horizontal = if (narrow) 10.dp else 16.dp, vertical = if (narrow) 4.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp),
-        ) {
-            if (showLyrics && m.active && m.title.isNotBlank()) {
-                compactTrackHeader(true)
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .surfaceCard(if (narrow) 14.dp else 18.dp)
-                        .padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = if (narrow) 6.dp else 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    lyricsBody(Modifier.weight(1f))
-                }
-            } else {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .surfaceCard(if (narrow) 16.dp else 20.dp)
-                        .padding(if (narrow) 10.dp else 14.dp),
-                ) {
-                    Column(
-                        Modifier.fillMaxSize().padding(horizontal = if (narrow) 4.dp else 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(if (narrow) 40.dp else 52.dp)
-                                .clip(CircleShape)
-                                .background(Surf2)
-                                .border(1.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(if (narrow) 20.dp else 26.dp))
-                        }
-                        Spacer(Modifier.height(if (narrow) 6.dp else 10.dp))
-                        Text(
-                            if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
-                            color = Ink, fontSize = if (narrow) 13.5.sp else 16.sp, fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        val sub = buildString {
-                            if (m.artist.isNotBlank()) append(m.artist)
-                            if (m.app.isNotBlank()) {
-                                if (isNotEmpty()) append(" · ")
-                                append(m.app)
-                            }
-                        }
-                        if (sub.isNotBlank()) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(sub, color = Muted, fontSize = if (narrow) 11.sp else 12.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (m.active && m.title.isNotBlank()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .size(if (narrow) 28.dp else 32.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Surf2)
-                                .border(1.dp, CardBorder, RoundedCornerShape(9.dp))
-                                .clickable { showLyrics = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.Subtitles, "Lirik", tint = Ink, modifier = Modifier.size(if (narrow) 16.dp else 18.dp))
-                        }
-                    }
-                }
-            }
-            screenControlsBlock()
-        }
-    } else {
-        // Portrait penuh: kartu media simetris (tag app kiri atas, tombol Lirik kanan atas), kontrol rapi di zona jempol bawah
-        Column(
-            Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            if (showLyrics && m.active && m.title.isNotBlank()) {
-                compactTrackHeader(false)
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().surfaceCard(22.dp).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    lyricsBody(Modifier.weight(1f))
-                }
-            } else {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .surfaceCard(24.dp)
-                        .padding(16.dp),
-                ) {
-                    Column(
-                        Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(98.dp)
-                                .clip(CircleShape)
-                                .background(Surf2)
-                                .border(1.5.dp, if (m.playing) Ink.copy(alpha = 0.45f) else CardBorder, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.MusicNote, null, tint = Ink, modifier = Modifier.size(44.dp))
-                        }
-                        Spacer(Modifier.height(18.dp))
-                        Text(
-                            if (m.active && m.title.isNotBlank()) m.title else "Tidak ada media",
-                            style = MaterialTheme.typography.titleLarge, color = Ink, fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        if (m.active && m.artist.isNotBlank()) {
-                            Spacer(Modifier.height(5.dp))
-                            Text(m.artist, color = Muted, fontSize = 14.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (m.active && m.app.isNotBlank()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopStart)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Surf2)
-                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(m.app, color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (m.active && m.title.isNotBlank()) {
-                        Box(Modifier.align(Alignment.TopEnd)) {
-                            Pill("Lirik", false, compact = true, unselectedBg = Surf2) { showLyrics = true }
-                        }
-                    }
-                }
-            }
-            controlsBlock(false)
-        }
-    }
-
-    if (showMixer) {
-        AppMixerDialog(onDismiss = { showMixer = false })
     }
 }

@@ -917,15 +917,14 @@ sealed class RemoteServer : IDisposable
                 break;
             }
 
-            // ---- keyboard & mouse (sinkron agar urutan terjaga + pelacakan tombol tertahan untuk watchdog)
+            // ---- keyboard & mouse (antrean FIFO keyboard agar dikte panjang tidak memblokir ReceiveAsync, urutan tetap terjaga)
             case "key.combo":
                 Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
-                Input.Combo(J.StrList(r, "mods"), J.Str(r, "key"));
-                Kick(150);
+                Input.EnqueueCombo(J.StrList(r, "mods"), J.Str(r, "key"), () => Kick(150));
                 break;
             case "key.text":
                 Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
-                Input.Type(J.Int(r, "del"), J.Str(r, "ins"));
+                Input.EnqueueType(J.Int(r, "del"), J.Str(r, "ins"));
                 break;
             case "mouse.move":
                 Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);

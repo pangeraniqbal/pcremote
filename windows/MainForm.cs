@@ -11,14 +11,15 @@ namespace PCRemote;
 
 sealed class RoundedPanel : Panel
 {
-    public Color FillColor { get; set; } = Color.FromArgb(28, 30, 35);
-    public Color BorderColor { get; set; } = Color.FromArgb(45, 48, 56);
-    public int Radius { get; set; } = 14;
+    public Color FillColor { get; set; } = Color.FromArgb(28, 28, 30);
+    public Color BorderColor { get; set; } = Color.FromArgb(44, 44, 46);
+    public bool ShowBorder { get; set; }
+    public int Radius { get; set; } = 16;
 
     public RoundedPanel()
     {
         DoubleBuffered = true;
-        BackColor = Color.FromArgb(19, 20, 23);
+        BackColor = Color.Black;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
     }
 
@@ -30,30 +31,32 @@ sealed class RoundedPanel : Panel
         var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
         using var path = UiShape.RoundRect(rect, Radius);
         using var fill = new SolidBrush(FillColor);
-        using var pen = new Pen(BorderColor, 1f);
         e.Graphics.FillPath(fill, path);
-        e.Graphics.DrawPath(pen, path);
+        if (ShowBorder)
+        {
+            using var pen = new Pen(BorderColor, 1f);
+            e.Graphics.DrawPath(pen, path);
+        }
     }
 }
 
 sealed class PillButton : Control
 {
-    public Color FillColor { get; set; } = Color.FromArgb(39, 42, 49);
-    public Color HoverColor { get; set; } = Color.FromArgb(52, 56, 65);
-    public Color BorderColor { get; set; } = Color.FromArgb(50, 54, 64);
-    public Color TextColor { get; set; } = Color.FromArgb(243, 244, 246);
-    public int Radius { get; set; } = 10;
+    public Color FillColor { get; set; } = Color.FromArgb(44, 44, 46);
+    public Color HoverColor { get; set; } = Color.FromArgb(58, 58, 62);
+    public Color TextColor { get; set; } = Color.FromArgb(245, 245, 247);
+    public int Radius { get; set; } = 12;
     bool hover, down;
 
     public PillButton(string text)
     {
         Text = text;
         Cursor = Cursors.Hand;
-        Height = 34;
-        Font = new Font("Segoe UI Semibold", 9.2f);
+        Height = 38;
+        Font = new Font("Segoe UI Semibold", 9.5f);
         DoubleBuffered = true;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Color.FromArgb(28, 30, 35);
+        BackColor = Color.FromArgb(28, 28, 30);
     }
 
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -71,17 +74,85 @@ sealed class PillButton : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
         using var path = UiShape.RoundRect(rect, Radius);
-        Color bg = !Enabled ? Color.FromArgb(25, 27, 32) : down ? ControlPaint.Dark(FillColor, 0.08f) : hover ? HoverColor : FillColor;
-        Color fg = !Enabled ? Color.FromArgb(95, 100, 110) : TextColor;
+        Color bg = !Enabled ? Color.FromArgb(36, 36, 38) : down ? ControlPaint.Dark(FillColor, 0.08f) : hover ? HoverColor : FillColor;
+        Color fg = !Enabled ? Color.FromArgb(110, 110, 116) : TextColor;
         using var fill = new SolidBrush(bg);
         e.Graphics.FillPath(fill, path);
-        if (Enabled && FillColor.R < 180)
-        {
-            using var pen = new Pen(BorderColor, 1f);
-            e.Graphics.DrawPath(pen, path);
-        }
         TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(0, 0, Width, Height), fg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+}
+
+sealed class GroupedRowButton : Control
+{
+    public Color BaseColor { get; set; } = Color.FromArgb(28, 28, 30);
+    public Color HoverColor { get; set; } = Color.FromArgb(44, 44, 46);
+    public Color DividerColor { get; set; } = Color.FromArgb(44, 44, 46);
+    public Color TextColor { get; set; } = Color.FromArgb(245, 245, 247);
+    public Color RightTextColor { get; set; } = Color.FromArgb(152, 152, 159);
+    public string RightText { get => rightText; set { rightText = value; Invalidate(); } }
+    public bool ShowTopDivider { get; set; } = true;
+    public int DividerInset { get; set; } = 16;
+    public bool CenterText { get; set; }
+    string rightText = "›";
+    bool hover, down;
+
+    public GroupedRowButton(string text)
+    {
+        Text = text;
+        Height = 40;
+        Cursor = Cursors.Hand;
+        Font = new Font("Segoe UI", 9.5f);
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { down = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.Clear(BaseColor);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        if (Enabled && (hover || down))
+        {
+            Color hl = down ? ControlPaint.Dark(HoverColor, 0.06f) : HoverColor;
+            var r = new RectangleF(6f, 4f, Width - 12f, Height - 8f);
+            using var path = UiShape.RoundRect(r, 10f);
+            using var fill = new SolidBrush(hl);
+            e.Graphics.FillPath(fill, path);
+        }
+
+        if (ShowTopDivider)
+        {
+            using var pen = new Pen(DividerColor, 1f);
+            e.Graphics.DrawLine(pen, DividerInset, 0, Width - 12, 0);
+        }
+
+        Color fg = !Enabled ? Color.FromArgb(95, 95, 102) : TextColor;
+        if (CenterText)
+        {
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+        else
+        {
+            var leftRect = new Rectangle(16, 0, Width - 120, Height);
+            TextRenderer.DrawText(e.Graphics, Text, Font, leftRect, fg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (!string.IsNullOrEmpty(rightText))
+            {
+                var rightRect = new Rectangle(Width - 116, 0, 100, Height);
+                using var rFont = rightText == "›" ? new Font("Segoe UI", 13.5f) : new Font("Segoe UI Semibold", 8.8f);
+                TextRenderer.DrawText(e.Graphics, rightText, rFont, rightRect, Enabled ? RightTextColor : Color.FromArgb(95, 95, 102),
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            }
+        }
     }
 }
 
@@ -104,7 +175,7 @@ sealed class ToggleSwitch : Control
 
     public ToggleSwitch()
     {
-        Size = new Size(42, 24);
+        Size = new Size(46, 26);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -118,21 +189,59 @@ sealed class ToggleSwitch : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var surf = Parent is RoundedPanel rp ? rp.FillColor : (Parent?.BackColor ?? Color.FromArgb(28, 30, 35));
+        var surf = Parent is RoundedPanel rp ? rp.FillColor : (Parent?.BackColor ?? Color.FromArgb(28, 28, 30));
         e.Graphics.Clear(surf);
         if (Width <= 4 || Height <= 4) return;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
         var trackRect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
         using var trackPath = UiShape.RoundRect(trackRect, (Height - 1f) / 2f);
-        using var trackBrush = new SolidBrush(isChecked ? Color.FromArgb(243, 244, 246) : Color.FromArgb(50, 54, 63));
+        using var trackBrush = new SolidBrush(isChecked ? Color.FromArgb(48, 209, 88) : Color.FromArgb(58, 58, 60));
         e.Graphics.FillPath(trackBrush, trackPath);
 
-        float pad = Math.Max(3f, Height * 0.14f);
-        float knob = Height - pad * 2f;
-        float x = isChecked ? Width - knob - pad : pad;
-        using var knobBrush = new SolidBrush(isChecked ? Color.FromArgb(19, 20, 23) : Color.FromArgb(148, 153, 164));
+        float pad = 2.5f;
+        float knob = Height - pad * 2f - 1f;
+        float x = isChecked ? Width - knob - pad - 0.5f : pad;
+        using var knobBrush = new SolidBrush(Color.White);
         e.Graphics.FillEllipse(knobBrush, x, pad, knob, knob);
+    }
+}
+
+sealed class DarkTrayColorTable : ProfessionalColorTable
+{
+    static readonly Color Surf = Color.FromArgb(28, 28, 30);
+    static readonly Color Hover = Color.FromArgb(44, 44, 46);
+    static readonly Color Sep = Color.FromArgb(52, 52, 56);
+
+    public override Color ToolStripDropDownBackground => Surf;
+    public override Color MenuBorder => Sep;
+    public override Color MenuItemBorder => Color.Transparent;
+    public override Color MenuItemSelected => Hover;
+    public override Color MenuItemSelectedGradientBegin => Hover;
+    public override Color MenuItemSelectedGradientEnd => Hover;
+    public override Color ImageMarginGradientBegin => Surf;
+    public override Color ImageMarginGradientMiddle => Surf;
+    public override Color ImageMarginGradientEnd => Surf;
+    public override Color SeparatorDark => Sep;
+    public override Color SeparatorLight => Sep;
+}
+
+sealed class DarkTrayRenderer : ToolStripProfessionalRenderer
+{
+    public DarkTrayRenderer() : base(new DarkTrayColorTable()) { RoundedEdges = false; }
+
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+    {
+        Color color = (e.Item is ToolStripMenuItem mi && mi.ForeColor != SystemColors.ControlText)
+            ? mi.ForeColor
+            : Color.FromArgb(245, 245, 247);
+        if (!e.Item.Enabled)
+        {
+            TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, color, e.TextFormat);
+            return;
+        }
+        e.TextColor = color;
+        base.OnRenderItemText(e);
     }
 }
 
@@ -152,37 +261,43 @@ static class UiShape
     }
 }
 
-/// <summary>Jendela utama ringkas bertema Obsidian monokrom (selaras dengan aplikasi Android v21.0) + ikon system tray.</summary>
+/// <summary>Jendela utama PC Remote UI V2 — iOS-Inspired OLED Dark (#000000) + System Blue (#0A6CDB) + Dark Tray Menu.</summary>
 sealed class MainForm : Form
 {
-    static readonly Color Bg = Color.FromArgb(19, 20, 23);
-    static readonly Color Panel = Color.FromArgb(28, 30, 35);
-    static readonly Color Surf2 = Color.FromArgb(39, 42, 49);
-    static readonly Color Line = Color.FromArgb(45, 48, 56);
-    static readonly Color Ink = Color.FromArgb(243, 244, 246);
-    static readonly Color Muted = Color.FromArgb(148, 153, 164);
-    static readonly Color Good = Color.FromArgb(123, 211, 137);
-    static readonly Color Danger = Color.FromArgb(229, 115, 107);
+    static readonly Color Bg = Color.Black;
+    static readonly Color Panel = Color.FromArgb(28, 28, 30);
+    static readonly Color Surf2 = Color.FromArgb(44, 44, 46);
+    static readonly Color Line = Color.FromArgb(58, 58, 60);
+    static readonly Color Accent = Color.FromArgb(10, 108, 219);
+    static readonly Color AccentHover = Color.FromArgb(26, 126, 238);
+    static readonly Color AccentTint = Color.FromArgb(77, 163, 255);
+    static readonly Color Ink = Color.FromArgb(245, 245, 247);
+    static readonly Color Muted = Color.FromArgb(152, 152, 159);
+    static readonly Color Good = Color.FromArgb(48, 209, 88);
+    static readonly Color Danger = Color.FromArgb(255, 105, 97);
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
     readonly Config cfg = Config.Load();
     readonly PinGuard pin = new();
     readonly RemoteServer server;
     readonly NotifyIcon tray = new();
-    readonly Label status = new(), pinLabel = new(), addr = new(), devCount = new(), emptyDev = new();
+    readonly ToolStripMenuItem trayStatusItem = new("●  Siap") { Enabled = false };
+    readonly Label status = new(), pinLabel = new(), addrLink = new(), devCount = new();
+    readonly Label emptyTitle = new(), emptySub = new();
     readonly ListBox list = new();
     readonly ToggleSwitch auto = new();
-    readonly PillButton removeBtn = new("Hapus");
-    readonly PillButton copyBtn = new("Salin");
-    readonly PillButton refreshNetBtn = new("Refresh IP");
+    readonly GroupedRowButton removeRow = new("Hapus perangkat") { CenterText = true, RightText = "" };
+    readonly GroupedRowButton refreshNetRow = new("Refresh IP");
     readonly Font devNameFont = new("Segoe UI Semibold", 9.5f);
-    readonly Font devTimeFont = new("Segoe UI", 8.5f);
+    readonly Font devTimeFont = new("Segoe UI", 8.6f);
     readonly ToolTip tip = new();
     readonly System.Windows.Forms.Timer timer = new() { Interval = 60_000 };
     QrPairForm? qrForm;
     int lastDeviceCount;
     int lastOnlineCount;
     string primaryIp = "";
+    string fullAddrText = "";
+    bool copyFeedback;
     bool quitting;
     bool hiddenStart;
 
@@ -201,7 +316,7 @@ sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(400, 540);
+        ClientSize = new Size(400, 586);
         Font = new Font("Segoe UI", 9.5f);
         DoubleBuffered = true;
 
@@ -218,191 +333,224 @@ sealed class MainForm : Form
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.Controls.Add(c);
         }
-        Label SectionCap(string s) => new()
-        {
-            Text = s, AutoSize = true, ForeColor = Muted,
-            Font = new Font("Segoe UI Semibold", 8f), BackColor = Panel,
-        };
 
-        // ---- Header
-        var head = new Panel { Size = new Size(364, 48), BackColor = Bg };
+        // ---- Header V2
+        var head = new Panel { Size = new Size(364, 52), BackColor = Bg };
         var titleLbl = new Label
         {
             Text = "PC Remote", AutoSize = true, Location = new Point(0, 0),
-            Font = new Font("Segoe UI Semibold", 16f), ForeColor = Ink, BackColor = Bg,
+            Font = new Font("Segoe UI", 17f, FontStyle.Bold), ForeColor = Ink, BackColor = Bg,
         };
-        var verBadge = new RoundedPanel
+        var verLbl = new Label
         {
-            Size = new Size(52, 22), Location = new Point(312, 4),
+            Text = "v21.0", AutoSize = false, Size = new Size(64, 24), Location = new Point(300, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Padding = new Padding(4, 1, 4, 1),
-            FillColor = Panel, BorderColor = Line, Radius = 11,
+            TextAlign = ContentAlignment.MiddleRight,
+            Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
         };
-        verBadge.Controls.Add(new Label
-        {
-            Text = "v21.0", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
-            Font = new Font("Segoe UI Semibold", 8.2f), ForeColor = Muted, BackColor = Panel,
-        });
         status.AutoSize = false;
         status.Size = new Size(362, 20);
-        status.Location = new Point(1, 28);
+        status.Location = new Point(1, 31);
         status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         status.AutoEllipsis = true;
-        status.Font = new Font("Segoe UI", 9f);
+        status.Font = new Font("Segoe UI Semibold", 9f);
         status.BackColor = Bg;
-        head.Controls.AddRange(new Control[] { titleLbl, verBadge, status });
+        head.Controls.AddRange(new Control[] { titleLbl, verLbl, status });
         AddRow(head);
 
-        // ---- Card 1: PIN & QR
-        var pinCard = new RoundedPanel { Size = new Size(364, 84) };
-        var pinCap = SectionCap("PIN");
-        pinCap.Location = new Point(14, 10);
+        // ---- Card 1: Unified PIN + IP Link + Tampilkan QR / PIN baru
+        var pinCard = new RoundedPanel { Size = new Size(364, 140), FillColor = Panel, Radius = 16 };
+        var pinCap = new Label
+        {
+            Text = "PIN untuk HP", AutoSize = true, Location = new Point(16, 12),
+            ForeColor = Muted, Font = new Font("Segoe UI Semibold", 8.5f), BackColor = Panel,
+        };
         pinLabel.AutoSize = true;
-        pinLabel.Location = new Point(12, 30);
+        pinLabel.Location = new Point(14, 30);
         pinLabel.Font = new Font("Consolas", 23f, FontStyle.Bold);
         pinLabel.ForeColor = Ink;
         pinLabel.BackColor = Panel;
-        var qrBtn = new PillButton("QR")
+
+        addrLink.AutoSize = false;
+        addrLink.Size = new Size(332, 20);
+        addrLink.Location = new Point(16, 68);
+        addrLink.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        addrLink.AutoEllipsis = true;
+        addrLink.Font = new Font("Segoe UI Semibold", 9f);
+        addrLink.ForeColor = AccentTint;
+        addrLink.BackColor = Panel;
+        addrLink.Cursor = Cursors.Hand;
+        addrLink.Click += (_, _) => CopyIp();
+
+        var qrBtn = new PillButton("Tampilkan QR")
         {
-            Size = new Size(62, 36), Location = new Point(206, 30),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Size = new Size(162, 38), Location = new Point(16, 92),
+            FillColor = Accent, HoverColor = AccentHover, TextColor = Ink, Radius = 12,
         };
         tip.SetToolTip(qrBtn, "Tampilkan kode QR untuk dipindai dari PC Remote di HP");
         qrBtn.Click += (_, _) => ShowQrDialog();
-        var newPinBtn = new PillButton("Baru")
+
+        var newPinBtn = new PillButton("PIN baru")
         {
-            Size = new Size(76, 36), Location = new Point(274, 30),
+            Size = new Size(162, 38), Location = new Point(186, 92),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            FillColor = Ink, HoverColor = Color.FromArgb(222, 224, 228), TextColor = Bg,
+            FillColor = Surf2, HoverColor = Color.FromArgb(62, 62, 66), TextColor = Ink, Radius = 12,
         };
         newPinBtn.Click += (_, _) => pin.Regenerate();
-        pinCard.Controls.AddRange(new Control[] { pinCap, pinLabel, qrBtn, newPinBtn });
+
+        pinCard.Controls.AddRange(new Control[] { pinCap, pinLabel, addrLink, qrBtn, newPinBtn });
         AddRow(pinCard, 10);
 
-        // ---- Card 2: IP
-        var netCard = new RoundedPanel { Size = new Size(364, 72) };
-        var netCap = SectionCap("IP");
-        netCap.Location = new Point(14, 10);
-        addr.AutoSize = false;
-        addr.Size = new Size(248, 32);
-        addr.Location = new Point(14, 29);
-        addr.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        addr.AutoEllipsis = true;
-        addr.Font = new Font("Consolas", 10.5f);
-        addr.ForeColor = Ink;
-        addr.BackColor = Panel;
-        addr.TextAlign = ContentAlignment.MiddleLeft;
-        copyBtn.Size = new Size(84, 34);
-        copyBtn.Location = new Point(266, 26);
-        copyBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        copyBtn.Click += (_, _) => CopyIp();
-        netCard.Controls.AddRange(new Control[] { netCap, addr, copyBtn });
-        AddRow(netCard, 10);
-
-        // ---- Card 3: Perangkat
-        var devCard = new RoundedPanel { Size = new Size(364, 178) };
-        var devCap = SectionCap("PERANGKAT");
-        devCap.Location = new Point(14, 10);
+        // ---- Card 2: Perangkat (Grouped List + Empty State + Hapus perangkat)
+        var devHdr = new Panel { Size = new Size(364, 20), BackColor = Bg };
+        devHdr.Controls.Add(new Label
+        {
+            Text = "Perangkat", AutoSize = true, Location = new Point(4, 1),
+            ForeColor = Muted, Font = new Font("Segoe UI Semibold", 8.8f), BackColor = Bg,
+        });
         devCount.AutoSize = false;
-        devCount.Size = new Size(60, 16);
-        devCount.Location = new Point(290, 10);
+        devCount.Size = new Size(64, 18);
+        devCount.Location = new Point(296, 1);
         devCount.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         devCount.TextAlign = ContentAlignment.MiddleRight;
-        devCount.Font = new Font("Segoe UI Semibold", 8.2f);
+        devCount.Font = new Font("Segoe UI Semibold", 8.5f);
         devCount.ForeColor = Muted;
-        devCount.BackColor = Panel;
+        devCount.BackColor = Bg;
+        devHdr.Controls.Add(devCount);
+        AddRow(devHdr, 12);
 
-        list.Location = new Point(10, 30);
-        list.Size = new Size(344, 96);
+        var devCard = new RoundedPanel { Size = new Size(364, 146), FillColor = Panel, Radius = 16 };
+        list.Location = new Point(8, 8);
+        list.Size = new Size(348, 92);
         list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         list.BackColor = Panel;
         list.ForeColor = Ink;
         list.BorderStyle = BorderStyle.None;
         list.DrawMode = DrawMode.OwnerDrawFixed;
-        list.ItemHeight = 32;
+        list.ItemHeight = 36;
         list.IntegralHeight = false;
         list.DrawItem += DrawDeviceItem;
-        list.SelectedIndexChanged += (_, _) => removeBtn.Enabled = list.SelectedItem is Item;
+        list.SelectedIndexChanged += (_, _) => removeRow.Enabled = list.SelectedItem is Item;
 
-        emptyDev.Text = "Belum ada perangkat";
-        emptyDev.AutoSize = false;
-        emptyDev.Size = new Size(336, 30);
-        emptyDev.Location = new Point(14, 62);
-        emptyDev.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        emptyDev.TextAlign = ContentAlignment.MiddleCenter;
-        emptyDev.ForeColor = Muted;
-        emptyDev.BackColor = Panel;
-        emptyDev.Font = new Font("Segoe UI", 9f);
+        emptyTitle.Text = "Belum ada HP terhubung";
+        emptyTitle.AutoSize = false;
+        emptyTitle.Size = new Size(332, 24);
+        emptyTitle.Location = new Point(16, 46);
+        emptyTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        emptyTitle.TextAlign = ContentAlignment.MiddleCenter;
+        emptyTitle.ForeColor = Ink;
+        emptyTitle.BackColor = Panel;
+        emptyTitle.Font = new Font("Segoe UI Semibold", 9.8f);
 
-        removeBtn.Size = new Size(336, 34);
-        removeBtn.Location = new Point(14, 132);
-        removeBtn.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        removeBtn.TextColor = Danger;
-        removeBtn.Enabled = false;
-        removeBtn.Click += (_, _) => RemoveSelected();
+        emptySub.Text = "Pindai QR atau masukkan PIN di HP";
+        emptySub.AutoSize = false;
+        emptySub.Size = new Size(332, 20);
+        emptySub.Location = new Point(16, 72);
+        emptySub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        emptySub.TextAlign = ContentAlignment.MiddleCenter;
+        emptySub.ForeColor = Muted;
+        emptySub.BackColor = Panel;
+        emptySub.Font = new Font("Segoe UI", 8.6f);
 
-        devCard.Controls.AddRange(new Control[] { devCap, devCount, emptyDev, list, removeBtn });
-        AddRow(devCard, 10);
+        removeRow.Location = new Point(8, 102);
+        removeRow.Size = new Size(348, 38);
+        removeRow.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        removeRow.TextColor = Danger;
+        removeRow.Font = new Font("Segoe UI Semibold", 9.3f);
+        removeRow.DividerInset = 10;
+        removeRow.Enabled = false;
+        removeRow.Click += (_, _) => RemoveSelected();
 
-        // ---- Card 4: Pengaturan
-        var setCard = new RoundedPanel { Size = new Size(364, 92) };
+        devCard.Controls.AddRange(new Control[] { emptyTitle, emptySub, list, removeRow });
+        AddRow(devCard, 6);
+
+        // ---- Card 3: Pengaturan (iOS Grouped 4-Row Card)
+        var setHdr = new Panel { Size = new Size(364, 20), BackColor = Bg };
+        setHdr.Controls.Add(new Label
+        {
+            Text = "Pengaturan", AutoSize = true, Location = new Point(4, 1),
+            ForeColor = Muted, Font = new Font("Segoe UI Semibold", 8.8f), BackColor = Bg,
+        });
+        AddRow(setHdr, 12);
+
+        var setCard = new RoundedPanel { Size = new Size(364, 166), FillColor = Panel, Radius = 16 };
+
+        var autoRow = new Panel { Location = new Point(6, 4), Size = new Size(352, 39), BackColor = Panel };
         var autoLbl = new Label
         {
-            Text = "Mulai otomatis", AutoSize = true, Location = new Point(14, 14),
+            Text = "Mulai otomatis", AutoSize = true, Location = new Point(10, 10),
             ForeColor = Ink, BackColor = Panel, Font = new Font("Segoe UI", 9.5f), Cursor = Cursors.Hand,
         };
-        auto.Location = new Point(308, 12);
+        auto.Location = new Point(294, 7);
         auto.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         bool autoOn = IsAutoStart();
-        if (autoOn) SetAutoStart(true); // perbarui otomatis path Registry ke .exe versi terbaru agar reboot tidak membuka versi lama!
+        if (autoOn) SetAutoStart(true);
         auto.Checked = autoOn;
         auto.CheckedChanged += (_, _) => SetAutoStart(auto.Checked);
         autoLbl.Click += (_, _) => auto.Checked = !auto.Checked;
+        autoRow.Controls.AddRange(new Control[] { autoLbl, auto });
 
         bool elevated = IsElevated();
-        var adminBtn = new PillButton(elevated ? "Admin ✓" : "Mode Admin")
+        var adminRow = new GroupedRowButton("Mode Admin")
         {
-            Size = new Size(108, 34), Location = new Point(14, 46),
-            TextColor = elevated ? Good : Ink,
-            FillColor = elevated ? Panel : Surf2,
-            HoverColor = elevated ? Panel : Color.FromArgb(52, 56, 65),
+            Location = new Point(6, 43), Size = new Size(352, 39),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            RightText = elevated ? "Aktif ✓" : "›",
+            RightTextColor = elevated ? Good : Muted,
             Cursor = elevated ? Cursors.Default : Cursors.Hand,
         };
-        tip.SetToolTip(adminBtn, elevated
+        tip.SetToolTip(adminRow, elevated
             ? "Berjalan sebagai Administrator (kursor & shortcut aktif di Task Manager / jendela Admin)"
             : "Jalankan ulang sebagai Administrator agar kursor & shortcut bekerja di Task Manager / jendela Admin");
-        if (!elevated) adminBtn.Click += (_, _) => RestartAsAdmin();
+        if (!elevated) adminRow.Click += (_, _) => RestartAsAdmin();
 
-        var fwBtn = new PillButton("Firewall")
+        var fwRow = new GroupedRowButton("Izinkan di Firewall")
         {
-            Size = new Size(108, 34), Location = new Point(128, 46),
+            Location = new Point(6, 82), Size = new Size(352, 39),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
         };
-        fwBtn.Click += (_, _) => AllowFirewall();
+        fwRow.Click += (_, _) => AllowFirewall();
 
-        refreshNetBtn.Size = new Size(108, 34);
-        refreshNetBtn.Location = new Point(242, 46);
-        refreshNetBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        refreshNetBtn.Click += (_, _) => RefreshNetwork();
+        refreshNetRow.Location = new Point(6, 121);
+        refreshNetRow.Size = new Size(352, 39);
+        refreshNetRow.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        refreshNetRow.Click += (_, _) => RefreshNetwork();
 
-        setCard.Controls.AddRange(new Control[] { autoLbl, auto, adminBtn, fwBtn, refreshNetBtn });
-        AddRow(setCard, 10);
+        setCard.Controls.AddRange(new Control[] { autoRow, adminRow, fwRow, refreshNetRow });
+        AddRow(setCard, 6);
 
         Controls.Add(root);
         ResumeLayout(true);
-        list.ItemHeight = (int)Math.Round(32 * DeviceDpi / 96f);
+        list.ItemHeight = (int)Math.Round(36 * DeviceDpi / 96f);
 
-        // ---- System Tray
+        // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
         tray.Text = "PC Remote v21.0";
         tray.Visible = true;
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Buka", null, (_, _) => ShowWindow());
+        var menu = new ContextMenuStrip
+        {
+            Renderer = new DarkTrayRenderer(),
+            ShowImageMargin = false,
+            BackColor = Panel,
+            ForeColor = Ink,
+            Font = new Font("Segoe UI", 9.3f),
+        };
+        trayStatusItem.ForeColor = Muted;
+        trayStatusItem.Font = new Font("Segoe UI Semibold", 9.2f);
+        menu.Items.Add(trayStatusItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Buka PC Remote", null, (_, _) => ShowWindow());
         menu.Items.Add("Tampilkan QR", null, (_, _) => { ShowWindow(); ShowQrDialog(); });
-        menu.Items.Add("PIN Baru", null, (_, _) => pin.Regenerate());
-        menu.Items.Add("Refresh Jaringan", null, (_, _) => RefreshNetwork());
+        menu.Items.Add("PIN baru", null, (_, _) => pin.Regenerate());
+        menu.Items.Add("Refresh jaringan", null, (_, _) => RefreshNetwork());
         if (!elevated) menu.Items.Add("Mode Admin", null, (_, _) => RestartAsAdmin());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Keluar", null, (_, _) => { quitting = true; Close(); });
+        var exitItem = new ToolStripMenuItem("Keluar", null, (_, _) => { quitting = true; Close(); })
+        {
+            ForeColor = Danger,
+            Font = new Font("Segoe UI Semibold", 9.3f),
+        };
+        menu.Items.Add(exitItem);
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => ShowWindow();
 
@@ -440,7 +588,7 @@ sealed class MainForm : Form
         {
             int dark = 1;
             Native.DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));       // DWMWA_USE_IMMERSIVE_DARK_MODE
-            int caption = 0x00171413;                                               // #131417 (BGR)
+            int caption = 0x00000000;                                               // Pure OLED Black #000000
             Native.DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));    // DWMWA_CAPTION_COLOR
         }
         catch { }
@@ -457,22 +605,27 @@ sealed class MainForm : Form
         bool sel = (e.State & DrawItemState.Selected) != 0;
         if (sel)
         {
-            var r = new RectangleF(e.Bounds.X + 2, e.Bounds.Y + 2, e.Bounds.Width - 4, e.Bounds.Height - 4);
-            using var path = UiShape.RoundRect(r, 8);
+            var r = new RectangleF(e.Bounds.X + 4, e.Bounds.Y + 2, e.Bounds.Width - 8, e.Bounds.Height - 4);
+            using var path = UiShape.RoundRect(r, 10);
             using var sb = new SolidBrush(Surf2);
             e.Graphics.FillPath(sb, path);
+        }
+        else if (e.Index > 0)
+        {
+            using var div = new Pen(Surf2, 1f);
+            e.Graphics.DrawLine(div, e.Bounds.X + 12, e.Bounds.Y, e.Bounds.Right - 8, e.Bounds.Y);
         }
 
         int dotY = e.Bounds.Y + (e.Bounds.Height - 8) / 2;
         using var dotBrush = new SolidBrush(it.Online ? Good : Line);
-        e.Graphics.FillEllipse(dotBrush, e.Bounds.X + 10, dotY, 8, 8);
+        e.Graphics.FillEllipse(dotBrush, e.Bounds.X + 12, dotY, 8, 8);
 
-        var nameRect = new Rectangle(e.Bounds.X + 26, e.Bounds.Y, e.Bounds.Width - 134, e.Bounds.Height);
+        var nameRect = new Rectangle(e.Bounds.X + 28, e.Bounds.Y, e.Bounds.Width - 138, e.Bounds.Height);
         TextRenderer.DrawText(e.Graphics, it.D.Name, devNameFont, nameRect, Ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
         string right = it.Online ? "Online" : it.D.LastSeen.ToString("dd MMM HH:mm");
-        var timeRect = new Rectangle(e.Bounds.Right - 108, e.Bounds.Y, 98, e.Bounds.Height);
+        var timeRect = new Rectangle(e.Bounds.Right - 108, e.Bounds.Y, 96, e.Bounds.Height);
         TextRenderer.DrawText(e.Graphics, right, devTimeFont, timeRect, it.Online ? Good : Muted,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
     }
@@ -483,8 +636,17 @@ sealed class MainForm : Form
         try
         {
             Clipboard.SetText(primaryIp);
-            copyBtn.Text = "Tersalin";
-            _ = Task.Delay(1200).ContinueWith(_ => Post(() => copyBtn.Text = "Salin"));
+            copyFeedback = true;
+            addrLink.Text = $"{primaryIp} : {RemoteServer.Port}  ·  Tersalin ✓";
+            addrLink.ForeColor = Good;
+            _ = Task.Delay(1400).ContinueWith(_ => Post(() =>
+            {
+                copyFeedback = false;
+                addrLink.ForeColor = AccentTint;
+                addrLink.Text = string.IsNullOrEmpty(primaryIp)
+                    ? "Tidak ada jaringan lokal"
+                    : $"{primaryIp} : {RemoteServer.Port}  ·  Salin";
+            }));
         }
         catch { }
     }
@@ -493,18 +655,29 @@ sealed class MainForm : Form
     {
         server.ResetNetwork(killClients: false, force: true);
         UpdateAddr();
-        refreshNetBtn.Text = "Diperbarui";
-        _ = Task.Delay(1200).ContinueWith(_ => Post(() => refreshNetBtn.Text = "Refresh IP"));
+        refreshNetRow.RightText = "Diperbarui ✓";
+        refreshNetRow.RightTextColor = Good;
+        _ = Task.Delay(1400).ContinueWith(_ => Post(() =>
+        {
+            refreshNetRow.RightText = "›";
+            refreshNetRow.RightTextColor = Muted;
+        }));
     }
 
     void UpdateAddr()
     {
         var ips = GetLocalIps();
         primaryIp = ips.FirstOrDefault() ?? "";
-        copyBtn.Enabled = !string.IsNullOrEmpty(primaryIp);
-        string full = ips.Count == 0 ? "Tidak ada jaringan" : string.Join(" / ", ips) + $" :{RemoteServer.Port}";
-        addr.Text = full;
-        tip.SetToolTip(addr, full);
+        fullAddrText = ips.Count == 0 ? "Tidak ada jaringan lokal" : string.Join(" / ", ips) + $" :{RemoteServer.Port}";
+        if (!copyFeedback)
+        {
+            addrLink.Text = string.IsNullOrEmpty(primaryIp)
+                ? "Tidak ada jaringan lokal"
+                : $"{primaryIp} : {RemoteServer.Port}  ·  Salin";
+            addrLink.ForeColor = string.IsNullOrEmpty(primaryIp) ? Muted : AccentTint;
+            addrLink.Cursor = string.IsNullOrEmpty(primaryIp) ? Cursors.Default : Cursors.Hand;
+        }
+        tip.SetToolTip(addrLink, fullAddrText);
         UpdateQrDialog(ips);
     }
 
@@ -564,11 +737,15 @@ sealed class MainForm : Form
     {
         var names = server.ConnectedNames();
         var streamInfo = server.StreamSummary();
-        status.Text = names.Count > 0
-            ? "●  " + string.Join(", ", names) + (streamInfo.Length > 0 ? "  ·  " + streamInfo : "")
-            : "●  Siap";
-        status.ForeColor = names.Count > 0 ? Good : Muted;
-        tray.Text = names.Count > 0 ? "PC Remote — Terhubung" : "PC Remote v21.0";
+        bool hasConn = names.Count > 0;
+        status.Text = hasConn
+            ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
+            : "●  Siap, menunggu HP";
+        status.ForeColor = hasConn ? Good : Muted;
+        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v21.0";
+        trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
+        trayStatusItem.ForeColor = hasConn ? Good : Muted;
+
         var p = pin.Pin;
         pinLabel.Text = p.Length == 6 ? p.Insert(3, " ") : p;
         UpdateAddr();
@@ -578,11 +755,11 @@ sealed class MainForm : Form
         var devs = cfg.Snapshot();
         if ((devs.Count > lastDeviceCount || online.Count > lastOnlineCount) && qrForm != null && !qrForm.IsDisposed)
         {
-            // Perangkat berhasil dipasangkan/terhubung via QR/PIN: tutup jendela QR otomatis dengan bersih
             try { qrForm.Close(); } catch { }
         }
         lastDeviceCount = devs.Count;
         lastOnlineCount = online.Count;
+
         list.BeginUpdate();
         list.Items.Clear();
         foreach (var d in devs)
@@ -590,11 +767,17 @@ sealed class MainForm : Form
             int i = list.Items.Add(new Item(d, online.Contains(d.Id)));
             if (d.Id == sel) list.SelectedIndex = i;
         }
+        if (list.SelectedIndex < 0 && list.Items.Count == 1)
+            list.SelectedIndex = 0;
         list.EndUpdate();
-        list.Visible = devs.Count > 0;
-        emptyDev.Visible = devs.Count == 0;
-        devCount.Text = devs.Count > 0 ? devs.Count.ToString() : "";
-        removeBtn.Enabled = list.SelectedItem is Item;
+
+        bool hasDevs = devs.Count > 0;
+        list.Visible = hasDevs;
+        removeRow.Visible = hasDevs;
+        emptyTitle.Visible = !hasDevs;
+        emptySub.Visible = !hasDevs;
+        devCount.Text = hasDevs ? devs.Count.ToString() : "";
+        removeRow.Enabled = list.SelectedItem is Item;
     }
 
     static List<string> GetLocalIps()
@@ -720,10 +903,10 @@ sealed class MainForm : Form
             path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
             path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
-            using var light = new SolidBrush(Ink);
-            g.FillPath(light, path);
-            using var dark = new SolidBrush(Panel);
-            g.FillPolygon(dark, new[] { new Point(25, 16), new Point(25, 48), new Point(50, 32) });
+            using var blue = new SolidBrush(Accent);
+            g.FillPath(blue, path);
+            using var white = new SolidBrush(Ink);
+            g.FillPolygon(white, new[] { new Point(25, 16), new Point(25, 48), new Point(50, 32) });
         }
         return Icon.FromHandle(bmp.GetHicon());
     }
@@ -746,13 +929,15 @@ sealed class MainForm : Form
     }
 }
 
-/// <summary>Jendela QR Pairing Obsidian beresolusi tajam (otomatis ikut memperbarui saat PIN/IP berubah & menutup setelah berhasil pairing).</summary>
+/// <summary>Jendela QR Pairing V2 — Pure OLED Black (#000000), kartu QR putih bulat 18px, dan tombol biru #0A6CDB.</summary>
 sealed class QrPairForm : Form
 {
-    static readonly Color Bg = Color.FromArgb(19, 20, 23);
-    static readonly Color Line = Color.FromArgb(45, 48, 56);
-    static readonly Color Ink = Color.FromArgb(243, 244, 246);
-    static readonly Color Muted = Color.FromArgb(148, 153, 164);
+    static readonly Color Bg = Color.Black;
+    static readonly Color Surf2 = Color.FromArgb(44, 44, 46);
+    static readonly Color Accent = Color.FromArgb(10, 108, 219);
+    static readonly Color AccentHover = Color.FromArgb(26, 126, 238);
+    static readonly Color Ink = Color.FromArgb(245, 245, 247);
+    static readonly Color Muted = Color.FromArgb(152, 152, 159);
 
     readonly PictureBox pic = new();
     readonly Label pinLbl = new();
@@ -762,7 +947,7 @@ sealed class QrPairForm : Form
 
     public QrPairForm(Icon? appIcon, Action onNewPin)
     {
-        Text = "Pairing QR";
+        Text = "Pindai QR";
         if (appIcon != null) Icon = appIcon;
         BackColor = Bg;
         ForeColor = Ink;
@@ -773,17 +958,16 @@ sealed class QrPairForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(300, 396);
+        ClientSize = new Size(300, 412);
         Font = new Font("Segoe UI", 9.5f);
         DoubleBuffered = true;
 
         var qrCard = new RoundedPanel
         {
             Size = new Size(244, 244),
-            Location = new Point(28, 18),
+            Location = new Point(28, 20),
             FillColor = Color.White,
-            BorderColor = Line,
-            Radius = 16,
+            Radius = 18,
         };
         pic.Size = new Size(220, 220);
         pic.Location = new Point(12, 12);
@@ -792,40 +976,45 @@ sealed class QrPairForm : Form
         qrCard.Controls.Add(pic);
 
         pinLbl.AutoSize = false;
-        pinLbl.Size = new Size(264, 34);
-        pinLbl.Location = new Point(18, 272);
+        pinLbl.Size = new Size(264, 36);
+        pinLbl.Location = new Point(18, 276);
         pinLbl.TextAlign = ContentAlignment.MiddleCenter;
-        pinLbl.Font = new Font("Consolas", 20f, FontStyle.Bold);
+        pinLbl.Font = new Font("Consolas", 21f, FontStyle.Bold);
         pinLbl.ForeColor = Ink;
         pinLbl.BackColor = Bg;
 
         infoLbl.AutoSize = false;
         infoLbl.Size = new Size(264, 22);
-        infoLbl.Location = new Point(18, 306);
+        infoLbl.Location = new Point(18, 314);
         infoLbl.TextAlign = ContentAlignment.MiddleCenter;
         infoLbl.AutoEllipsis = true;
         infoLbl.Font = new Font("Segoe UI", 8.8f);
         infoLbl.ForeColor = Muted;
         infoLbl.BackColor = Bg;
 
-        var newPinBtn = new PillButton("PIN Baru")
+        var newPinBtn = new PillButton("PIN baru")
         {
-            Size = new Size(124, 36),
-            Location = new Point(28, 340),
-            FillColor = Ink,
-            HoverColor = Color.FromArgb(222, 224, 228),
-            TextColor = Bg,
+            Size = new Size(117, 40),
+            Location = new Point(28, 350),
+            FillColor = Surf2,
+            HoverColor = Color.FromArgb(62, 62, 66),
+            TextColor = Ink,
+            Radius = 12,
         };
         newPinBtn.Click += (_, _) => onNewPin();
 
-        var closeBtn = new PillButton("Tutup")
+        var doneBtn = new PillButton("Selesai")
         {
-            Size = new Size(112, 36),
-            Location = new Point(160, 340),
+            Size = new Size(117, 40),
+            Location = new Point(155, 350),
+            FillColor = Accent,
+            HoverColor = AccentHover,
+            TextColor = Ink,
+            Radius = 12,
         };
-        closeBtn.Click += (_, _) => Close();
+        doneBtn.Click += (_, _) => Close();
 
-        Controls.AddRange(new Control[] { qrCard, pinLbl, infoLbl, newPinBtn, closeBtn });
+        Controls.AddRange(new Control[] { qrCard, pinLbl, infoLbl, newPinBtn, doneBtn });
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -835,7 +1024,7 @@ sealed class QrPairForm : Form
         {
             int dark = 1;
             Native.DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
-            int caption = 0x00171413;
+            int caption = 0x00000000;
             Native.DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));
         }
         catch { }
@@ -846,7 +1035,7 @@ sealed class QrPairForm : Form
         pinLbl.Text = formattedPin;
         infoLbl.Text = string.IsNullOrEmpty(ipText)
             ? "Tidak ada jaringan lokal"
-            : $"Scan dari PC Remote di HP · {ipText}";
+            : $"Pindai dari PC Remote di HP · {ipText}";
 
         if (payload == lastPayload) return;
         lastPayload = payload;

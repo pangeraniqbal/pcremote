@@ -55,11 +55,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
@@ -116,7 +114,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-private val ScreenBackdrop = Color(0xFF0A0B0D)
+private val ScreenBackdrop = Color(0xFF0A0A0C)
 
 private fun Context.findActivity(): Activity? {
     var c: Context? = this
@@ -140,7 +138,9 @@ fun App() {
     }
     Box(Modifier.fillMaxSize().background(Bg)) {
         when (val s = st) {
-            is Conn.Boot -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Ink) }
+            is Conn.Boot -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Accent)
+            }
             is Conn.Unpaired -> PairScreen(s.reason)
             else -> MainScreen()
         }
@@ -172,7 +172,8 @@ private fun PageContent() {
 private fun ScreenMonitorView(
     fillPane: Boolean,
     fullscreen: Boolean = false,
-    maxHeight: Dp = 280.dp,
+    rounded: Dp = 14.dp,
+    maxHeight: Dp = 232.dp,
     modifier: Modifier = Modifier,
 ) {
     val frame by Core.conn.screenFrame.collectAsStateWithLifecycle()
@@ -228,6 +229,7 @@ private fun ScreenMonitorView(
         else 16f / 9f
     }
 
+    val shape = RoundedCornerShape(if (fullscreen) 0.dp else rounded)
     val boxMod = when {
         fullscreen -> modifier
             .fillMaxSize()
@@ -235,12 +237,13 @@ private fun ScreenMonitorView(
             .clipToBounds()
         fillPane -> modifier
             .fillMaxWidth()
+            .clip(shape)
             .background(ScreenBackdrop)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
             .clipToBounds()
         else -> modifier
             .fillMaxWidth()
             .heightIn(max = maxHeight)
+            .clip(shape)
             .background(ScreenBackdrop)
             .clipToBounds()
     }
@@ -332,7 +335,7 @@ private fun ScreenMonitorView(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             CircularProgressIndicator(
-                                color = Ink,
+                                color = Accent,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(22.dp),
                             )
@@ -368,7 +371,7 @@ private fun ScreenMonitorView(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         CircularProgressIndicator(
-                            color = Ink,
+                            color = Accent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(22.dp),
                         )
@@ -384,7 +387,7 @@ private fun ScreenMonitorView(
 
             // Lapisan gestur sentuh di atas video (di bawah HUD & Keyboard):
             // - Mode split: cubit 2 jari untuk zoom + geser untuk pan.
-            // - Mode layar penuh: Trackpad penuh (geser/klik/drag/scroll/cubit) atau Sentuh Langsung (ketuk posisi tepat di layar PC + tahan = klik kanan).
+            // - Mode layar penuh: Trackpad penuh atau Sentuh Langsung (ketuk posisi tepat + tahan = klik kanan).
             Box(
                 Modifier
                     .fillMaxSize()
@@ -473,7 +476,6 @@ private fun ScreenMonitorView(
                                                 }
                                             }
                                         } else {
-                                            // Fullscreen mode Trackpad tanpa zoom: geser 2 jari = scroll PC
                                             if (!scrolled && sTotal.getDistance() > slop) {
                                                 scrolled = true
                                                 moved = true
@@ -500,7 +502,6 @@ private fun ScreenMonitorView(
                                                 p.consume()
                                             }
                                         } else if (!directTouch) {
-                                            // Fullscreen Mode Trackpad: geser 1 jari = gerakkan kursor PC (presisi 0.25 px UDP)
                                             if (!moved && total.getDistance() > moveSlop) {
                                                 moved = true
                                                 if (dragCandidate) {
@@ -515,9 +516,6 @@ private fun ScreenMonitorView(
                                             }
                                             if (p.positionChanged()) p.consume()
                                         } else if (!longFired) {
-                                            // Fullscreen Mode Sentuh Langsung:
-                                            // - Saat zoomed (> 1.02x): geser 1 jari = pan layar
-                                            // - Saat normal (1.0x): geser 1 jari = drag kiri langsung di layar PC
                                             if (!moved && total.getDistance() > slop) {
                                                 moved = true
                                                 if (scale <= 1.02f && downNorm != null) {
@@ -587,7 +585,6 @@ private fun ScreenMonitorView(
                                             Core.conn.mouseAbs(downNorm.first, downNorm.second, "click")
                                             hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         } else {
-                                            // Ketuk di luar area gambar (bar hitam letterbox) = tampil/sembunyikan HUD
                                             val next = !showHud
                                             showHud = next
                                             if (next) hudTick++
@@ -600,17 +597,16 @@ private fun ScreenMonitorView(
             )
 
             if (fullscreen) {
-                // Tombol sudut mungil transparan saat HUD tersembunyi agar kontrol selalu mudah dipanggil 1 ketuk
+                // Tombol sudut mungil saat HUD tersembunyi agar kontrol selalu mudah dipanggil 1 ketuk
                 if (!showHud) {
                     Box(
                         Modifier
                             .align(Alignment.TopEnd)
                             .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(10.dp)
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x66131417))
-                            .border(1.dp, CardBorder.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Surf.copy(alpha = 0.85f))
                             .clickable {
                                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showHud = true
@@ -621,13 +617,13 @@ private fun ScreenMonitorView(
                         Icon(
                             Icons.Default.Tune,
                             contentDescription = "Tampilkan kontrol",
-                            tint = Ink.copy(alpha = 0.78f),
-                            modifier = Modifier.size(16.dp),
+                            tint = Ink,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
 
-                // HUD kontrol mengambang di pojok kanan atas (otomatis menghilang setelah 4.2 dtk agar layar tetap bersih)
+                // HUD kontrol pil mengambang V2 di pojok kanan atas
                 AnimatedVisibility(
                     visible = showHud,
                     enter = fadeIn(),
@@ -638,68 +634,78 @@ private fun ScreenMonitorView(
                         .padding(12.dp),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        Modifier
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(Surf.copy(alpha = 0.94f))
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Pilih mode kontrol: Pad (Trackpad relatif) vs Sentuh (Ketuk langsung di layar PC)
+                        // Mode: Pad vs Sentuh
                         Row(
                             Modifier
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (directTouch) Ink else Color(0xCC131417))
-                                .border(1.dp, if (directTouch) Ink else CardBorder, RoundedCornerShape(11.dp))
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (directTouch) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     directTouch = !directTouch
                                     hudTick++
                                     Core.toasts.tryEmit(if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad")
                                 }
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 Icons.Default.TouchApp,
                                 contentDescription = if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad",
-                                tint = if (directTouch) Bg else Ink,
-                                modifier = Modifier.size(16.dp),
+                                tint = Ink,
+                                modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                if (directTouch) "Sentuh" else "Pad",
-                                color = if (directTouch) Bg else Ink,
-                                fontSize = 11.5.sp,
+                                if (directTouch) "Mode: Sentuh" else "Mode: Pad",
+                                color = Ink,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
                         }
-                        // Tombol Keyboard mengambang
-                        Box(
+                        // Keyboard
+                        Row(
                             Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (showKb) Ink else Color(0xCC131417))
-                                .border(1.dp, if (showKb) Ink else CardBorder, RoundedCornerShape(11.dp))
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (showKb) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showKb = !showKb
                                     hudTick++
-                                },
-                            contentAlignment = Alignment.Center,
+                                }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 Icons.Default.Keyboard,
                                 contentDescription = "Keyboard",
-                                tint = if (showKb) Bg else Ink,
+                                tint = Ink,
                                 modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                "Keyboard",
+                                color = Ink,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
                             )
                         }
                         if (scale > 1.02f) {
                             Row(
                                 Modifier
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(Color(0xCC131417))
-                                    .border(1.dp, CardBorder, RoundedCornerShape(11.dp))
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Surf2)
                                     .clickable {
                                         scale = 1f
                                         offset = Offset.Zero
@@ -709,16 +715,15 @@ private fun ScreenMonitorView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(15.dp))
-                                Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(16.dp))
+                                Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
                         Box(
                             Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (cropFill) Ink else Color(0xCC131417))
-                                .border(1.dp, if (cropFill) Ink else CardBorder, RoundedCornerShape(11.dp))
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (cropFill) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     cropFill = !cropFill
@@ -731,70 +736,52 @@ private fun ScreenMonitorView(
                             Icon(
                                 Icons.Default.AspectRatio,
                                 contentDescription = if (cropFill) "Pas layar" else "Penuhi layar",
-                                tint = if (cropFill) Bg else Ink,
+                                tint = Ink,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
                         Box(
                             Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(Color(0xCC131417))
-                                .border(1.dp, CardBorder, RoundedCornerShape(11.dp))
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showKb = false
                                     Core.screenFullscreen.value = false
-                                },
+                                }
+                                .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                Icons.Default.FullscreenExit,
-                                contentDescription = "Keluar layar penuh",
-                                tint = Ink,
-                                modifier = Modifier.size(20.dp),
+                            Text(
+                                "Keluar",
+                                color = Danger,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
 
-                // Panel Keyboard mengambang di bawah layar penuh (muncul tepat di atas IME tanpa mengecilkan layar PC)
+                // Dock Keyboard mengambang V2 di bagian bawah layar penuh (#121214 tepat di atas IME)
                 if (showKb) {
                     Column(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                            .background(NavBg.copy(alpha = 0.96f))
                             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)))
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xEB131417))
-                            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
                             .pointerInput(Unit) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = true)
                                     down.consume()
                                 }
                             }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Keyboard", color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            Box(
-                                Modifier
-                                    .size(26.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Surf2)
-                                    .clickable { showKb = false },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Default.Close, "Tutup keyboard", tint = Ink, modifier = Modifier.size(15.dp))
-                            }
-                        }
-                        KeyboardPanel(Core.conn, compact = true)
+                        KeyboardPanel(Core.conn, compact = true, onClose = { showKb = false })
                     }
                 }
 
@@ -805,23 +792,22 @@ private fun ScreenMonitorView(
                             .windowInsetsPadding(WindowInsets.displayCutout)
                             .padding(12.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xCC131417))
-                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                            .background(Surf.copy(alpha = 0.88f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
                             if (connState is Conn.Online) "Menyambung…" else "Terputus",
                             color = Muted,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             maxLines = 1,
                         )
                     }
                 }
             } else {
-                // Mode normal (portrait / landscape 60%): tombol layar penuh ringkas + reset zoom saat diperbesar
+                // Mode preview split: tombol Fullscreen mengambang di pojok kanan atas (V2)
                 Row(
                     Modifier
-                        .align(Alignment.BottomEnd)
+                        .align(Alignment.TopEnd)
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -829,28 +815,28 @@ private fun ScreenMonitorView(
                     if (hasContent && scale > 1.02f) {
                         Row(
                             Modifier
-                                .height(30.dp)
+                                .height(32.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xD8131417))
-                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                .background(Color(0xD9121214))
+                                .border(1.dp, Color(0x29FFFFFF), RoundedCornerShape(10.dp))
                                 .clickable {
                                     scale = 1f
                                     offset = Offset.Zero
                                 }
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(13.dp))
-                            Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(14.dp))
+                            Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
                     Box(
                         Modifier
-                            .size(30.dp)
+                            .size(32.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xC0131417))
-                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                            .background(Color(0xD9121214))
+                            .border(1.dp, Color(0x29FFFFFF), RoundedCornerShape(10.dp))
                             .clickable {
                                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 Core.padKb.value = false
@@ -869,12 +855,12 @@ private fun ScreenMonitorView(
                 if (hasContent && !connected) {
                     Box(
                         Modifier
-                            .align(Alignment.TopEnd)
+                            .align(Alignment.TopStart)
                             .padding(8.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xCC131417))
-                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .background(Color(0xD9121214))
+                            .border(1.dp, Color(0x29FFFFFF), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
                         Text(
                             if (connState is Conn.Online) "Menyambung…" else "Terputus",
@@ -889,168 +875,119 @@ private fun ScreenMonitorView(
     }
 }
 
-/** Bottom navigation bar modern & seimbang (mode portrait normal). */
+/** Bottom Tab Bar V2 (#121214, tanpa border atas, pil biru transparan #0A6CDB3D + ikon/label #4DA3FF). */
 @Composable
 private fun BottomNavBar() {
     val hf = LocalHapticFeedback.current
-    Column(Modifier.fillMaxWidth().background(Surf)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(CardBorder))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            NAV.forEachIndexed { i, n ->
-                val selected = Core.tab.intValue == i
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            if (Core.tab.intValue != i) {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                Core.tab.intValue = i
-                            }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(NavBg)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NAV.forEachIndexed { i, n ->
+            val selected = Core.tab.intValue == i
+            val fg = if (selected) AccentTint else Muted
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        if (Core.tab.intValue != i) {
+                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            Core.tab.intValue = i
                         }
-                        .padding(vertical = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .width(48.dp)
-                            .height(28.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) Ink else Color.Transparent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            n.icon,
-                            contentDescription = n.label,
-                            tint = if (selected) Bg else Muted,
-                            modifier = Modifier.size(20.dp),
-                        )
                     }
-                    Text(
-                        n.label,
-                        color = if (selected) Ink else Muted,
-                        fontSize = 10.5.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Rail samping ramping & konsisten (mode landscape normal tanpa tampil layar). */
-@Composable
-private fun SideNavRail() {
-    val hf = LocalHapticFeedback.current
-    Row(Modifier.fillMaxHeight().background(Surf)) {
-        Column(
-            Modifier
-                .fillMaxHeight()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
-                .width(68.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.SpaceEvenly,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            NAV.forEachIndexed { i, n ->
-                val selected = Core.tab.intValue == i
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            if (Core.tab.intValue != i) {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                Core.tab.intValue = i
-                            }
-                        }
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .width(44.dp)
-                            .height(28.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) Ink else Color.Transparent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            n.icon,
-                            contentDescription = n.label,
-                            tint = if (selected) Bg else Muted,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                    Text(
-                        n.label,
-                        color = if (selected) Ink else Muted,
-                        fontSize = 10.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
-        Box(Modifier.width(1.dp).fillMaxHeight().background(CardBorder))
-    }
-}
-
-/** Navbar ikon-saja ultra-ramping khusus mode tampil layar (portrait & panel kiri landscape). */
-@Composable
-private fun CompactBottomNavBar(portrait: Boolean = false) {
-    val hf = LocalHapticFeedback.current
-    val insetSides = if (portrait) {
-        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
-    } else {
-        WindowInsetsSides.Start + WindowInsetsSides.Bottom
-    }
-    Column(Modifier.fillMaxWidth().background(Surf)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(CardBorder))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(insetSides))
-                .padding(horizontal = if (portrait) 10.dp else 6.dp, vertical = if (portrait) 6.dp else 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (portrait) 6.dp else 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            NAV.forEachIndexed { i, n ->
-                val selected = Core.tab.intValue == i
+                    .padding(vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Box(
                     Modifier
-                        .weight(1f)
-                        .height(if (portrait) 34.dp else 30.dp)
+                        .width(56.dp)
+                        .height(32.dp)
                         .clip(CircleShape)
-                        .background(if (selected) Ink else Color.Transparent)
-                        .clickable {
-                            if (Core.tab.intValue != i) {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                Core.tab.intValue = i
-                            }
-                        },
+                        .background(if (selected) AccentBg else Color.Transparent),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         n.icon,
                         contentDescription = n.label,
-                        tint = if (selected) Bg else Muted,
-                        modifier = Modifier.size(if (portrait) 20.dp else 18.dp),
+                        tint = fg,
+                        modifier = Modifier.size(23.dp),
                     )
                 }
+                Text(
+                    n.label,
+                    color = fg,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+/** Side Navigation Rail V2 (72dp, #121214, dipakai di Landscape normal DAN Landscape + Layar!). */
+@Composable
+private fun SideNavRail() {
+    val hf = LocalHapticFeedback.current
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .background(NavBg)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
+            .width(72.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        NAV.forEachIndexed { i, n ->
+            val selected = Core.tab.intValue == i
+            val fg = if (selected) AccentTint else Muted
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        if (Core.tab.intValue != i) {
+                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            Core.tab.intValue = i
+                        }
+                    }
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    Modifier
+                        .width(54.dp)
+                        .height(32.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) AccentBg else Color.Transparent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        n.icon,
+                        contentDescription = n.label,
+                        tint = fg,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(
+                    n.label,
+                    color = fg,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }
@@ -1105,7 +1042,7 @@ private fun MainScreen() {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(if (fullscreen) Color.Black else Bg)) {
+    Box(Modifier.fillMaxSize().background(Bg)) {
         if (fullscreen) {
             ScreenMonitorView(
                 fillPane = true,
@@ -1120,35 +1057,76 @@ private fun MainScreen() {
                     .padding(bottom = 12.dp),
             )
         } else if (landscape && screenOn) {
-            val rightInsets = if (hideNav) {
-                WindowInsets.ime.union(
-                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom),
-                )
-            } else {
-                WindowInsets.ime.union(
-                    WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
-                )
-            }
-            Row(Modifier.fillMaxSize().background(Bg)) {
-                // Panel kiri 60%: posisi & ukuran terkunci penuh (bebas IME inset), tidak pernah mengecil saat keyboard muncul
-                Column(Modifier.weight(0.60f).fillMaxHeight()) {
-                    ScreenMonitorView(
-                        fillPane = true,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    )
-                    CompactBottomNavBar(portrait = false)
-                }
-                Box(Modifier.width(1.dp).fillMaxHeight().background(CardBorder))
-                // Panel kanan 40%: topbar ringkas (disembunyikan saat mengetik agar ruang preview lega) + elemen halaman
+            if (hideNav) {
+                // Landscape + Layar + Mengetik di Pad (Figma V2 UpperSplit: Mirror 46% kiri + Header & Kontrol ketik 54% kanan di atas IME)
                 Scaffold(
-                    modifier = Modifier.weight(0.40f).fillMaxHeight(),
                     containerColor = Bg,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    topBar = { if (!hideNav) TopBar(compact = true, startSafeInset = false, narrow = true) },
                     snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
                 ) { pad ->
-                    Box(Modifier.padding(pad).windowInsetsPadding(rightInsets).fillMaxSize()) {
-                        PageContent()
+                    Row(
+                        Modifier
+                            .padding(pad)
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.safeDrawing))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ScreenMonitorView(
+                            fillPane = true,
+                            rounded = 14.dp,
+                            modifier = Modifier.weight(0.46f).fillMaxHeight(),
+                        )
+                        Column(Modifier.weight(0.54f).fillMaxHeight()) {
+                            TopBar(compact = true, startSafeInset = false, narrow = true, padTyping = true, applyTopInset = false)
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                PageContent()
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Landscape + Layar V2: Left SideNavRail (72dp) + Middle (Header + Mirror 56%) + Right (PageContent 44% full height)
+                Row(Modifier.fillMaxSize().background(Bg)) {
+                    SideNavRail()
+                    Column(
+                        Modifier
+                            .weight(0.56f)
+                            .fillMaxHeight()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+                    ) {
+                        TopBar(compact = true, startSafeInset = false, narrow = true, applyEndInset = false)
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 8.dp, top = 2.dp, bottom = 14.dp),
+                        ) {
+                            ScreenMonitorView(
+                                fillPane = true,
+                                rounded = 14.dp,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Scaffold(
+                        modifier = Modifier.weight(0.44f).fillMaxHeight(),
+                        containerColor = Bg,
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                        snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
+                    ) { pad ->
+                        Box(
+                            Modifier
+                                .padding(pad)
+                                .windowInsetsPadding(
+                                    WindowInsets.ime.union(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom),
+                                    ),
+                                )
+                                .fillMaxSize(),
+                        ) {
+                            PageContent()
+                        }
                     }
                 }
             }
@@ -1180,12 +1158,7 @@ private fun MainScreen() {
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = { TopBar(compact = false, startSafeInset = false) },
                 snackbarHost = { if (!overlayOpen) SnackbarHost(snack) },
-                bottomBar = {
-                    if (!hideNav) {
-                        if (screenOn) CompactBottomNavBar(portrait = true)
-                        else BottomNavBar()
-                    }
-                },
+                bottomBar = { if (!hideNav) BottomNavBar() },
             ) { pad ->
                 val mod = if (hideNav) {
                     Modifier.padding(pad).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).fillMaxSize()
@@ -1194,17 +1167,19 @@ private fun MainScreen() {
                 }
                 val screenH = LocalConfiguration.current.screenHeightDp
                 val portraitScreenMax = if (hideNav) {
-                    if (screenH >= 800) 208.dp else 156.dp
+                    if (screenH >= 800) 196.dp else 148.dp
                 } else {
-                    if (screenH >= 800) 232.dp else 196.dp
+                    if (screenH >= 800) 216.dp else 184.dp
                 }
                 Column(mod) {
                     if (screenOn) {
-                        ScreenMonitorView(
-                            fillPane = false,
-                            maxHeight = portraitScreenMax,
-                        )
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(CardBorder))
+                        Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp)) {
+                            ScreenMonitorView(
+                                fillPane = false,
+                                rounded = 14.dp,
+                                maxHeight = portraitScreenMax,
+                            )
+                        }
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         PageContent()
@@ -1232,7 +1207,14 @@ private fun MainScreen() {
 }
 
 @Composable
-private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = false) {
+private fun TopBar(
+    compact: Boolean,
+    startSafeInset: Boolean,
+    narrow: Boolean = false,
+    padTyping: Boolean = false,
+    applyTopInset: Boolean = true,
+    applyEndInset: Boolean = true,
+) {
     val st by Core.conn.state.collectAsStateWithLifecycle()
     val screenOn by Core.conn.screenStream.collectAsStateWithLifecycle()
     val phoneSpk by Core.conn.audioStream.collectAsStateWithLifecycle()
@@ -1242,27 +1224,38 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
     val pageTitle = NAV[Core.tab.intValue.coerceIn(0, NAV.lastIndex)].label
 
     val topMod = if (compact) {
-        val sides = if (startSafeInset) {
-            WindowInsetsSides.Top + WindowInsetsSides.Horizontal
-        } else {
-            WindowInsetsSides.Top + WindowInsetsSides.End
-        }
+        var sides: WindowInsetsSides? = null
+        if (applyTopInset) sides = WindowInsetsSides.Top
+        if (startSafeInset) sides = if (sides != null) sides + WindowInsetsSides.Start else WindowInsetsSides.Start
+        if (applyEndInset) sides = if (sides != null) sides + WindowInsetsSides.End else WindowInsetsSides.End
         Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(sides))
-            .height(if (narrow) 40.dp else 44.dp)
-            .padding(horizontal = if (narrow) 10.dp else 16.dp)
+            .let { if (sides != null) it.windowInsetsPadding(WindowInsets.safeDrawing.only(sides)) else it }
+            .height(if (padTyping) 44.dp else 56.dp)
+            .padding(horizontal = if (padTyping) 4.dp else if (narrow) 14.dp else 16.dp)
     } else {
         Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
     }
-    val btnSize = if (narrow) 30.dp else if (compact) 32.dp else 36.dp
-    val btnRadius = if (narrow) 9.dp else if (compact) 10.dp else 12.dp
-    val btnShape = RoundedCornerShape(btnRadius)
-    val btnIcon = if (narrow) 16.dp else if (compact) 17.dp else 19.dp
-    val btnGap = if (narrow) 5.dp else 7.dp
+
+    val btnSize = when {
+        padTyping -> 36.dp
+        narrow -> 40.dp
+        else -> 44.dp
+    }
+    val btnIcon = when {
+        padTyping -> 18.dp
+        narrow -> 20.dp
+        else -> 22.dp
+    }
+    val btnGap = if (padTyping) 8.dp else 10.dp
+    val titleSize = when {
+        padTyping -> 22.sp
+        compact -> 26.sp
+        else -> 30.sp
+    }
 
     val statusColor = when (st) {
         is Conn.Online -> Good
@@ -1271,27 +1264,19 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
     }
 
     Row(topMod, verticalAlignment = Alignment.CenterVertically) {
-        // Lampu indikator status koneksi PC (ringkas tanpa nama device / teks status)
+        // Lampu indikator status koneksi solid 12dp (V2 tanpa halo luar)
         Box(
             Modifier
-                .padding(end = if (narrow) 7.dp else 9.dp)
-                .size(if (narrow) 12.dp else 14.dp)
+                .padding(end = 10.dp)
+                .size(if (padTyping) 10.dp else 12.dp)
                 .clip(CircleShape)
-                .background(statusColor.copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .size(if (narrow) 7.dp else 8.dp)
-                    .clip(CircleShape)
-                    .background(statusColor),
-            )
-        }
+                .background(statusColor),
+        )
         Text(
             pageTitle,
             color = Ink,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = if (narrow) 15.sp else if (compact) 16.5.sp else 21.sp,
+            fontWeight = FontWeight.Bold,
+            fontSize = titleSize,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -1301,9 +1286,8 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
                 Modifier
                     .padding(end = btnGap)
                     .size(btnSize)
-                    .clip(btnShape)
+                    .clip(CircleShape)
                     .background(Surf)
-                    .border(1.dp, CardBorder, btnShape)
                     .clickable {
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         Core.conn.reconnectNow()
@@ -1314,14 +1298,13 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
                 Icon(Icons.Default.Refresh, "Hubungkan ulang", tint = Danger, modifier = Modifier.size(btnIcon))
             }
         }
-        // Speaker HP (ikon saja)
+        // Speaker HP (lingkaran borderless, #0A6CDB saat aktif)
         Box(
             Modifier
                 .padding(end = btnGap)
                 .size(btnSize)
-                .clip(btnShape)
-                .background(if (phoneSpk) Ink else Surf)
-                .let { if (!phoneSpk) it.border(1.dp, CardBorder, btnShape) else it }
+                .clip(CircleShape)
+                .background(if (phoneSpk) Accent else Surf)
                 .clickable {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (!phoneSpk && !online) {
@@ -1337,28 +1320,27 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
             Icon(
                 Icons.Default.SpeakerPhone,
                 contentDescription = if (phoneSpk) "Matikan Speaker HP" else "Aktifkan Speaker HP",
-                tint = if (phoneSpk) Bg else if (online) Ink else Muted,
+                tint = if (phoneSpk || online) Ink else Muted,
                 modifier = Modifier.size(btnIcon),
             )
             if (phoneSpk) {
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(3.dp)
-                        .size(if (narrow) 5.dp else 6.dp)
+                        .padding(5.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(if (spkMode.isNotEmpty()) Good else Muted),
                 )
             }
         }
-        // Layar Windows real-time (ikon saja)
+        // Layar Windows real-time (lingkaran borderless, #0A6CDB saat aktif)
         Box(
             Modifier
                 .padding(end = btnGap)
                 .size(btnSize)
-                .clip(btnShape)
-                .background(if (screenOn) Ink else Surf)
-                .let { if (!screenOn) it.border(1.dp, CardBorder, btnShape) else it }
+                .clip(CircleShape)
+                .background(if (screenOn) Accent else Surf)
                 .clickable {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (!screenOn && !online) {
@@ -1372,17 +1354,16 @@ private fun TopBar(compact: Boolean, startSafeInset: Boolean, narrow: Boolean = 
             Icon(
                 Icons.Default.DesktopWindows,
                 contentDescription = if (screenOn) "Tutup layar PC" else "Tampilkan layar PC",
-                tint = if (screenOn) Bg else if (online) Ink else Muted,
+                tint = if (screenOn || online) Ink else Muted,
                 modifier = Modifier.size(btnIcon),
             )
         }
-        // Pengaturan (ikon saja)
+        // Pengaturan (lingkaran borderless)
         Box(
             Modifier
                 .size(btnSize)
-                .clip(btnShape)
+                .clip(CircleShape)
                 .background(Surf)
-                .border(1.dp, CardBorder, btnShape)
                 .clickable {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     Core.showSettings.value = true

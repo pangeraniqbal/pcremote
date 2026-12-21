@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using static PCRemote.Native;
@@ -83,8 +84,84 @@ static class Input
         if (l.Count > 0) SendInput((uint)l.Count, l.ToArray(), Size);
     }
 
+    static readonly object KeyGate = new();
+    static readonly ConcurrentQueue<Action> KeyQueue = new();
+    static readonly ManualResetEventSlim KeyWake = new(false);
+    static int keyThreadStarted;
+
+    static void EnsureKeyThread()
+    {
+        if (Volatile.Read(ref keyThreadStarted) == 1) return;
+        if (Interlocked.Exchange(ref keyThreadStarted, 1) != 0) return;
+        var th = new Thread(KeyWorkerLoop)
+        {
+            Name = "PCRemote.Keyboard",
+            IsBackground = true,
+            Priority = ThreadPriority.AboveNormal,
+        };
+        th.Start();
+    }
+
+    static void KeyWorkerLoop()
+    {
+        while (true)
+        {
+            KeyWake.Wait();
+            while (KeyQueue.TryDequeue(out var job))
+            {
+                try { job(); } catch { }
+            }
+            KeyWake.Reset();
+            if (!KeyQueue.IsEmpty) KeyWake.Set();
+        }
+    }
+
+    /// <summary>Antrekan pengetikan teks secara FIFO di thread khusus agar dikte panjang tidak pernah memblokir WebSocket.</summary>
+    public static void EnqueueType(int del, string? ins)
+    {
+        EnsureKeyThread();
+        KeyQueue.Enqueue(() => Type(del, ins));
+        KeyWake.Set();
+    }
+
+    /// <summary>Antrekan hotkey secara FIFO bersama pengetikan teks agar urutan (mis. ketik lalu Enter) selalu terjaga.</summary>
+    public static void EnqueueCombo(IEnumerable<string>? mods, string? key, Action? after = null)
+    {
+        var modList = mods?.ToList();
+        EnsureKeyThread();
+        KeyQueue.Enqueue(() =>
+        {
+            Combo(modList, key);
+            after?.Invoke();
+        });
+        KeyWake.Set();
+    }
+
+    static void WaitPreciseMs(IntPtr hTimer, int ms)
+    {
+        if (ms <= 0) return;
+        if (hTimer != IntPtr.Zero)
+        {
+            long due = -(long)ms * 10_000L; // satuan 100 ns
+            if (SetWaitableTimer(hTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false))
+            {
+                WaitForSingleObject(hTimer, (uint)(ms + 25));
+                return;
+            }
+        }
+        Thread.Sleep(ms);
+    }
+
     /// <summary>Tekan kombinasi (mis. Ctrl+Shift+S, Ctrl+/, Alt+Tab) dalam satu batch SendInput.</summary>
     public static bool Combo(IEnumerable<string>? mods, string? key)
+    {
+        lock (KeyGate)
+        {
+            return ComboLocked(mods, key);
+        }
+    }
+
+    static bool ComboLocked(IEnumerable<string>? mods, string? key)
     {
         var down = new List<ushort>();
         if (mods != null)
@@ -132,24 +209,102 @@ static class Input
         return true;
     }
 
-    /// <summary>Hapus <paramref name="del"/> karakter lalu ketik teks (Unicode, aman untuk semua layout).</summary>
+    /// <summary>
+    /// Hapus <paramref name="del"/> karakter lalu ketik teks (Unicode + surrogate pair aman untuk Windows 11).
+    /// Karakter tunggal dikirim instan (0 ms); string multi-karakter (seperti Dikte Suara / Macro) dikirim per karakter
+    /// dengan jeda presisi 6–10 ms via Waitable Timer agar antrean VK_PACKET Windows 11 / Chromium / WinUI3 tidak korup.
+    /// </summary>
     public static void Type(int del, string? ins)
     {
-        var l = new List<INPUT>();
-        del = Math.Clamp(del, 0, 200);
-        for (int i = 0; i < del; i++) { l.Add(K(0x08, false)); l.Add(K(0x08, true)); }
-        if (!string.IsNullOrEmpty(ins))
+        lock (KeyGate)
         {
-            if (ins.Length > 2000) ins = ins[..2000];
-            foreach (char c in ins)
+            del = Math.Clamp(del, 0, 200);
+            if (ins != null && ins.Length > 2000) ins = ins[..2000];
+            int insLen = ins?.Length ?? 0;
+            if (del == 0 && insLen == 0) return;
+
+            bool multi = del > 1 || insLen > 1 || (del > 0 && insLen > 0);
+            IntPtr hTimer = multi
+                ? CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)
+                : IntPtr.Zero;
+            var pair = new INPUT[2];
+            var quad = new INPUT[4];
+            try
             {
-                if (c == '\n') { l.Add(K(0x0D, false)); l.Add(K(0x0D, true)); }
-                else if (c == '\r') continue;
-                else if (c == '\t') { l.Add(K(0x09, false)); l.Add(K(0x09, true)); }
-                else { l.Add(U(c, false)); l.Add(U(c, true)); }
+                if (del > 0)
+                {
+                    pair[0] = K(0x08, false);
+                    pair[1] = K(0x08, true);
+                    for (int i = 0; i < del; i++)
+                    {
+                        SendInput(2, pair, Size);
+                        if (i + 1 < del) WaitPreciseMs(hTimer, 4);
+                    }
+                    if (insLen > 0) WaitPreciseMs(hTimer, 6);
+                }
+
+                if (string.IsNullOrEmpty(ins)) return;
+
+                int prevCode = -1;
+                for (int i = 0; i < ins.Length; i++)
+                {
+                    char c = ins[i];
+                    if (c == '\r') continue;
+
+                    int code;
+                    if (c == '\n')
+                    {
+                        pair[0] = K(0x0D, false);
+                        pair[1] = K(0x0D, true);
+                        SendInput(2, pair, Size);
+                        code = '\n';
+                    }
+                    else if (c == '\t')
+                    {
+                        pair[0] = K(0x09, false);
+                        pair[1] = K(0x09, true);
+                        SendInput(2, pair, Size);
+                        code = '\t';
+                    }
+                    else if (c == ' ' || c == '\u00A0')
+                    {
+                        // Kirim spasi sebagai VK_SPACE asli agar batas kata / spellcheck / IME di Win11 tidak macet
+                        pair[0] = K(0x20, false);
+                        pair[1] = K(0x20, true);
+                        SendInput(2, pair, Size);
+                        code = ' ';
+                    }
+                    else if (char.IsHighSurrogate(c) && i + 1 < ins.Length && char.IsLowSurrogate(ins[i + 1]))
+                    {
+                        char lo = ins[++i];
+                        quad[0] = U(c, false);
+                        quad[1] = U(lo, false);
+                        quad[2] = U(c, true);
+                        quad[3] = U(lo, true);
+                        SendInput(4, quad, Size);
+                        code = char.ConvertToUtf32(c, lo);
+                    }
+                    else
+                    {
+                        pair[0] = U(c, false);
+                        pair[1] = U(c, true);
+                        SendInput(2, pair, Size);
+                        code = c;
+                    }
+
+                    if (multi && i + 1 < ins.Length)
+                    {
+                        int pauseMs = (code == prevCode || code == ' ' || prevCode == ' ') ? 10 : 6;
+                        WaitPreciseMs(hTimer, pauseMs);
+                    }
+                    prevCode = code;
+                }
+            }
+            finally
+            {
+                if (hTimer != IntPtr.Zero) CloseHandle(hTimer);
             }
         }
-        Send(l);
     }
 
     // ---- Mouse (250 Hz High-Resolution Waitable Timer smoother, 0% CPU saat idle) ----

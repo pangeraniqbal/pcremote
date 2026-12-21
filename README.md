@@ -42,3 +42,71 @@ WebSocket (teks JSON) di TCP **45820** (TLS); penemuan PC lewat UDP broadcast ke
 Pesan pertama: `hello` (token) atau `pair` (PIN). Perintah: `media.cmd/seek`, `vol.set/step/mute`, `mic.toggle`,
 `mixer.get/set`, `apps.list`, `app.launch`, `key.combo`, `key.text`, `mouse.move/btn/scroll`, `pc.power`, `macro.run`.
 PC mengirim `media` & `audio` hanya saat berubah (posisi lagu dihitung lokal di HP) → hemat baterai & jaringan.
+
+## 6. Checklist uji manual (±15 menit) — **wajib dijalankan sebelum dipakai rutin**
+Kode ini belum bisa dikompilasi/diuji di lingkungan pembuatnya (tanpa SDK .NET/Android & tanpa perangkat).
+Beri tanda ✔ setiap item; laporkan yang gagal beserta pesan error/Logcat.
+
+**Koneksi**
+- [ ] Build Windows & Android tanpa error
+- [ ] HP menemukan PC otomatis (atau lewat IP manual), PIN salah ditolak, PIN benar tersambung
+- [ ] Tutup & buka ulang aplikasi HP → tersambung otomatis tanpa PIN
+- [ ] Restart PC Remote di PC → HP tersambung lagi sendiri (status "Terputus…" lalu "Terhubung")
+- [ ] Matikan Wi-Fi HP 10 dtk lalu nyalakan → tersambung lagi
+
+**Musik** (putar lagu di Spotify/YouTube Chrome/VLC)
+- [ ] Judul tampil · Play/Pause · Next · Previous · geser durasi · slider volume · mute · tombol volume fisik HP
+
+**Aplikasi**
+- [ ] Tombol + menampilkan daftar aplikasi PC, tambah 3 aplikasi, tekan → terbuka di PC, tekan lama → hapus
+- [ ] Tutup & buka aplikasi HP → daftar masih ada
+
+**Tools**
+- [ ] Work: Copy, Paste, Undo, Redo, Desktop, Switch tab, All windows, Screenshot, Close window
+- [ ] Movie (YouTube/VLC): Pause/Resume, Backward, Forward, Mute, Full screen
+- [ ] Present (PowerPoint): Start, Next, Back, Black screen, End
+- [ ] Util: Mic on/off (cek di Pengaturan Windows → Suara → Input), Record, Screenshot, Snip, Switch tab
+- [ ] Other → App Mixer: ubah volume Chrome tanpa mengubah aplikasi lain; mute per-aplikasi
+- [ ] Other → Macro: buat macro (buka VS Code → jeda 2000 → buka URL → buka Spotify), jalankan
+- [ ] Other → Hotkey: buat `Ctrl+Shift+S` & `Win+E`, jalankan
+
+**Pad**
+- [ ] Gerak kursor mulus, ketuk = klik kiri, 2 jari ketuk = klik kanan, 2 jari geser = scroll, strip scroll
+- [ ] Ketuk-tahan-geser = seret jendela, tombol Klik kiri/kanan
+- [ ] Keyboard: ketik huruf, spasi, hapus (termasuk saat field kosong), Enter, panah, Ctrl+C lewat chip Ctrl, teks Indonesia/emoji
+
+**PC**
+- [ ] Lock · Sleep · Restart · Shutdown (muncul konfirmasi)
+
+## 7. Keterbatasan yang perlu diketahui
+- Aplikasi Windows yang berjalan **sebagai Administrator** (atau layar UAC) tidak menerima input dari PC Remote
+  biasa. Solusi: jalankan PC Remote juga sebagai Administrator (klik kanan → Run as administrator).
+- *Record* memakai Win+Alt+R (Xbox Game Bar harus aktif). *Screenshot* = Win+PrtSc (tersimpan di Gambar\Screenshots).
+- Tombol Movie memakai pintasan umum (Space, ←/→, F). Pemutar yang berbeda (mis. MPC-HC memakai Alt+Enter untuk layar penuh)
+  bisa diatasi lewat Hotkey Mapper.
+- *Other* diletakkan sebagai tab ke-5 di halaman **Tools** (agar bottom bar tetap 5 item). Mudah dipindah jadi halaman sendiri.
+- Saat PC sleep, koneksi putus; PC tidak bisa dibangunkan dari HP (Wake-on-LAN belum ada).
+- Jaringan dengan *AP isolation* / VPN aktif dapat memblokir penemuan otomatis → pakai IP manual.
+- Android 16+ dapat meminta izin "akses jaringan lokal" bila aplikasi ditargetkan ke API lebih baru; izinkan jika muncul.
+
+## 8. Tanpa install apa pun: biarkan GitHub yang build (.exe + .apk)
+1. Buat akun di github.com → **New repository** (Private) → unggah seluruh isi folder ini (termasuk folder `.github`).
+   Bila `.github` tidak ikut terunggah: *Add file → Create new file*, nama `.github/workflows/build.yml`, tempel isi `build.yml`.
+2. Buka tab **Actions** → tunggu ±5–8 menit sampai kedua job hijau.
+3. Klik run terbaru → bagian **Artifacts** → unduh `PCRemote-Windows-EXE` (PCRemote.exe) dan `PCRemote-Android-APK` (app-release.apk).
+4. EXE bisa langsung dijalankan di Windows 10/11. APK dikirim ke HP dan dipasang (izinkan "pasang dari sumber tidak dikenal").
+Bila build gagal, salin log merah dari Actions dan kirim ke saya untuk diperbaiki.
+
+## 9. Log Update
+
+- **v21.0 (UI V2 + Perbaikan Dikte & Volume)** — Redesign penuh seluruh UI Android & Windows ke tema OLED Dark (`#000000`) + System Blue (`#0A6CDB`) mengikuti desain Figma V2 (termasuk dark system tray & QR pairing baru); perbaikan bug dikte suara di Windows 11 (`SendInput` per karakter dengan Waitable Timer, `VK_SPACE` asli, dukungan emoji/surrogate pair, antrean FIFO); tombol volume fisik HP kini mengatur volume Windows khusus di halaman Musik saat Speaker HP tidak aktif + indikator Volume PC sesaat.
+- **v21.0** — Login/pairing instan lewat scan QR (CameraX + ZXing offline + certificate pinning + jendela QR di Windows); tombol toggle D-Pad (Arrow & Enter) di Shortcut Tools.
+- **v20.0** — Mode streaming adaptif (`Otomatis / Mulus / Seimbang / Realtime`), dukungan koneksi kabel USB/ADB (`127.0.0.1`), tombol Mode Admin & perbaikan startup Windows, serta deteksi aplikasi Deck otomatis penuh di belakang layar.
+- **v19.0** — Jalur cepat mouse UDP presisi sub-pixel + smoother 250 Hz, watchdog pelepasan tombol otomatis saat putus, peningkatan stabilitas jitter buffer Opus/audio & koneksi macro.
+- **v18.0 – v18.1** — Upgrade Tampil Layar ke DXGI Desktop Duplication + Intel QuickSync H.264 (Windows) & MediaCodec TextureView (Android); upgrade audio Speaker HP ke codec Opus.
+- **v17.0 – v17.2** — Mode layar penuh (*Fullscreen*) dengan pilihan Trackpad / Sentuh Langsung + keyboard mengambang; 9 sumber lirik paralel; perbaikan reconnect Speaker HP & Layar jangka panjang; optimasi untuk Intel i5-1135G7 & Android 120 Hz.
+- **v16.0 – v16.4** — Fitur Backup & Restore (JSON + suara), halaman Pengaturan khusus, Soundboard di Macro dengan progres bar monofonik, folder + drag-and-drop lintas slide untuk Aplikasi & Macro, pop-up Volume Mixer & Hotkey, serta penataan ulang tab `Launcher` & `Shortcut`.
+- **v13.0 – v15.x** — Tampil Layar Windows real-time dengan zoom 2 jari & mode split landscape, tombol cepat Speaker HP & Layar di header, perbaikan stabilitas reconnect pasca-sleep, dan penyederhanaan UI Windows.
+- **v10.0 – v12.2** — Fitur Speaker HP (alirkan audio PC ke HP via WASAPI Loopback) beserta perbaikan stabilitas koneksi & mixer audio Windows.
+- **v1.0 – v9.x** — Rilis awal & fondasi: pairing PIN TLS + certificate pinning, kontrol Musik & lirik tersinkronisasi, App Launcher, Context-Aware Deck, Trackpad + Keyboard realtime + Dikte Suara, Volume Mixer per-aplikasi, Macro, Hotkey kustom, kontrol daya & timer PC, serta workflow build GitHub Actions.
+
