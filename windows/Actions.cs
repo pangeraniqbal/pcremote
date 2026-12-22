@@ -391,6 +391,12 @@ sealed class MacroRunner
 
     CancellationTokenSource? cts;
     long cancelGen;
+    public event Action<string>? StateChanged;
+
+    void NotifyState(string kind)
+    {
+        try { StateChanged?.Invoke(kind); } catch { }
+    }
 
     public long CancelGen => Volatile.Read(ref cancelGen);
 
@@ -655,29 +661,38 @@ sealed class MacroRunner
         }
     }
 
-    static (bool Ok, string? Err) ExecAudioStep(string opt, string target, int val)
+    (bool Ok, string? Err) ExecAudioStep(string opt, string target, int val)
     {
         switch (opt)
         {
             case "output":
-                return AudioController.SetDefaultOutput(target);
+            {
+                var r = AudioController.SetDefaultOutput(target);
+                if (r.Ok) NotifyState("output");
+                return r;
+            }
             case "app_vol":
                 if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
                 AudioController.SetApp(0, target, null, Math.Clamp(val, 0, 100), null);
+                NotifyState("mixer");
                 return (true, null);
             case "app_mute":
                 if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
                 AudioController.SetApp(0, target, null, null, true);
+                NotifyState("mixer");
                 return (true, null);
             case "app_unmute":
                 if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
                 AudioController.SetApp(0, target, null, null, false);
+                NotifyState("mixer");
                 return (true, null);
             case "vol_up":
                 AudioController.Step(Math.Clamp(val <= 0 ? 10 : val, 1, 50));
+                NotifyState("audio");
                 return (true, null);
             case "vol_down":
                 AudioController.Step(-Math.Clamp(val <= 0 ? 10 : val, 1, 50));
+                NotifyState("audio");
                 return (true, null);
             default:
                 return (true, null);
@@ -782,7 +797,7 @@ sealed class MacroRunner
         }
     }
 
-    static async Task ExecSysStepAsync(string act, int val)
+    async Task ExecSysStepAsync(string act, int val)
     {
         switch (act)
         {
@@ -790,17 +805,17 @@ sealed class MacroRunner
             case "next": Input.Combo(null, "MediaNext"); break;
             case "prev": Input.Combo(null, "MediaPrev"); break;
             case "media_stop": Input.Combo(null, "MediaStop"); break;
-            case "mute": AudioController.ToggleMute(); break;
-            case "mic_toggle": AudioController.ToggleMic(); break;
-            case "vol_set": AudioController.SetVolume(val); break;
+            case "mute": AudioController.ToggleMute(); NotifyState("audio"); break;
+            case "mic_toggle": AudioController.ToggleMic(); NotifyState("audio"); break;
+            case "vol_set": AudioController.SetVolume(val); NotifyState("audio"); break;
             case "bright_set": SystemControl.QueueBrightness(val); break;
             case "win_switch": WindowControl.Switch(false); break;
             case "close_win": Input.Combo(new[] { "alt" }, "F4"); break;
             case "desktop": Input.Combo(new[] { "win" }, "D"); break;
             case "screenshot": Input.Combo(new[] { "win" }, "PrintScreen"); break;
             case "snip": Input.Combo(new[] { "win", "shift" }, "S"); break;
-            case "wifi_toggle": await SystemControl.ToggleWifiAsync(); break;
-            case "bt_toggle": await SystemControl.ToggleBluetoothAsync(); break;
+            case "wifi_toggle": await SystemControl.ToggleWifiAsync(); NotifyState("sys"); break;
+            case "bt_toggle": await SystemControl.ToggleBluetoothAsync(); NotifyState("sys"); break;
             case "power_saver": SystemControl.SetPowerPlan("saver"); break;
             case "power_balanced": SystemControl.SetPowerPlan("balanced"); break;
             case "power_high": SystemControl.SetPowerPlan("high"); break;

@@ -110,6 +110,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -130,6 +131,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class Act(
@@ -545,10 +547,19 @@ private fun ShortcutsTab() {
     var showDpad by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Hotkey?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var closeArmed by remember { mutableStateOf(false) }
+    var closeArmTick by remember { mutableIntStateOf(0) }
     val micOff = audio.mic == "off"
     val gap = if (narrow) 6.dp else if (compact) 8.dp else 10.dp
     val cardRad = if (narrow) 14.dp else 16.dp
     val hf = LocalHapticFeedback.current
+
+    LaunchedEffect(closeArmTick) {
+        if (closeArmed) {
+            delay(1500L)
+            closeArmed = false
+        }
+    }
 
     val dpadTogglePill: @Composable () -> Unit = {
         val (interaction, scale) = rememberPressInteraction(0.94f)
@@ -626,28 +637,38 @@ private fun ShortcutsTab() {
 
     val closeActiveBtn: @Composable () -> Unit = {
         val (interaction, scale) = rememberPressInteraction(0.96f)
+        val btnBg by animateColorAsState(if (closeArmed) DangerFill else Surf, tween(160), label = "closeBtnBg")
+        val btnFg by animateColorAsState(if (closeArmed) Ink else Danger, tween(160), label = "closeBtnFg")
         Row(
             Modifier
                 .fillMaxWidth()
                 .scaleLayer(scale)
                 .height(if (narrow) 48.dp else if (compact) 44.dp else 50.dp)
                 .clip(RoundedCornerShape(cardRad))
-                .background(Surf)
+                .background(btnBg)
                 .clickable(interactionSource = interaction, indication = LocalIndication.current) {
-                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    Core.conn.combo("F4", "alt")
+                    if (closeArmed) {
+                        closeArmed = false
+                        hf.performHapticFeedback(HapticFeedbackType.LongPress)
+                        Core.conn.combo("F4", "alt")
+                    } else {
+                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        closeArmed = true
+                        closeArmTick++
+                    }
                 }
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
-            Icon(Icons.Default.Close, null, tint = Danger, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Close, null, tint = btnFg, modifier = Modifier.size(18.dp))
             Text(
-                "Tutup aplikasi aktif",
-                color = Danger,
+                if (closeArmed) (if (narrow) "Ketuk lagi" else "Ketuk lagi untuk tutup") else "Tutup aplikasi aktif",
+                color = btnFg,
                 fontSize = if (narrow) 13.5.sp else 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

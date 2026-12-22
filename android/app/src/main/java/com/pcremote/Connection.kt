@@ -674,7 +674,7 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v23.2")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v23.3")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1299,7 +1299,10 @@ class ConnectionManager(
     fun mediaCmd(a: String) = send("media.cmd") { put("a", a) }
     fun selectMediaSession(id: String) = send("media.session") { put("id", id) }
     fun requestAudioOutputs() = send("audio.outputs")
-    fun setAudioOutput(id: String) = send("audio.output.set") { put("id", id) }
+    fun setAudioOutput(id: String) {
+        audioOutputs.value = audioOutputs.value.map { it.copy(active = it.id == id) }
+        send("audio.output.set") { put("id", id) }
+    }
     fun requestOpenWindows() = send("windows.list")
     fun requestCursorPos() = send("mouse.pos")
 

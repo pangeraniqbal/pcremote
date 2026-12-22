@@ -72,6 +72,8 @@ class PhoneAudioPlayer(private val ctx: Context) {
     @Volatile private var lastJitterAt = 0L
     @Volatile private var focusGainVol = 1.0f
     @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var activeTrackRate = 48000
+    @Volatile private var underrunBoostMs = 0
     private var focusReq: AudioFocusRequest? = null
     var onJitterSample: ((Int) -> Unit)? = null
     var onFocusLost: (() -> Unit)? = null
@@ -157,11 +159,34 @@ class PhoneAudioPlayer(private val ctx: Context) {
         StreamMode.SMOOTH -> 700L
     }
 
+    private fun trackBufferMs(mode: StreamMode = streamMode): Int = when (mode) {
+        StreamMode.REALTIME -> 30   // latensi rendah ~30 ms di mode Realtime
+        StreamMode.BALANCED, StreamMode.AUTO -> 55
+        StreamMode.SMOOTH -> 80     // bantalan besar anti jitter Wi-Fi padat
+    }
+
+    /** Ubah efektif buffer AudioTrack secara live (API 24+ setBufferSizeInFrames) tanpa stop/rebuild dan tanpa jeda suara! */
+    private fun applyTrackBuffer(track: AudioTrack?, sr: Int, mode: StreamMode = streamMode) {
+        val t = track ?: return
+        if (sr <= 0) return
+        runCatching {
+            val cap = t.bufferCapacityInFrames
+            if (cap <= 0) return@runCatching
+            val minBytes = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            val minFrames = (if (minBytes > 0) minBytes / 4 else 480).coerceAtLeast(480)
+            val targetMs = (trackBufferMs(mode) + underrunBoostMs).coerceAtMost(80)
+            val desired = (sr * targetMs / 1000).coerceIn(minOf(minFrames, cap), cap)
+            t.setBufferSizeInFrames(desired)
+        }
+    }
+
     /** Ubah profil kedalaman buffer audio secara live (Otomatis/Mulus/Seimbang/Realtime) tanpa memutus stream. */
     fun setStreamMode(mode: StreamMode) {
         val eff = if (mode == StreamMode.AUTO) StreamMode.BALANCED else mode
         if (streamMode == eff) return
         streamMode = eff
+        underrunBoostMs = 0
+        applyTrackBuffer(activeTrack, activeTrackRate, eff)
         synchronized(lock) {
             val minPre = prebufMin(curIsOpus)
             val maxPre = prebufMax(curIsOpus)
@@ -733,7 +758,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
     private fun buildTrack(sr: Int): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        val targetBuf = maxOf(minBuf, sr * 4 * 80 / 1000) // ~80 ms FastMixer buffer tahan jitter Wi-Fi & burst BT
+        val capBuf = maxOf(minBuf, sr * 4 * 80 / 1000) // kapasitas maks 80 ms; ukuran aktif diatur dinamis via setBufferSizeInFrames
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -748,10 +773,11 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build()
             )
-            .setBufferSizeInBytes(targetBuf)
+            .setBufferSizeInBytes(capBuf)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
+            .also { applyTrackBuffer(it, sr, streamMode) }
     }
 
     private fun shortsToLeBytes(src: ShortArray, stereoSamples: Int, dst: ByteArray): Int {
@@ -853,6 +879,9 @@ class PhoneAudioPlayer(private val ctx: Context) {
         var lastPktAt = 0L
         var needFadeIn = false
         var consecLow = 0
+        var lastUnderruns = 0
+        var lastUnderrunCheckAt = 0L
+        underrunBoostMs = 0
 
         try {
             while (running && gen.get() == myGen) {
@@ -988,11 +1017,28 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         runCatching { track?.stop() }
                         runCatching { track?.release() }
                         curRate = gotRate
+                        activeTrackRate = curRate
+                        underrunBoostMs = 0
                         track = runCatching { buildTrack(curRate).apply { setVolume(focusGainVol); play() } }.getOrNull()
                         activeTrack = track
+                        lastUnderruns = runCatching { track?.underrunCount ?: 0 }.getOrDefault(0)
+                        lastUnderrunCheckAt = SystemClock.uptimeMillis()
                         needFadeIn = true
                     }
                     val t = track ?: continue
+                    // Deteksi underrun hardware ringan: bila terjadi di mode Realtime, naikkan efektif buffer +10 ms tanpa putus!
+                    val uNow = SystemClock.uptimeMillis()
+                    if (uNow - lastUnderrunCheckAt >= 1500L) {
+                        lastUnderrunCheckAt = uNow
+                        val curU = runCatching { t.underrunCount }.getOrDefault(lastUnderruns)
+                        if (curU > lastUnderruns) {
+                            lastUnderruns = curU
+                            if (streamMode == StreamMode.REALTIME && underrunBoostMs < 30) {
+                                underrunBoostMs = (underrunBoostMs + 10).coerceAtMost(30)
+                                applyTrackBuffer(t, curRate, streamMode)
+                            }
+                        }
+                    }
                     if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
                         runCatching { t.play() }
                         needFadeIn = true

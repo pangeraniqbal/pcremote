@@ -346,7 +346,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v23.2", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v23.3", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -503,27 +503,54 @@ sealed class MainForm : Form
         auto.Location = new Point(306, 7);
         auto.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
-        bool adminTaskOn = IsAdminAutoStart();
         bool regAutoOn = IsAutoStart();
-        if (adminTaskOn && IsElevated())
-        {
-            // Sinkronkan path .exe terbaru secara diam-diam saat sudah berjalan sebagai Admin
-            TrySetAdminAutoStart(true, silent: true);
-            SetAutoStart(false);
-        }
-        else if (regAutoOn && !adminTaskOn)
-        {
-            SetAutoStart(true);
-        }
-
         syncingAuto = true;
-        auto.Checked = adminTaskOn || regAutoOn;
-        autoAdmin.Checked = adminTaskOn;
+        auto.Checked = regAutoOn;
+        autoAdmin.Checked = false;
+        autoAdmin.Enabled = false;
         syncingAuto = false;
+
+        // Periksa status Task Scheduler Admin secara asinkron di background agar jendela Windows langsung terbuka tanpa jeda
+        bool? resolvedAdminTask = null;
+        bool userTouchedAuto = false;
+        void ApplyAdminAutoUi(bool adminOn)
+        {
+            if (IsDisposed) return;
+            syncingAuto = true;
+            if (!userTouchedAuto) auto.Checked = adminOn || regAutoOn;
+            autoAdmin.Checked = adminOn;
+            autoAdmin.Enabled = true;
+            syncingAuto = false;
+        }
+        Load += (_, _) =>
+        {
+            if (resolvedAdminTask.HasValue) ApplyAdminAutoUi(resolvedAdminTask.Value);
+        };
+        _ = Task.Run(() =>
+        {
+            bool adminOn = IsAdminAutoStart();
+            if (adminOn && IsElevated())
+            {
+                // Sinkronkan path .exe terbaru secara diam-diam saat sudah berjalan sebagai Admin
+                TrySetAdminAutoStart(true, silent: true);
+                SetAutoStart(false);
+                regAutoOn = false;
+            }
+            else if (regAutoOn && !adminOn)
+            {
+                SetAutoStart(true);
+            }
+            resolvedAdminTask = adminOn;
+            if (!IsDisposed && IsHandleCreated)
+            {
+                try { BeginInvoke(() => ApplyAdminAutoUi(adminOn)); } catch { }
+            }
+        });
 
         auto.CheckedChanged += (_, _) =>
         {
             if (syncingAuto) return;
+            userTouchedAuto = true;
             if (auto.Checked)
             {
                 if (!autoAdmin.Checked) SetAutoStart(true);
@@ -597,7 +624,7 @@ sealed class MainForm : Form
                 syncingAuto = false;
             }
         };
-        autoAdminLbl.Click += (_, _) => autoAdmin.Checked = !autoAdmin.Checked;
+        autoAdminLbl.Click += (_, _) => { if (autoAdmin.Enabled) autoAdmin.Checked = !autoAdmin.Checked; };
         autoAdminRow.Controls.AddRange(new Control[] { autoAdminLbl, autoAdmin });
 
         bool elevated = IsElevated();
@@ -665,7 +692,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "PC Remote v23.2";
+        tray.Text = "PC Remote v23.3";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -882,7 +909,7 @@ sealed class MainForm : Form
             ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Siap, menunggu HP";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v23.2";
+        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v23.3";
         trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 

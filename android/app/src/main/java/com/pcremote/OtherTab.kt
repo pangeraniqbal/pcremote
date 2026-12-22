@@ -87,6 +87,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,8 +115,6 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
         }
     }
     DisposableEffect(Unit) {
-        c.watchMixer(true)
-        c.requestAudioOutputs()
         onDispose { c.watchMixer(false) }
     }
 
@@ -151,13 +151,17 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
                     Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.5.sp)
                 }
             } else {
+                val nameCounts = remember(items) { items.groupingBy { it.name }.eachCount() }
                 LazyColumn(
                     Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(items, key = { "${it.name}_${it.devId}" }) { m ->
+                    items(
+                        items = items,
+                        key = { if ((nameCounts[it.name] ?: 0) > 1) "${it.name}_${it.devId}" else it.name },
+                    ) { m ->
                         MixerRow(m, narrow = landscape)
                     }
                 }
@@ -180,11 +184,15 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
 @Composable
 private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolean = false) {
     val c = Core.conn
+    val hf = LocalHapticFeedback.current
     var local by remember { mutableStateOf<Float?>(null) }
     var last by remember { mutableLongStateOf(0L) }
     var holdUntil by remember { mutableLongStateOf(0L) }
+    var localMute by remember { mutableStateOf<Boolean?>(null) }
+    var muteHoldUntil by remember { mutableLongStateOf(0L) }
     val now = android.os.SystemClock.elapsedRealtime()
     val shown = if (local != null && (now < holdUntil || holdUntil == 0L)) local!! else m.vol.toFloat()
+    val shownMuted = if (localMute != null && now < muteHoldUntil) localMute!! else m.muted
 
     LaunchedEffect(holdUntil) {
         if (holdUntil > 0L) {
@@ -192,6 +200,14 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolea
             if (wait > 0L) delay(wait)
             local = null
             holdUntil = 0L
+        }
+    }
+    LaunchedEffect(muteHoldUntil) {
+        if (muteHoldUntil > 0L) {
+            val wait = (muteHoldUntil - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (wait > 0L) delay(wait)
+            localMute = null
+            muteHoldUntil = 0L
         }
     }
 
@@ -210,8 +226,17 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolea
                     Text(m.dev, color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            IconButton(onClick = { c.mixerSet(m, mute = !m.muted) }, modifier = Modifier.size(34.dp)) {
-                Icon(if (m.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (m.muted) Danger else Ink, modifier = Modifier.size(20.dp))
+            IconButton(
+                onClick = {
+                    val nextMute = !shownMuted
+                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    localMute = nextMute
+                    muteHoldUntil = android.os.SystemClock.elapsedRealtime() + 450L
+                    c.mixerSet(m, mute = nextMute)
+                },
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(if (shownMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, null, tint = if (shownMuted) Danger else Ink, modifier = Modifier.size(20.dp))
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -221,11 +246,11 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolea
                     local = it
                     holdUntil = 0L
                     val t = android.os.SystemClock.elapsedRealtime()
-                    if (t - last > 40) { last = t; c.mixerSet(m, vol = it.toInt()) }
+                    if (t - last > 50) { last = t; c.mixerSet(m, vol = it.toInt()) }
                 },
                 onValueChangeFinished = {
                     local?.let { c.mixerSet(m, vol = it.toInt()) }
-                    holdUntil = android.os.SystemClock.elapsedRealtime() + 350L
+                    holdUntil = android.os.SystemClock.elapsedRealtime() + 450L
                 },
                 valueRange = 0f..100f,
                 modifier = Modifier.weight(1f),

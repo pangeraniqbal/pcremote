@@ -16,13 +16,34 @@ record AudioOutputDevice(string Id, string Name, bool IsDefault);
 /// <summary>
 /// Volume master, mute mic semua perangkat, ganti output default (Earphone &lt;-&gt; Bluetooth),
 /// dan mixer per-aplikasi (+ Suara Sistem) di SEMUA perangkat output aktif (WASAPI).
-/// Objek COM dibuat per-panggilan supaya aman dipakai dari thread mana pun.
+/// Memakai antrean tunggal (coalescing queue) untuk geseran volume &amp; mixer agar 100% mulus, berurutan, dan bebas jitter.
 /// </summary>
 static class AudioController
 {
     public const string SystemSoundsName = "Suara Sistem";
-    static readonly object Gate = new();
-    static readonly Dictionary<int, (string Raw, string Friendly)> Names = new();
+    static readonly object NamesGate = new();
+    static readonly Dictionary<int, (string Raw, string Friendly, long CheckedAt)> Names = new();
+
+    static readonly object VolGate = new();
+    static int? pendingMasterVol;
+    static int pendingMasterStep;
+    static bool volWorkerRunning;
+
+    readonly record struct PendingAppReq(int Pid, string? AppName, string? DevId, int? Vol, bool? Mute);
+    static readonly object AppGate = new();
+    static readonly Dictionary<string, PendingAppReq> PendingApps = new(StringComparer.OrdinalIgnoreCase);
+    static readonly Queue<string> PendingAppOrder = new();
+    static bool appWorkerRunning;
+    static long lastAppTouchTick;
+    static int deviceEpoch;
+
+    public static event Action? AudioChanged;
+    public static event Action? MixerDirty;
+    public static event Action<string>? DefaultOutputChanged;
+
+    public static long LastAppTouchTick => Volatile.Read(ref lastAppTouchTick);
+
+    public static void BumpDeviceEpoch() => Interlocked.Increment(ref deviceEpoch);
 
     static MMDevice? Render(MMDeviceEnumerator en)
     {
@@ -32,72 +53,163 @@ static class AudioController
 
     public static AudioSnap Snapshot()
     {
-        lock (Gate)
+        int vol = 0; bool muted = false;
+        try
         {
-            int vol = 0; bool muted = false;
-            try
+            using var en = new MMDeviceEnumerator();
+            using var d = Render(en);
+            if (d != null)
             {
-                using var en = new MMDeviceEnumerator();
-                using var d = Render(en);
-                if (d != null)
+                var v = d.AudioEndpointVolume;
+                vol = (int)Math.Round(v.MasterVolumeLevelScalar * 100);
+                muted = v.Mute;
+            }
+        }
+        catch { }
+        return new AudioSnap(vol, muted, MicState());
+    }
+
+    /// <summary>Antrekan perubahan Volume PC secara tunggal &amp; berurutan (anti tumpukan ThreadPool saat geser slider).</summary>
+    public static void QueueVolume(int v)
+    {
+        v = Math.Clamp(v, 0, 100);
+        bool start = false;
+        lock (VolGate)
+        {
+            pendingMasterVol = v;
+            pendingMasterStep = 0;
+            if (!volWorkerRunning) { volWorkerRunning = true; start = true; }
+            else Monitor.Pulse(VolGate);
+        }
+        if (start) _ = Task.Run(VolWorkerLoop);
+    }
+
+    /// <summary>Antrekan langkah +/- Volume PC secara tunggal &amp; berurutan (tombol fisik HP / cepat).</summary>
+    public static void QueueStep(int delta)
+    {
+        if (delta == 0) return;
+        bool start = false;
+        lock (VolGate)
+        {
+            if (pendingMasterVol.HasValue)
+                pendingMasterVol = Math.Clamp(pendingMasterVol.Value + delta, 0, 100);
+            else
+                pendingMasterStep += delta;
+            if (!volWorkerRunning) { volWorkerRunning = true; start = true; }
+            else Monitor.Pulse(VolGate);
+        }
+        if (start) _ = Task.Run(VolWorkerLoop);
+    }
+
+    static void VolWorkerLoop()
+    {
+        MMDeviceEnumerator? en = null;
+        MMDevice? dev = null;
+        int epoch = Volatile.Read(ref deviceEpoch);
+        long lastNotify = 0;
+        try
+        {
+            while (true)
+            {
+                int? absVol;
+                int step;
+                lock (VolGate)
                 {
-                    var v = d.AudioEndpointVolume;
-                    vol = (int)Math.Round(v.MasterVolumeLevelScalar * 100);
-                    muted = v.Mute;
+                    if (!pendingMasterVol.HasValue && pendingMasterStep == 0)
+                    {
+                        Monitor.Wait(VolGate, 140);
+                        if (!pendingMasterVol.HasValue && pendingMasterStep == 0)
+                        {
+                            volWorkerRunning = false;
+                            break;
+                        }
+                    }
+                    absVol = pendingMasterVol;
+                    step = pendingMasterStep;
+                    pendingMasterVol = null;
+                    pendingMasterStep = 0;
+                }
+
+                try
+                {
+                    int curEpoch = Volatile.Read(ref deviceEpoch);
+                    if (en == null) en = new MMDeviceEnumerator();
+                    if (dev == null || curEpoch != epoch)
+                    {
+                        try { dev?.Dispose(); } catch { }
+                        dev = Render(en);
+                        epoch = curEpoch;
+                    }
+                    if (dev != null)
+                    {
+                        var ev = dev.AudioEndpointVolume;
+                        int target = absVol.HasValue
+                            ? Math.Clamp(absVol.Value, 0, 100)
+                            : Math.Clamp((int)Math.Round(ev.MasterVolumeLevelScalar * 100) + step, 0, 100);
+                        ev.MasterVolumeLevelScalar = target / 100f;
+                        if (target > 0 && ev.Mute) ev.Mute = false;
+                    }
+                }
+                catch
+                {
+                    try { dev?.Dispose(); } catch { }
+                    dev = null;
+                }
+
+                long now = Environment.TickCount64;
+                if (now - lastNotify >= 150)
+                {
+                    lastNotify = now;
+                    try { AudioChanged?.Invoke(); } catch { }
                 }
             }
-            catch { }
-            return new AudioSnap(vol, muted, MicState());
+        }
+        finally
+        {
+            try { dev?.Dispose(); } catch { }
+            try { en?.Dispose(); } catch { }
+            try { AudioChanged?.Invoke(); } catch { }
         }
     }
 
     public static void SetVolume(int v)
     {
-        lock (Gate)
+        try
         {
-            try
-            {
-                using var en = new MMDeviceEnumerator();
-                using var d = Render(en);
-                if (d == null) return;
-                v = Math.Clamp(v, 0, 100);
-                d.AudioEndpointVolume.MasterVolumeLevelScalar = v / 100f;
-                if (v > 0 && d.AudioEndpointVolume.Mute) d.AudioEndpointVolume.Mute = false;
-            }
-            catch { }
+            using var en = new MMDeviceEnumerator();
+            using var d = Render(en);
+            if (d == null) return;
+            v = Math.Clamp(v, 0, 100);
+            d.AudioEndpointVolume.MasterVolumeLevelScalar = v / 100f;
+            if (v > 0 && d.AudioEndpointVolume.Mute) d.AudioEndpointVolume.Mute = false;
         }
+        catch { }
     }
 
     public static void Step(int delta)
     {
-        lock (Gate)
+        try
         {
-            try
-            {
-                using var en = new MMDeviceEnumerator();
-                using var d = Render(en);
-                if (d == null) return;
-                int cur = (int)Math.Round(d.AudioEndpointVolume.MasterVolumeLevelScalar * 100);
-                int v = Math.Clamp(cur + delta, 0, 100);
-                d.AudioEndpointVolume.MasterVolumeLevelScalar = v / 100f;
-                if (v > 0 && d.AudioEndpointVolume.Mute) d.AudioEndpointVolume.Mute = false;
-            }
-            catch { }
+            using var en = new MMDeviceEnumerator();
+            using var d = Render(en);
+            if (d == null) return;
+            int cur = (int)Math.Round(d.AudioEndpointVolume.MasterVolumeLevelScalar * 100);
+            int v = Math.Clamp(cur + delta, 0, 100);
+            d.AudioEndpointVolume.MasterVolumeLevelScalar = v / 100f;
+            if (v > 0 && d.AudioEndpointVolume.Mute) d.AudioEndpointVolume.Mute = false;
         }
+        catch { }
     }
 
     public static void ToggleMute()
     {
-        lock (Gate)
+        try
         {
-            try
-            {
-                using var en = new MMDeviceEnumerator();
-                using var d = Render(en);
-                if (d != null) d.AudioEndpointVolume.Mute = !d.AudioEndpointVolume.Mute;
-            }
-            catch { }
+            using var en = new MMDeviceEnumerator();
+            using var d = Render(en);
+            if (d != null) d.AudioEndpointVolume.Mute = !d.AudioEndpointVolume.Mute;
         }
+        catch { }
     }
 
     // ---- Mikrofon: mute/unmute SEMUA perangkat rekam (berlaku untuk semua aplikasi) ----
@@ -123,31 +235,35 @@ static class AudioController
     /// <returns>false bila tidak ada mikrofon aktif.</returns>
     public static bool ToggleMic()
     {
-        lock (Gate)
+        try
         {
-            try
+            using var en = new MMDeviceEnumerator();
+            var devs = en.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
+            if (devs.Count == 0) return false;
+            var list = new List<MMDevice>();
+            foreach (var d in devs) list.Add(d);
+            bool anyOn = list.Any(d => { try { return !d.AudioEndpointVolume.Mute; } catch { return false; } });
+            foreach (var d in list)
             {
-                using var en = new MMDeviceEnumerator();
-                var devs = en.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
-                if (devs.Count == 0) return false;
-                var list = new List<MMDevice>();
-                foreach (var d in devs) list.Add(d);
-                bool anyOn = list.Any(d => { try { return !d.AudioEndpointVolume.Mute; } catch { return false; } });
-                foreach (var d in list)
-                {
-                    try { d.AudioEndpointVolume.Mute = anyOn; } catch { }
-                    d.Dispose();
-                }
-                return true;
+                try { d.AudioEndpointVolume.Mute = anyOn; } catch { }
+                d.Dispose();
             }
-            catch { return false; }
+            return true;
         }
+        catch { return false; }
     }
 
     // ---- Mixer per-aplikasi & daftar/ganti perangkat output audio ----
     static string ProcName(int pid)
     {
         if (pid <= 0) return SystemSoundsName;
+        long now = Environment.TickCount64;
+        lock (NamesGate)
+        {
+            if (Names.TryGetValue(pid, out var fast) && now - fast.CheckedAt < 1500)
+                return fast.Friendly;
+        }
+
         string raw = "";
         Process? proc = null;
         try
@@ -157,16 +273,20 @@ static class AudioController
         }
         catch
         {
-            Names.Remove(pid);
+            lock (NamesGate) Names.Remove(pid);
             return "PID " + pid;
         }
 
         try
         {
-            if (Names.TryGetValue(pid, out var cached) &&
-                string.Equals(cached.Raw, raw, StringComparison.OrdinalIgnoreCase))
+            lock (NamesGate)
             {
-                return cached.Friendly;
+                if (Names.TryGetValue(pid, out var cached) &&
+                    string.Equals(cached.Raw, raw, StringComparison.OrdinalIgnoreCase))
+                {
+                    Names[pid] = (cached.Raw, cached.Friendly, now);
+                    return cached.Friendly;
+                }
             }
             string friendly = raw;
             try
@@ -175,8 +295,11 @@ static class AudioController
                 if (!string.IsNullOrWhiteSpace(desc)) friendly = desc.Trim();
             }
             catch { }
-            if (Names.Count > 300) Names.Clear();
-            Names[pid] = (raw, friendly);
+            lock (NamesGate)
+            {
+                if (Names.Count > 300) Names.Clear();
+                Names[pid] = (raw, friendly, now);
+            }
             return friendly;
         }
         finally
@@ -188,68 +311,52 @@ static class AudioController
     public static List<AudioOutputDevice> ListOutputs()
     {
         var res = new List<AudioOutputDevice>();
-        lock (Gate)
+        try
         {
+            using var en = new MMDeviceEnumerator();
+            string defId = "";
             try
             {
-                using var en = new MMDeviceEnumerator();
-                string defId = "";
-                try
-                {
-                    using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                    defId = def.ID ?? "";
-                }
-                catch { }
-
-                var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
-                foreach (var d in devs)
-                {
-                    try
-                    {
-                        string id = d.ID ?? "";
-                        string name = d.FriendlyName ?? "";
-                        if (id.Length > 0 && name.Length > 0)
-                            res.Add(new AudioOutputDevice(id, name, string.Equals(id, defId, StringComparison.OrdinalIgnoreCase)));
-                    }
-                    catch { }
-                    finally { d.Dispose(); }
-                }
+                using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                defId = def.ID ?? "";
             }
             catch { }
+
+            var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+            foreach (var d in devs)
+            {
+                try
+                {
+                    string id = d.ID ?? "";
+                    string name = d.FriendlyName ?? "";
+                    if (id.Length > 0 && name.Length > 0)
+                        res.Add(new AudioOutputDevice(id, name, string.Equals(id, defId, StringComparison.OrdinalIgnoreCase)));
+                }
+                catch { }
+                finally { d.Dispose(); }
+            }
         }
+        catch { }
         return res;
     }
 
-    /// <summary>Ganti perangkat output audio default Windows (cocokkan berdasarkan ID atau nama perangkat).</summary>
-    public static (bool Ok, string? Err) SetDefaultOutput(string? idOrName)
+    static bool TryApplyDefaultEndpoint(string endpointId)
     {
-        string target = (idOrName ?? "").Trim();
-        if (target.Length == 0) return (false, "Perangkat audio belum dipilih");
-        var outputs = ListOutputs();
-        if (outputs.Count == 0) return (false, "Tidak ada perangkat output audio aktif");
-
-        var match = outputs.FirstOrDefault(x => string.Equals(x.Id, target, StringComparison.OrdinalIgnoreCase))
-            ?? outputs.FirstOrDefault(x => string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase))
-            ?? outputs.FirstOrDefault(x => x.Name.Contains(target, StringComparison.OrdinalIgnoreCase));
-        if (match == null) return (false, $"Perangkat audio \"{target}\" tidak ditemukan");
-
         object? rawObj = null;
         try
         {
             var comType = Type.GetTypeFromCLSID(new Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9"));
-            if (comType == null) return (false, "Antarmuka audio Windows tidak tersedia");
+            if (comType == null) return false;
             rawObj = Activator.CreateInstance(comType);
-            if (rawObj is not Native.IPolicyConfig cfg) return (false, "Antarmuka audio Windows tidak didukung");
-            int hr0 = cfg.SetDefaultEndpoint(match.Id, 0); // eConsole
-            int hr1 = cfg.SetDefaultEndpoint(match.Id, 1); // eMultimedia
-            int hr2 = cfg.SetDefaultEndpoint(match.Id, 2); // eCommunications
-            if (hr0 < 0 && hr1 < 0 && hr2 < 0)
-                return (false, "Windows menolak perubahan perangkat output audio");
-            return (true, null);
+            if (rawObj is not Native.IPolicyConfig cfg) return false;
+            int hr0 = cfg.SetDefaultEndpoint(endpointId, 0); // eConsole
+            int hr1 = cfg.SetDefaultEndpoint(endpointId, 1); // eMultimedia
+            int hr2 = cfg.SetDefaultEndpoint(endpointId, 2); // eCommunications
+            return hr0 >= 0 || hr1 >= 0 || hr2 >= 0;
         }
-        catch (Exception ex)
+        catch
         {
-            return (false, "Gagal ganti output audio: " + ex.Message);
+            return false;
         }
         finally
         {
@@ -260,80 +367,112 @@ static class AudioController
         }
     }
 
+    /// <summary>Ganti perangkat output audio default Windows (jalur cepat langsung bila ID endpoint diberikan).</summary>
+    public static (bool Ok, string? Err) SetDefaultOutput(string? idOrName)
+    {
+        string target = (idOrName ?? "").Trim();
+        if (target.Length == 0) return (false, "Perangkat audio belum dipilih");
+
+        // Jalur instan: bila Android mengirim ID endpoint MMDevice ({0.0.0.00000000}.{...}), langsung set tanpa enumerasi ulang!
+        if (target.StartsWith('{') && target.Contains("}.", StringComparison.Ordinal))
+        {
+            if (TryApplyDefaultEndpoint(target))
+            {
+                BumpDeviceEpoch();
+                try { DefaultOutputChanged?.Invoke(target); } catch { }
+                return (true, null);
+            }
+        }
+
+        var outputs = ListOutputs();
+        if (outputs.Count == 0) return (false, "Tidak ada perangkat output audio aktif");
+
+        var match = outputs.FirstOrDefault(x => string.Equals(x.Id, target, StringComparison.OrdinalIgnoreCase))
+            ?? outputs.FirstOrDefault(x => string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase))
+            ?? outputs.FirstOrDefault(x => x.Name.Contains(target, StringComparison.OrdinalIgnoreCase));
+        if (match == null) return (false, $"Perangkat audio \"{target}\" tidak ditemukan");
+
+        if (!TryApplyDefaultEndpoint(match.Id))
+            return (false, "Windows menolak perubahan perangkat output audio");
+
+        BumpDeviceEpoch();
+        try { DefaultOutputChanged?.Invoke(match.Id); } catch { }
+        return (true, null);
+    }
+
     public static List<MixerItem> Mixer()
     {
         var byAppDev = new Dictionary<string, (MixerItem Item, bool Active)>(StringComparer.OrdinalIgnoreCase);
         var activeApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenPids = new HashSet<int>();
-        lock (Gate)
+        try
         {
+            using var en = new MMDeviceEnumerator();
+            string defId = "";
             try
             {
-                using var en = new MMDeviceEnumerator();
-                string defId = "";
+                using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                defId = def.ID ?? "";
+            }
+            catch { }
+
+            var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+            foreach (var d in devs)
+            {
                 try
                 {
-                    using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                    defId = def.ID ?? "";
+                    string devId = d.ID ?? "";
+                    string devName = d.FriendlyName ?? "";
+                    bool isDefDev = string.Equals(devId, defId, StringComparison.OrdinalIgnoreCase);
+                    // MMDevice baru sudah mengisi sesi segar saat AudioSessionManager dibuat (tidak perlu RefreshSessions 2x!)
+                    var ss = d.AudioSessionManager.Sessions;
+                    for (int i = 0; i < ss.Count; i++)
+                    {
+                        try
+                        {
+                            var s = ss[i];
+                            if (s.IsSystemSoundsSession)
+                            {
+                                // Sertakan Suara Sistem hanya di perangkat output default agar daftar tetap rapi
+                                if (!isDefDev) continue;
+                                var sysKey = SystemSoundsName + "\u001F" + devId;
+                                if (!byAppDev.ContainsKey(sysKey))
+                                {
+                                    var ssv = s.SimpleAudioVolume;
+                                    byAppDev[sysKey] = (new MixerItem(0, SystemSoundsName, (int)Math.Round(ssv.Volume * 100), ssv.Mute, devName, devId), true);
+                                }
+                                continue;
+                            }
+                            uint pid = s.GetProcessID;
+                            if (pid == 0) continue;
+                            var st = s.State;
+                            if (st == AudioSessionState.AudioSessionStateExpired) continue;
+                            seenPids.Add((int)pid);
+                            string name = ProcName((int)pid);
+                            bool isAct = st == AudioSessionState.AudioSessionStateActive;
+                            if (isAct) activeApps.Add(name);
+                            string key = name + "\u001F" + devId;
+                            if (byAppDev.TryGetValue(key, out var prev) && (prev.Active || !isAct)) continue;
+                            var sv = s.SimpleAudioVolume;
+                            byAppDev[key] = (new MixerItem((int)pid, name, (int)Math.Round(sv.Volume * 100), sv.Mute, devName, devId), isAct);
+                        }
+                        catch { }
+                    }
                 }
                 catch { }
-
-                var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
-                foreach (var d in devs)
-                {
-                    try
-                    {
-                        string devId = d.ID ?? "";
-                        string devName = d.FriendlyName ?? "";
-                        bool isDefDev = string.Equals(devId, defId, StringComparison.OrdinalIgnoreCase);
-                        var sm = d.AudioSessionManager;
-                        sm.RefreshSessions();
-                        var ss = sm.Sessions;
-                        for (int i = 0; i < ss.Count; i++)
-                        {
-                            try
-                            {
-                                var s = ss[i];
-                                if (s.IsSystemSoundsSession)
-                                {
-                                    // Sertakan Suara Sistem hanya di perangkat output default agar daftar tetap rapi
-                                    if (!isDefDev) continue;
-                                    var sysKey = SystemSoundsName + "\u001F" + devId;
-                                    if (!byAppDev.ContainsKey(sysKey))
-                                    {
-                                        var ssv = s.SimpleAudioVolume;
-                                        byAppDev[sysKey] = (new MixerItem(0, SystemSoundsName, (int)Math.Round(ssv.Volume * 100), ssv.Mute, devName, devId), true);
-                                    }
-                                    continue;
-                                }
-                                uint pid = s.GetProcessID;
-                                if (pid == 0) continue;
-                                var st = s.State;
-                                if (st == AudioSessionState.AudioSessionStateExpired) continue;
-                                seenPids.Add((int)pid);
-                                string name = ProcName((int)pid);
-                                bool isAct = st == AudioSessionState.AudioSessionStateActive;
-                                if (isAct) activeApps.Add(name);
-                                string key = name + "\u001F" + devId;
-                                if (byAppDev.TryGetValue(key, out var prev) && (prev.Active || !isAct)) continue;
-                                var sv = s.SimpleAudioVolume;
-                                byAppDev[key] = (new MixerItem((int)pid, name, (int)Math.Round(sv.Volume * 100), sv.Mute, devName, devId), isAct);
-                            }
-                            catch { }
-                        }
-                    }
-                    catch { }
-                    finally { d.Dispose(); }
-                }
-                // Bersihkan PID lama yang sudah tidak ada dari cache agar tidak pernah tertukar saat Windows daur ulang PID
+                finally { d.Dispose(); }
+            }
+            // Bersihkan PID lama yang sudah tidak ada dari cache agar tidak pernah tertukar saat Windows daur ulang PID
+            lock (NamesGate)
+            {
                 if (Names.Count > 0)
                 {
                     var stale = Names.Keys.Where(k => !seenPids.Contains(k)).ToList();
                     foreach (var k in stale) Names.Remove(k);
                 }
             }
-            catch { }
         }
+        catch { }
         // Bila aplikasi sedang aktif di satu perangkat output, sembunyikan sesi lama (inactive) aplikasi yg sama di perangkat lain.
         var res = new List<MixerItem>();
         foreach (var kv in byAppDev.Values)
@@ -348,58 +487,258 @@ static class AudioController
             .ToList();
     }
 
-    public static void SetApp(int pid, string? appName, string? devId, int? vol, bool? mute)
+    static bool ApplyAppToDevice(MMDevice d, int pid, string? appName, int? vol, bool? mute, bool refreshFirst)
     {
-        lock (Gate)
+        bool wantSys = (pid == 0 && (string.IsNullOrWhiteSpace(appName) ||
+            string.Equals(appName.Trim(), SystemSoundsName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(appName.Trim(), "System Sounds", StringComparison.OrdinalIgnoreCase)));
+        string targetName = !string.IsNullOrWhiteSpace(appName) ? appName.Trim() : ProcName(pid);
+        var sm = d.AudioSessionManager;
+        if (refreshFirst) sm.RefreshSessions();
+        var ss = sm.Sessions;
+        bool hit = false;
+        for (int i = 0; i < ss.Count; i++)
         {
             try
             {
-                using var en = new MMDeviceEnumerator();
-                bool wantSys = (pid == 0 && (string.IsNullOrWhiteSpace(appName) ||
-                    string.Equals(appName.Trim(), SystemSoundsName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(appName.Trim(), "System Sounds", StringComparison.OrdinalIgnoreCase)));
-                string targetName = !string.IsNullOrWhiteSpace(appName) ? appName.Trim() : ProcName(pid);
-                var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
-                foreach (var d in devs)
+                var s = ss[i];
+                if (s.IsSystemSoundsSession)
                 {
-                    try
+                    if (!wantSys) continue;
+                    if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
+                    if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
+                    hit = true;
+                    continue;
+                }
+                if (wantSys) continue;
+                int spid = (int)s.GetProcessID;
+                if (spid == 0) continue;
+                string sname = ProcName(spid);
+                bool match = (pid > 0 && spid == pid)
+                    || string.Equals(sname, targetName, StringComparison.OrdinalIgnoreCase)
+                    || (pid <= 0 && targetName.Length >= 2 && sname.Contains(targetName, StringComparison.OrdinalIgnoreCase));
+                if (!match) continue;
+                if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
+                if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
+                hit = true;
+            }
+            catch { }
+        }
+        return hit;
+    }
+
+    /// <summary>
+    /// Antrekan perubahan volume/mute aplikasi secara tunggal &amp; tergabung (coalescing per aplikasi):
+    /// nilai terbaru selalu diterapkan berurutan dengan cache MMDevice sementara selama geseran (~0.2 ms/tick, bebas jitter).
+    /// </summary>
+    public static void QueueApp(int pid, string? appName, string? devId, int? vol, bool? mute)
+    {
+        Volatile.Write(ref lastAppTouchTick, Environment.TickCount64);
+        string key = $"{pid}|{(appName ?? "").Trim()}|{(devId ?? "").Trim()}";
+        bool start = false;
+        lock (AppGate)
+        {
+            if (PendingApps.TryGetValue(key, out var prev))
+            {
+                PendingApps[key] = new PendingAppReq(
+                    pid, appName ?? prev.AppName, devId ?? prev.DevId,
+                    vol ?? prev.Vol, mute ?? prev.Mute);
+            }
+            else
+            {
+                PendingApps[key] = new PendingAppReq(pid, appName, devId, vol, mute);
+                PendingAppOrder.Enqueue(key);
+            }
+            if (!appWorkerRunning) { appWorkerRunning = true; start = true; }
+            else Monitor.Pulse(AppGate);
+        }
+        if (start) _ = Task.Run(AppWorkerLoop);
+    }
+
+    static void AppWorkerLoop()
+    {
+        MMDeviceEnumerator? en = null;
+        var devCache = new Dictionary<string, MMDevice>(StringComparer.OrdinalIgnoreCase);
+        int epoch = Volatile.Read(ref deviceEpoch);
+        void ClearDevCache()
+        {
+            foreach (var d in devCache.Values) { try { d.Dispose(); } catch { } }
+            devCache.Clear();
+        }
+        try
+        {
+            while (true)
+            {
+                PendingAppReq req;
+                lock (AppGate)
+                {
+                    if (PendingAppOrder.Count == 0)
                     {
-                        if (!string.IsNullOrEmpty(devId) && !string.Equals(d.ID, devId, StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        var sm = d.AudioSessionManager;
-                        sm.RefreshSessions();
-                        var ss = sm.Sessions;
-                        for (int i = 0; i < ss.Count; i++)
+                        // Tahan cache MMDevice 160 ms selama geseran slider aktif agar tidak re-enumerasi COM tiap 40 ms
+                        Monitor.Wait(AppGate, 160);
+                        if (PendingAppOrder.Count == 0)
+                        {
+                            appWorkerRunning = false;
+                            break;
+                        }
+                    }
+                    string k = PendingAppOrder.Dequeue();
+                    if (!PendingApps.Remove(k, out req)) continue;
+                }
+
+                try
+                {
+                    int curEpoch = Volatile.Read(ref deviceEpoch);
+                    if (curEpoch != epoch) { ClearDevCache(); epoch = curEpoch; }
+                    if (en == null) en = new MMDeviceEnumerator();
+
+                    bool applied = false;
+                    if (!string.IsNullOrEmpty(req.DevId))
+                    {
+                        if (!devCache.TryGetValue(req.DevId, out var d))
                         {
                             try
                             {
-                                var s = ss[i];
-                                if (s.IsSystemSoundsSession)
-                                {
-                                    if (!wantSys) continue;
-                                    if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
-                                    if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
-                                    continue;
-                                }
-                                if (wantSys) continue;
-                                int spid = (int)s.GetProcessID;
-                                if (spid == 0) continue;
-                                string sname = ProcName(spid);
-                                bool match = (pid > 0 && spid == pid)
-                                    || string.Equals(sname, targetName, StringComparison.OrdinalIgnoreCase)
-                                    || (pid <= 0 && targetName.Length >= 2 && sname.Contains(targetName, StringComparison.OrdinalIgnoreCase));
-                                if (!match) continue;
-                                if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
-                                if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
+                                d = en.GetDevice(req.DevId);
+                                if (d != null) devCache[req.DevId] = d;
                             }
-                            catch { }
+                            catch { d = null; }
+                        }
+                        if (d != null)
+                        {
+                            try
+                            {
+                                applied = ApplyAppToDevice(d, req.Pid, req.AppName, req.Vol, req.Mute, refreshFirst: false);
+                                if (!applied)
+                                    applied = ApplyAppToDevice(d, req.Pid, req.AppName, req.Vol, req.Mute, refreshFirst: true);
+                            }
+                            catch
+                            {
+                                devCache.Remove(req.DevId);
+                                try { d.Dispose(); } catch { }
+                            }
                         }
                     }
-                    catch { }
-                    finally { d.Dispose(); }
+                    if (!applied)
+                    {
+                        // Fallback bila perangkat berubah / devId kosong: pindai perangkat aktif
+                        var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+                        foreach (var d in devs)
+                        {
+                            try { ApplyAppToDevice(d, req.Pid, req.AppName, req.Vol, req.Mute, refreshFirst: false); }
+                            catch { }
+                            finally { d.Dispose(); }
+                        }
+                    }
+                }
+                catch
+                {
+                    ClearDevCache();
                 }
             }
-            catch { }
+        }
+        finally
+        {
+            ClearDevCache();
+            try { en?.Dispose(); } catch { }
+            try { MixerDirty?.Invoke(); } catch { }
+        }
+    }
+
+    public static void SetApp(int pid, string? appName, string? devId, int? vol, bool? mute)
+    {
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            if (!string.IsNullOrEmpty(devId))
+            {
+                try
+                {
+                    using var d = en.GetDevice(devId);
+                    if (d != null && ApplyAppToDevice(d, pid, appName, vol, mute, refreshFirst: false))
+                        return;
+                }
+                catch { }
+            }
+            var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+            foreach (var d in devs)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(devId) && !string.Equals(d.ID, devId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    ApplyAppToDevice(d, pid, appName, vol, mute, refreshFirst: false);
+                }
+                catch { }
+                finally { d.Dispose(); }
+            }
+        }
+        catch { }
+    }
+}
+
+/// <summary>
+/// Pemantau notifikasi Core Audio Windows real-time (IMMNotificationClient):
+/// langsung mendeteksi perpindahan output default, colok/cabut earphone, dan konek/diskonek speaker Bluetooth (&lt; 5 ms)
+/// tanpa polling 1 detik dan tanpa pernah memanggil COM secara sinkron di thread callback.
+/// </summary>
+sealed class AudioEndpointWatcher : IMMNotificationClient, IDisposable
+{
+    readonly MMDeviceEnumerator? en;
+    readonly Action<string>? onDefaultChanged;
+    readonly Action? onTopologyChanged;
+    int disposed;
+
+    public AudioEndpointWatcher(Action<string>? onDefaultChanged, Action? onTopologyChanged)
+    {
+        this.onDefaultChanged = onDefaultChanged;
+        this.onTopologyChanged = onTopologyChanged;
+        try
+        {
+            en = new MMDeviceEnumerator();
+            en.RegisterEndpointNotificationCallback(this);
+        }
+        catch
+        {
+            try { en?.Dispose(); } catch { }
+            en = null;
+        }
+    }
+
+    public void OnDefaultDeviceChanged(DataFlow dataFlow, Role deviceRole, string defaultDeviceId)
+    {
+        if (dataFlow != DataFlow.Render || deviceRole != Role.Multimedia) return;
+        AudioController.BumpDeviceEpoch();
+        try { onDefaultChanged?.Invoke(defaultDeviceId ?? ""); } catch { }
+    }
+
+    public void OnDeviceStateChanged(string deviceId, DeviceState newState)
+    {
+        AudioController.BumpDeviceEpoch();
+        try { onTopologyChanged?.Invoke(); } catch { }
+    }
+
+    public void OnDeviceAdded(string pwstrDeviceId)
+    {
+        AudioController.BumpDeviceEpoch();
+        try { onTopologyChanged?.Invoke(); } catch { }
+    }
+
+    public void OnDeviceRemoved(string deviceId)
+    {
+        AudioController.BumpDeviceEpoch();
+        try { onTopologyChanged?.Invoke(); } catch { }
+    }
+
+    public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) { }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        if (en != null)
+        {
+            try { en.UnregisterEndpointNotificationCallback(this); } catch { }
+            try { en.Dispose(); } catch { }
         }
     }
 }
@@ -423,8 +762,17 @@ sealed class AudioStreamer : IDisposable
     CancellationTokenSource? runCts;
     Thread? worker;
     int runGen;
+    int outputChangeGen;
+    volatile string signaledDevId = "";
 
     sealed class DevRef { public volatile string Id = ""; }
+
+    /// <summary>Sinyal instan (non-blocking) saat perangkat output default Windows berganti agar capture berpindah &lt; 5 ms.</summary>
+    public void NotifyOutputChanged(string? newDevId = null)
+    {
+        if (!string.IsNullOrEmpty(newDevId)) signaledDevId = newDevId;
+        Interlocked.Increment(ref outputChangeGen);
+    }
 
     sealed class Packetizer
     {
@@ -512,13 +860,14 @@ sealed class AudioStreamer : IDisposable
         }
         catch { st.OpusEnc = null; }
 
-        // Pantau perubahan perangkat audio default di task terpisah agar thread penangkap audio TIDAK PERNAH
-        // terhambat 5-25 ms oleh panggilan COM IPC ke Windows AudioSrv.
+        // Pemantauan cadangan lambat (2.5 dtk) bila sinyal IMMNotificationClient/SetDefaultOutput tidak terpanggil;
+        // perpindahan normal dipicu instan (< 5 ms) lewat NotifyOutputChanged().
         var watchedDev = new DevRef();
         _ = Task.Run(async () =>
         {
             while (!ct.IsCancellationRequested)
             {
+                try { await Task.Delay(2500, ct); } catch { break; }
                 try
                 {
                     using var wen = new MMDeviceEnumerator();
@@ -526,7 +875,6 @@ sealed class AudioStreamer : IDisposable
                     watchedDev.Id = wdef.ID ?? "";
                 }
                 catch { watchedDev.Id = ""; }
-                try { await Task.Delay(1000, ct); } catch { break; }
             }
         });
 
@@ -539,10 +887,12 @@ sealed class AudioStreamer : IDisposable
                 AudioCaptureClient? cap = null;
                 try
                 {
+                    int localOutGen = Volatile.Read(ref outputChangeGen);
                     using var en = new MMDeviceEnumerator();
                     dev = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
                     string curDevId = dev.ID ?? "";
                     watchedDev.Id = curDevId;
+                    signaledDevId = curDevId;
                     ac = dev.AudioClient;
                     var fmt = ac.MixFormat;
 
@@ -600,7 +950,14 @@ sealed class AudioStreamer : IDisposable
                             packetFrames = cap.GetNextPacketSize();
                         }
 
-                        // Cek perpindahan output default secara non-blocking (1 nanodetik, bebas jitter)
+                        // Cek perpindahan output default secara non-blocking (< 2.5 ms via IMMNotificationClient / SetDefaultOutput)
+                        if (Volatile.Read(ref outputChangeGen) != localOutGen)
+                        {
+                            string sig = signaledDevId;
+                            if (sig.Length == 0 || !string.Equals(sig, curDevId, StringComparison.OrdinalIgnoreCase))
+                                break;
+                            localOutGen = Volatile.Read(ref outputChangeGen);
+                        }
                         string latestId = watchedDev.Id;
                         if (latestId.Length > 0 && !string.Equals(latestId, curDevId, StringComparison.OrdinalIgnoreCase))
                             break;
@@ -611,7 +968,7 @@ sealed class AudioStreamer : IDisposable
                 catch
                 {
                     if (ct.IsCancellationRequested) break;
-                    try { ct.WaitHandle.WaitOne(250); } catch { break; }
+                    try { ct.WaitHandle.WaitOne(100); } catch { break; }
                 }
                 finally
                 {

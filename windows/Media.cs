@@ -40,6 +40,7 @@ sealed class MediaController
     string cachedArtId = "";
     string cachedArtB64 = "";
     long lastArtMissTick;
+    readonly Dictionary<string, string> secondaryTitles = new(StringComparer.OrdinalIgnoreCase);
 
     public void SelectSession(string? sessionId)
     {
@@ -167,31 +168,39 @@ sealed class MediaController
                 artB64 = newB64;
             }
 
-            // Daftar semua pemutar media terbuka di Windows (hanya perlu detail jika > 1 sesi)
+            // Daftar semua pemutar media terbuka di Windows (paralel timeout ketat 150 ms agar sesi macet tidak menahan StateLoop)
             var sessions = new List<MediaSessionItem>(all.Count);
             if (all.Count > 1)
             {
                 var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var unique = new List<(string Id, GlobalSystemMediaTransportControlsSession Sess)>(all.Count);
                 foreach (var sess in all)
                 {
                     try
                     {
                         string xid = sess.SourceAppUserModelId ?? "";
                         if (xid.Length == 0 || !seenIds.Add(xid)) continue;
-                        if (string.Equals(xid, sid, StringComparison.OrdinalIgnoreCase))
-                        {
-                            sessions.Add(new MediaSessionItem(xid, app, title, playing));
-                        }
-                        else
-                        {
-                            var xp = await WithTimeout(sess.TryGetMediaPropertiesAsync().AsTask(), 400);
-                            var xpb = sess.GetPlaybackInfo();
-                            bool xPlay = xpb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-                            sessions.Add(new MediaSessionItem(xid, AppName(xid), xp?.Title ?? "", xPlay));
-                        }
+                        unique.Add((xid, sess));
                     }
                     catch { }
                 }
+
+                var tasks = new Task<MediaSessionItem?>[unique.Count];
+                for (int i = 0; i < unique.Count; i++)
+                {
+                    var (xid, sess) = unique[i];
+                    if (string.Equals(xid, sid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        tasks[i] = Task.FromResult<MediaSessionItem?>(new MediaSessionItem(xid, app, title, playing));
+                    }
+                    else
+                    {
+                        tasks[i] = ReadSecondarySessionAsync(xid, sess);
+                    }
+                }
+                var results = await Task.WhenAll(tasks);
+                foreach (var item in results)
+                    if (item != null) sessions.Add(item);
             }
             else if (sid.Length > 0)
             {
@@ -206,6 +215,42 @@ sealed class MediaController
         {
             mgr = null;
             return None;
+        }
+    }
+
+    async Task<MediaSessionItem?> ReadSecondarySessionAsync(string xid, GlobalSystemMediaTransportControlsSession sess)
+    {
+        try
+        {
+            bool xPlay = false;
+            try
+            {
+                var xpb = sess.GetPlaybackInfo();
+                xPlay = xpb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+            }
+            catch { }
+
+            var xp = await WithTimeout(sess.TryGetMediaPropertiesAsync().AsTask(), 150);
+            string xTitle;
+            if (xp != null)
+            {
+                xTitle = xp.Title ?? "";
+                lock (gate)
+                {
+                    if (secondaryTitles.Count > 32) secondaryTitles.Clear();
+                    secondaryTitles[xid] = xTitle;
+                }
+            }
+            else
+            {
+                lock (gate) secondaryTitles.TryGetValue(xid, out xTitle!);
+                xTitle ??= "";
+            }
+            return new MediaSessionItem(xid, AppName(xid), xTitle, xPlay);
+        }
+        catch
+        {
+            return null;
         }
     }
 

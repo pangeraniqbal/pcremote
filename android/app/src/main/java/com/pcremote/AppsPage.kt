@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -100,8 +101,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private const val PAGE_COLS = 3
@@ -126,7 +129,14 @@ private fun decodeAppIcon(b64: String): ImageBitmap? {
 
 @Composable
 private fun AppIconBadge(app: AppItem, size: Dp = 46.dp, fontSize: TextUnit = 18.sp) {
-    val bmp = remember(app.icon) { decodeAppIcon(app.icon) }
+    val cached = remember(app.icon) { if (app.icon.isBlank()) null else iconBmpCache[app.icon] }
+    val bmp by produceState(initialValue = cached, key1 = app.icon) {
+        if (app.icon.isBlank()) {
+            value = null
+        } else if (value == null) {
+            value = withContext(Dispatchers.Default) { decodeAppIcon(app.icon) }
+        }
+    }
     val rad = if (size <= 38.dp) 10.dp else 13.dp
     if (bmp != null) {
         Image(

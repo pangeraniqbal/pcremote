@@ -100,6 +100,7 @@ sealed class Client
     public long AudioWantAt;
     public volatile bool AudioUdpEverOk;
     public volatile bool MixerWatch;
+    public volatile bool MixerNeedsInitial;
     public IPEndPoint? AudioUdpEp;
     public long AudioUdpLastSeen;
     public uint AudioSeq;
@@ -114,7 +115,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "23.2";
+    public const string AppVersion = "23.3";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -127,6 +128,8 @@ sealed class RemoteServer : IDisposable
     readonly MacroRunner macros = new();
     readonly AudioStreamer audioStream = new();
     readonly ScreenStreamer screenStream = new();
+    AudioEndpointWatcher? audioWatcher;
+    volatile bool outputsDirty;
     readonly object audioPktGate = new();
     readonly byte[] audioPkt = new byte[16 + 1024];
     readonly byte[] prevOpusBuf = new byte[512];
@@ -161,11 +164,61 @@ sealed class RemoteServer : IDisposable
         try { NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged; } catch { }
         Soundboard.StateChanged += OnSoundState;
         SystemControl.BrightnessApplied += OnBrightnessApplied;
+        AudioController.AudioChanged += OnAudioChanged;
+        AudioController.MixerDirty += OnMixerDirty;
+        AudioController.DefaultOutputChanged += OnDefaultOutputChanged;
+        macros.StateChanged += OnMacroStateChanged;
         screenStream.ModeChanged += OnScreenModeChanged;
+        audioWatcher = new AudioEndpointWatcher(
+            onDefaultChanged: id => OnDefaultOutputChanged(id),
+            onTopologyChanged: () =>
+            {
+                outputsDirty = true;
+                KickMixer(180);
+            });
         _ = Task.Run(AcceptLoop);
         _ = Task.Run(DiscoveryLoop);
         _ = Task.Run(StateLoop);
         _ = Task.Run(MixerLoop);
+    }
+
+    void OnAudioChanged() => Kick();
+
+    void OnMixerDirty() => KickMixer(80);
+
+    void OnDefaultOutputChanged(string newDevId)
+    {
+        audioStream.NotifyOutputChanged(newDevId);
+        outputsDirty = true;
+        Kick(120);
+        // Windows memerlukan ~200-500 ms untuk memindahkan sesi audio aplikasi ke perangkat baru
+        KickMixer(260);
+        KickMixer(650);
+    }
+
+    void OnMacroStateChanged(string kind)
+    {
+        switch (kind)
+        {
+            case "output":
+                _ = Task.Run(() => Broadcast(AudioOutputsMsg()));
+                Kick(120);
+                KickMixer(260);
+                KickMixer(650);
+                break;
+            case "mixer":
+                KickMixer(80);
+                break;
+            case "audio":
+                Kick(60);
+                break;
+            case "sys":
+                _ = Task.Run(async () =>
+                {
+                    try { Broadcast(SysMsg(await SystemControl.SnapshotAsync())); } catch { }
+                });
+                break;
+        }
     }
 
     void OnBrightnessApplied()
@@ -847,8 +900,7 @@ sealed class RemoteServer : IDisposable
                     var (ok, err) = AudioController.SetDefaultOutput(oid);
                     if (!ok && err != null) await SendAsync(c, new { t = "err", msg = err });
                     Broadcast(AudioOutputsMsg());
-                    Kick(150);
-                    KickMixer();
+                    if (!ok) Kick(120);
                 });
                 break;
             }
@@ -866,17 +918,11 @@ sealed class RemoteServer : IDisposable
                 });
                 break;
             case "vol.set":
-            {
-                int v = J.Int(r, "v");
-                _ = Task.Run(() => { AudioController.SetVolume(v); Kick(); });
+                AudioController.QueueVolume(J.Int(r, "v"));
                 break;
-            }
             case "vol.step":
-            {
-                int d = J.Int(r, "d");
-                _ = Task.Run(() => { AudioController.Step(d); Kick(); });
+                AudioController.QueueStep(J.Int(r, "d"));
                 break;
-            }
             case "vol.mute":
                 _ = Task.Run(() => { AudioController.ToggleMute(); Kick(); });
                 break;
@@ -898,8 +944,13 @@ sealed class RemoteServer : IDisposable
                 c.MixerWatch = on;
                 if (on)
                 {
-                    _ = Task.Run(async () => await SendAsync(c, MixerMsg()));
+                    c.MixerNeedsInitial = true;
+                    outputsDirty = true;
                     KickMixer();
+                }
+                else
+                {
+                    c.MixerNeedsInitial = false;
                 }
                 break;
             }
@@ -910,11 +961,7 @@ sealed class RemoteServer : IDisposable
                 string? devId = J.Str(r, "devId");
                 int? v = r.TryGetProperty("v", out var vv) && vv.ValueKind == JsonValueKind.Number ? (int)Math.Round(vv.GetDouble()) : null;
                 bool? m = r.TryGetProperty("m", out var mm) && (mm.ValueKind == JsonValueKind.True || mm.ValueKind == JsonValueKind.False) ? mm.GetBoolean() : null;
-                _ = Task.Run(() =>
-                {
-                    AudioController.SetApp(pid, appName, devId, v, m);
-                    KickMixer();
-                });
+                AudioController.QueueApp(pid, appName, devId, v, m);
                 break;
             }
             case "audio.stream":
@@ -1186,9 +1233,9 @@ sealed class RemoteServer : IDisposable
         }
     }
 
-    static object AudioOutputsMsg()
+    static object AudioOutputsMsg(List<AudioOutputDevice>? devs = null)
     {
-        var items = AudioController.ListOutputs()
+        var items = (devs ?? AudioController.ListOutputs())
             .Select(x => new { id = x.Id, name = x.Name, active = x.IsDefault }).ToList();
         return new { t = "audio.outputs", items };
     }
@@ -1213,14 +1260,25 @@ sealed class RemoteServer : IDisposable
         return new { t = "mixer", items = list };
     }
 
-    void KickMixer()
+    void KickMixer(int delayMs = 0)
     {
-        try { mixerWake.Release(); } catch (SemaphoreFullException) { }
+        if (delayMs <= 0)
+        {
+            try { mixerWake.Release(); } catch (SemaphoreFullException) { }
+            return;
+        }
+        _ = Task.Run(async () =>
+        {
+            try { await Task.Delay(delayMs, cts.Token); } catch { return; }
+            try { mixerWake.Release(); } catch (SemaphoreFullException) { }
+        });
     }
 
     async Task MixerLoop()
     {
         List<MixerItem>? last = null;
+        List<AudioOutputDevice>? lastOutputs = null;
+        long lastOutCheckAt = 0;
         var ct = cts.Token;
         while (!ct.IsCancellationRequested)
         {
@@ -1228,7 +1286,18 @@ sealed class RemoteServer : IDisposable
             if (!anyWatch)
             {
                 last = null;
+                lastOutputs = null;
                 try { await mixerWake.WaitAsync(ct); }
+                catch (OperationCanceledException) { break; }
+                continue;
+            }
+
+            // Jangan tumpang-tindih dengan geseran slider aktif (tunggu 260 ms tenang sebelum polling ulang)
+            bool needInitial = clients.Values.Any(x => x.Authed && x.MixerWatch && x.MixerNeedsInitial);
+            long sinceTouch = Environment.TickCount64 - AudioController.LastAppTouchTick;
+            if (!needInitial && sinceTouch < 260)
+            {
+                try { await Task.Delay((int)(260 - sinceTouch), ct); }
                 catch (OperationCanceledException) { break; }
                 continue;
             }
@@ -1236,12 +1305,35 @@ sealed class RemoteServer : IDisposable
             try
             {
                 var cur = await Task.Run(AudioController.Mixer);
-                if (last == null || !cur.SequenceEqual(last))
+                bool changed = last == null || !cur.SequenceEqual(last);
+                if (changed) last = cur;
+                if (changed || needInitial)
                 {
-                    last = cur;
                     var msg = MixerMsg(cur);
                     foreach (var cl in clients.Values)
-                        if (cl.Authed && cl.MixerWatch) _ = SendAsync(cl, msg);
+                    {
+                        if (cl.Authed && cl.MixerWatch && (changed || cl.MixerNeedsInitial))
+                        {
+                            cl.MixerNeedsInitial = false;
+                            _ = SendAsync(cl, msg);
+                        }
+                    }
+                }
+
+                // Auto-refresh daftar perangkat output PC saat colok/cabut earphone atau Bluetooth nyala/mati
+                long now = Environment.TickCount64;
+                if (outputsDirty || lastOutputs == null || now - lastOutCheckAt >= 1500)
+                {
+                    outputsDirty = false;
+                    lastOutCheckAt = now;
+                    var outs = await Task.Run(AudioController.ListOutputs);
+                    if (lastOutputs == null || !outs.SequenceEqual(lastOutputs))
+                    {
+                        lastOutputs = outs;
+                        var outMsg = AudioOutputsMsg(outs);
+                        foreach (var cl in clients.Values)
+                            if (cl.Authed && cl.MixerWatch) _ = SendAsync(cl, outMsg);
+                    }
                 }
             }
             catch { }
@@ -1249,7 +1341,7 @@ sealed class RemoteServer : IDisposable
             try
             {
                 using var d = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                await Task.WhenAny(Task.Delay(250, d.Token), mixerWake.WaitAsync(d.Token));
+                await Task.WhenAny(Task.Delay(350, d.Token), mixerWake.WaitAsync(d.Token));
                 d.Cancel();
             }
             catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
@@ -1647,7 +1739,13 @@ sealed class RemoteServer : IDisposable
         try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
         Soundboard.StateChanged -= OnSoundState;
         SystemControl.BrightnessApplied -= OnBrightnessApplied;
+        AudioController.AudioChanged -= OnAudioChanged;
+        AudioController.MixerDirty -= OnMixerDirty;
+        AudioController.DefaultOutputChanged -= OnDefaultOutputChanged;
+        macros.StateChanged -= OnMacroStateChanged;
         screenStream.ModeChanged -= OnScreenModeChanged;
+        try { audioWatcher?.Dispose(); } catch { }
+        audioWatcher = null;
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
         audioStream.Dispose();
