@@ -2,6 +2,7 @@ package com.pcremote
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -301,7 +302,19 @@ fun PadPage() {
     }
 
     val overlayBlocking = Core.showSettings.value || Core.macroEditorOpen.value || Core.screenFullscreen.value
-    val shouldRunGyro = gyroOn && hasGyro && !kb && appResumed && !overlayBlocking && connState is Conn.Online
+    val lockGyroOrientation = gyroOn && hasGyro && !kb && !overlayBlocking
+    DisposableEffect(ctx, lockGyroOrientation) {
+        val act = ctx.findActivity()
+        if (lockGyroOrientation && act != null) {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        }
+        onDispose {
+            if (lockGyroOrientation && act != null) {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+    val shouldRunGyro = lockGyroOrientation && appResumed && connState is Conn.Online
     DisposableEffect(shouldRunGyro) {
         if (shouldRunGyro) {
             if (!gyroEngine.start()) {

@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -34,7 +33,7 @@ fun readDisplayRotation(ctx: Context): Int = runCatching {
 
 /**
  * Filter One-Euro ultra-cepat khusus kecepatan sudut (Magic Remote tuning):
- * - Cutoff dasar tinggi (12 Hz -> jeda hanya ~13 ms) dan naik instan ke > 60 Hz saat pergelangan bergerak.
+ * - Cutoff dasar tinggi (12 Hz -> jeda ~13 ms) dan naik instan ke > 60 Hz saat pergelangan bergerak.
  * - Dilengkapi snap instan saat berhenti / berbalik arah agar nol rasa kenyal dan nol overshoot.
  */
 private class FastGyroFilter(
@@ -70,7 +69,6 @@ private class FastGyroFilter(
             dxPrev = 0f
             return x
         }
-        // Snap instan saat berbalik arah cukup tegas agar tidak ada sisa ekor inersia
         if (x * xPrev < -0.0004f) {
             xPrev = x
             dxPrev = 0f
@@ -89,16 +87,14 @@ private class FastGyroFilter(
 }
 
 /**
- * Engine Gyro Air Mouse / Pointer gaya Magic Remote TV (v22.5):
- * - Polling Gyro 200 Hz + Gravity 100 Hz di thread sensor khusus dengan sinkronisasi hardware timestamp (nol beat-jitter).
- * - Pemetaan sudut 1:1 LINEAR murni (tanpa akselerasi non-linear yang merusak muscle memory) + jalur linear Windows
- *   yang melewati Enhance Pointer Precision -> putar kanan lalu balik kiri selalu kembali ke titik yang sama persis.
- * - Respons instan (< 8 ms lag, nol overshoot) dengan Precision Tightening tanpa jeda untuk meredam getaran mikro
- *   saat membidik tombol kecil Windows (16–24 px).
- * - Mempercayai kalibrasi hardware TYPE_GYROSCOPE Android agar tidak pernah "melawan" bidikan pelan;
- *   kalibrasi & drift tracker hanya aktif pada fallback TYPE_GYROSCOPE_UNCALIBRATED.
- * - Mode bawaan Tahan Bidik dilengkapi grace-window 55 ms & ambang gerak 8 px agar ketuk cepat selalu jadi klik kiri
- *   tanpa goyang, plus Click Freeze & Drag-and-Drop 1 tangan yang mulus.
+ * Engine Gyro Air Mouse / Pointer 360° gaya Magic Remote TV (v22.6):
+ * - Fusi 6-sumbu bebas magnet (prioritas TYPE_GAME_ROTATION_VECTOR 100 Hz -> fallback TYPE_GRAVITY -> Accelerometer)
+ *   + Gyro 200 Hz di thread sensor khusus dengan sinkronisasi hardware timestamp (nol beat-jitter).
+ * - Kerangka laser-pointer 3D sejati (r = f × u_grav, yaw bebas roll = (r × f) / |f × u_grav|):
+ *   adaptif penuh 0°–360° di segala posisi genggaman — layar ke atas, miring 45°, miring 90° ke kiri/kanan,
+ *   layar menghadap ke bawah 180°, hingga ditegakkan vertikal 90° tanpa gimbal lock & tanpa roll cross-talk.
+ * - Pemetaan sudut 1:1 LINEAR murni + jalur Input.MoveLinear Windows (bebas Enhance Pointer Precision & nol lag)
+ *   + Precision Tightening kontinu tanpa jeda + mode bawaan Tahan Bidik anti-miss.
  */
 class GyroPointerEngine(
     context: Context,
@@ -131,8 +127,13 @@ class GyroPointerEngine(
 
     private var hasGravitySample = false
     private var gravX = 0f
-    private var gravY = 9.81f
-    private var gravZ = 0f
+    private var gravY = 0f
+    private var gravZ = 1f
+
+    private var hasLastR = false
+    private var lastRx = 1f
+    private var lastRy = 0f
+    private var lastRz = 0f
 
     private var biasX = 0f
     private var biasY = 0f
@@ -201,7 +202,9 @@ class GyroPointerEngine(
         val calGyro = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         val gyro = calGyro ?: manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED) ?: return false
         val uncal = calGyro == null
-        val gravity = manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        // Prioritas 1: TYPE_GAME_ROTATION_VECTOR (fusi 6-sumbu hardware bebas gangguan magnet laptop/speaker)
+        val orientSensor = manager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
         synchronized(lock) {
@@ -209,6 +212,9 @@ class GyroPointerEngine(
             running = true
             usingUncalibrated = uncal
             hasGravitySample = false
+            gravX = 0f; gravY = 0f; gravZ = 1f
+            hasLastR = false
+            lastRx = 1f; lastRy = 0f; lastRz = 0f
             biasX = 0f; biasY = 0f; biasZ = 0f
             calibSumX = 0f; calibSumY = 0f; calibSumZ = 0f
             calibCount = 0
@@ -238,10 +244,10 @@ class GyroPointerEngine(
             thread = ht
             handler = h
 
-            // 5.000 us = 200 Hz (aman di Android 12–16 tanpa izin ekstra) + Gravity 100 Hz
+            // 5.000 us = 200 Hz (aman di Android 12–16 tanpa izin ekstra) + orientasi/gravitasi 100 Hz
             manager.registerListener(this, gyro, 5_000, h)
-            if (gravity != null) {
-                manager.registerListener(this, gravity, 10_000, h)
+            if (orientSensor != null) {
+                manager.registerListener(this, orientSensor, 10_000, h)
             }
         }
         return true
@@ -254,6 +260,7 @@ class GyroPointerEngine(
             if (!running) return
             running = false
             calibrating.value = false
+            hasLastR = false
             remX = 0f
             remY = 0f
             clutchTravelPx = 0f
@@ -277,22 +284,56 @@ class GyroPointerEngine(
     override fun onSensorChanged(event: SensorEvent) {
         if (!running) return
         when (event.sensor.type) {
-            Sensor.TYPE_GRAVITY -> {
-                gravX = event.values[0]
-                gravY = event.values[1]
-                gravZ = event.values[2]
+            Sensor.TYPE_GAME_ROTATION_VECTOR -> {
+                // Baris ke-3 matriks rotasi R dari kuaternion q = (x, y, z, w) -> vektor atas dunia (0,0,1) di koordinat HP
+                val qx = event.values[0]
+                val qy = event.values[1]
+                val qz = event.values[2]
+                val qw = if (event.values.size >= 4) {
+                    event.values[3]
+                } else {
+                    sqrt((1f - qx * qx - qy * qy - qz * qz).coerceAtLeast(0f))
+                }
+                gravX = 2f * (qx * qz - qw * qy)
+                gravY = 2f * (qy * qz + qw * qx)
+                gravZ = 1f - 2f * (qx * qx + qy * qy)
                 hasGravitySample = true
             }
-            Sensor.TYPE_ACCELEROMETER -> {
-                if (!hasGravitySample) {
-                    gravX = event.values[0]
-                    gravY = event.values[1]
-                    gravZ = event.values[2]
+            Sensor.TYPE_GRAVITY -> {
+                val gx = event.values[0]
+                val gy = event.values[1]
+                val gz = event.values[2]
+                val len = sqrt(gx * gx + gy * gy + gz * gz)
+                if (len > 1.0f) {
+                    gravX = gx / len
+                    gravY = gy / len
+                    gravZ = gz / len
                     hasGravitySample = true
-                } else {
-                    gravX = gravX * 0.90f + event.values[0] * 0.10f
-                    gravY = gravY * 0.90f + event.values[1] * 0.10f
-                    gravZ = gravZ * 0.90f + event.values[2] * 0.10f
+                }
+            }
+            Sensor.TYPE_ACCELEROMETER -> {
+                val ax = event.values[0]
+                val ay = event.values[1]
+                val az = event.values[2]
+                val len = sqrt(ax * ax + ay * ay + az * az)
+                if (len > 1.0f) {
+                    val nx = ax / len
+                    val ny = ay / len
+                    val nz = az / len
+                    if (!hasGravitySample) {
+                        gravX = nx; gravY = ny; gravZ = nz
+                        hasGravitySample = true
+                    } else {
+                        // Redam lonjakan percepatan linier saat pergelangan diayun cepat agar horizon tidak miring
+                        val alpha = if (len in 7.0f..12.8f) 0.18f else 0.04f
+                        val bx = gravX * (1f - alpha) + nx * alpha
+                        val by = gravY * (1f - alpha) + ny * alpha
+                        val bz = gravZ * (1f - alpha) + nz * alpha
+                        val bLen = sqrt(bx * bx + by * by + bz * bz).coerceAtLeast(0.001f)
+                        gravX = bx / bLen
+                        gravY = by / bLen
+                        gravZ = bz / bLen
+                    }
                 }
             }
             Sensor.TYPE_GYROSCOPE, Sensor.TYPE_GYROSCOPE_UNCALIBRATED -> {
@@ -412,7 +453,7 @@ class GyroPointerEngine(
             filterY.reset()
         }
 
-        // Vektor kanan & atas layar sesuai rotasi Display aktif
+        // Vektor ujung atas & kanan layar sesuai rotasi Display aktif (terkunci otomatis selama Gyro aktif)
         val rot = displayRotation
         val rScrX: Float; val rScrY: Float
         val uScrX: Float; val uScrY: Float
@@ -435,54 +476,94 @@ class GyroPointerEngine(
             }
         }
 
-        // Vektor atas dunia (gravitasi ternormalisasi) dengan transisi kontinu:
-        // - abs(nz) mencegah inversi kiri-kanan saat rebahan telentang tanpa lonjakan sudut.
-        // - Blend halus ke basis layar jika kunci rotasi aktif saat rebahan menyamping/terbalik agar X-Y selalu ortogonal.
-        var ux = uScrX
-        var uy = uScrY
-        var uz = 0f
+        // Vektor atas dunia sejati (u) dari sensor fusi 6-sumbu (selalu ternormalisasi)
+        var ux = 0f
+        var uy = 0f
+        var uz = 1f
         if (hasGravitySample) {
             val gLen = sqrt(gravX * gravX + gravY * gravY + gravZ * gravZ)
-            if (gLen > 1.0f) {
-                val nx = gravX / gLen
-                val ny = gravY / gLen
-                val nzEff = abs(gravZ / gLen)
-                val dotRU0 = rScrX * nx + rScrY * ny
-                val rLen0 = sqrt((1f - dotRU0 * dotRU0).coerceAtLeast(0f))
-                val uDotScr = nx * uScrX + ny * uScrY
-                val wR = ((rLen0 - 0.25f) / 0.25f).coerceIn(0f, 1f)
-                val wU = ((uDotScr + 0.15f) / 0.25f).coerceIn(0f, 1f)
-                val w = min(wR, wU)
-
-                val scrNorm = sqrt(0.49f + nzEff * nzEff).coerceAtLeast(0.001f)
-                val sx = (uScrX * 0.7f) / scrNorm
-                val sy = (uScrY * 0.7f) / scrNorm
-                val sz = nzEff / scrNorm
-
-                val bx = nx * w + sx * (1f - w)
-                val by = ny * w + sy * (1f - w)
-                val bz = nzEff * w + sz * (1f - w)
-                val bLen = sqrt(bx * bx + by * by + bz * bz).coerceAtLeast(0.001f)
-                ux = bx / bLen
-                uy = by / bLen
-                uz = bz / bLen
+            if (gLen > 0.1f) {
+                ux = gravX / gLen
+                uy = gravY / gLen
+                uz = gravZ / gLen
             }
         }
 
-        // Proyeksi sumbu kanan layar agar tegak lurus gravitasi -> gerak atas/bawah lurus walau HP miring di tangan
-        val dotRU = rScrX * ux + rScrY * uy
-        var rx = rScrX - ux * dotRU
-        var ry = rScrY - uy * dotRU
-        var rz = -uz * dotRU
-        val rLen = sqrt(rx * rx + ry * ry + rz * rz)
-        if (rLen > 0.15f) {
-            rx /= rLen; ry /= rLen; rz /= rLen
-        } else {
-            rx = rScrX; ry = rScrY; rz = 0f
-        }
+        // Kerangka 3D Laser Pointer 360° penuh:
+        // fTop = (uScrX, uScrY, 0) adalah ujung atas HP yang diarahkan ke monitor (gaya remote TV).
+        // rTop = fTop × u adalah sumbu kanan dunia sejati untuk SEMUA sudut roll 0°–360°
+        // (layar ke atas, miring 45°, miring 90° ke kiri/kanan, hingga layar ke bawah 180°).
+        val rTopX = uScrY * uz
+        val rTopY = -uScrX * uz
+        val rTopZ = uScrX * uy - uScrY * ux
+        val rTopLen = sqrt(rTopX * rTopX + rTopY * rTopY + rTopZ * rTopZ)
 
-        // Kecepatan sudut layar: kanan (+wx), bawah (+wy)
-        val rawWx = -(gx * ux + gy * uy + gz * uz)
+        // Sumbu kanan (r) untuk gerak atas/bawah:
+        // - Pitch -70°..+70° (rTopLen >= 0.35): murni rTop / rTopLen -> akurat 360° penuh!
+        // - Mendekati tegak lurus vertikal 90° (rTopLen < 0.35): blend mulus ke rBack = (0,0,-1) × u = (uy, -ux, 0)
+        //   agar bebas gimbal lock saat HP dipegang tegak lurus menghadap pengguna.
+        var rx: Float
+        var ry: Float
+        var rz: Float
+        if (rTopLen >= 0.35f) {
+            rx = rTopX / rTopLen
+            ry = rTopY / rTopLen
+            rz = rTopZ / rTopLen
+        } else {
+            val rBackLen = sqrt(uy * uy + ux * ux)
+            var bx = if (rBackLen > 0.1f) uy / rBackLen else rScrX
+            var by = if (rBackLen > 0.1f) -ux / rBackLen else rScrY
+            var bz = 0f
+            // Jaga arah konsisten dengan posisi terakhir (atau sisi belakang saat layar menghadap ke bawah)
+            if (hasLastR && (bx * lastRx + by * lastRy + bz * lastRz) < 0f) {
+                bx = -bx; by = -by
+            } else if (!hasLastR && uz < -0.05f) {
+                bx = -bx; by = -by
+            }
+            val wTop = ((rTopLen - 0.12f) / (0.35f - 0.12f)).coerceIn(0f, 1f)
+            if (wTop > 0f && rTopLen > 0.001f) {
+                val tx = rTopX / rTopLen
+                val ty = rTopY / rTopLen
+                val tz = rTopZ / rTopLen
+                rx = tx * wTop + bx * (1f - wTop)
+                ry = ty * wTop + by * (1f - wTop)
+                rz = tz * wTop + bz * (1f - wTop)
+            } else {
+                rx = bx; ry = by; rz = bz
+            }
+            // Pastikan tepat ortogonal terhadap u
+            val dotRU = rx * ux + ry * uy + rz * uz
+            rx -= ux * dotRU
+            ry -= uy * dotRU
+            rz -= uz * dotRU
+            val rLen = sqrt(rx * rx + ry * ry + rz * rz)
+            if (rLen > 0.001f) {
+                rx /= rLen; ry /= rLen; rz /= rLen
+            } else {
+                rx = rScrX; ry = rScrY; rz = 0f
+            }
+        }
+        lastRx = rx; lastRy = ry; lastRz = rz
+        hasLastR = true
+
+        // Sumbu yaw (gerak kiri/kanan) bebas roll cross-talk:
+        // Di rentang remote (-49°..+49° pitch, rTopLen >= 0.65), proyeksikan yaw ke uPerp = r × fTop dibagi cos(pitch):
+        // - Memutar horizontal dunia -> tepat 100% sensitivitas.
+        // - Memelintir/menggelindingkan HP 360° di sekitar sumbu panjangnya -> tepat 0.000 drift!
+        // Mendekati posisi vertikal (rTopLen < 0.65 -> 0.45), blend mulus ke vektor gravitasi penuh u agar nol amplifikasi noise.
+        val wRollFree = ((rTopLen - 0.45f) / (0.65f - 0.45f)).coerceIn(0f, 1f)
+        val rawWx: Float = if (wRollFree > 0f && rTopLen > 0.001f) {
+            // uPerp = r × fTop (tegak lurus fTop dan r, dengan dot(u, uPerp) = rTopLen)
+            val upx = -rz * uScrY
+            val upy = rz * uScrX
+            val upz = rx * uScrY - ry * uScrX
+            val invCos = 1f / rTopLen.coerceAtLeast(0.45f)
+            val wxRollFree = -(gx * upx + gy * upy + gz * upz) * invCos
+            val wxWorld = -(gx * ux + gy * uy + gz * uz)
+            wxRollFree * wRollFree + wxWorld * (1f - wRollFree)
+        } else {
+            -(gx * ux + gy * uy + gz * uz)
+        }
         val rawWy = -(gx * rx + gy * ry + gz * rz)
 
         // Snap instan saat tangan berhenti -> nol ekor inersia / nol overshoot

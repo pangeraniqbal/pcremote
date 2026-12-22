@@ -129,7 +129,7 @@ import kotlin.math.abs
 
 private val ScreenBackdrop = Color(0xFF0A0A0C)
 
-private fun Context.findActivity(): Activity? {
+internal fun Context.findActivity(): Activity? {
     var c: Context? = this
     while (c is ContextWrapper) {
         if (c is Activity) return c
