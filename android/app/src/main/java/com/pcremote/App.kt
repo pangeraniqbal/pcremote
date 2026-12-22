@@ -196,15 +196,15 @@ private fun PageContent() {
 }
 
 private enum class FsScaleMode(val label: String, val toast: String) {
-    FILL("Penuh", "Tampilan: Penuh layar"),
+    FIT("Penuh", "Tampilan: Penuh proporsional (mentok atas-bawah)"),
+    FILL("Lebar", "Tampilan: Isi seluruh layar"),
     CROP("Crop", "Tampilan: Crop proporsional"),
-    FIT("Asli", "Tampilan: Rasio asli"),
     ;
 
     fun next(): FsScaleMode = when (this) {
+        FIT -> FILL
         FILL -> CROP
         CROP -> FIT
-        FIT -> FILL
     }
 }
 
@@ -214,7 +214,7 @@ private fun ScreenMonitorView(
     fullscreen: Boolean = false,
     showFullscreenBtn: Boolean = true,
     rounded: Dp = 14.dp,
-    maxHeight: Dp = 232.dp,
+    previewMaxHeight: Dp = 232.dp,
     fsPortrait: Boolean = false,
     onToggleOrientation: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -238,7 +238,7 @@ private fun ScreenMonitorView(
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    var fsScaleMode by remember { mutableStateOf(FsScaleMode.FILL) }
+    var fsScaleMode by remember { mutableStateOf(FsScaleMode.FIT) }
     var directTouch by remember { mutableStateOf(false) }
     var showKb by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
@@ -254,7 +254,7 @@ private fun ScreenMonitorView(
         if (!fullscreen) {
             showKb = false
         } else {
-            fsScaleMode = if (landscape) FsScaleMode.FILL else FsScaleMode.FIT
+            fsScaleMode = FsScaleMode.FIT
             showHud = true
             hudTick++
         }
@@ -286,7 +286,7 @@ private fun ScreenMonitorView(
             .clipToBounds()
         else -> modifier
             .fillMaxWidth()
-            .heightIn(max = maxHeight)
+            .heightIn(max = previewMaxHeight)
             .clip(shape)
             .background(ScreenBackdrop)
             .clipToBounds()
@@ -300,24 +300,21 @@ private fun ScreenMonitorView(
         }).clipToBounds()
 
         BoxWithConstraints(innerMod, contentAlignment = Alignment.Center) {
-            val boxW = maxWidth
-            val boxH = maxHeight
-            val containerRatio = if (boxH.value > 0f) boxW.value / boxH.value else aspect
-            val (dispW, dispH) = when {
-                fullscreen && fsScaleMode == FsScaleMode.FILL -> boxW to boxH
-                fullscreen && fsScaleMode == FsScaleMode.CROP -> {
-                    if (containerRatio > aspect) boxW to (boxW / aspect)
-                    else (boxH * aspect) to boxH
-                }
-                else -> {
-                    if (containerRatio > aspect) (boxH * aspect) to boxH
-                    else boxW to (boxW / aspect)
-                }
-            }
             val boxWpx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val boxHpx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-            val dispWpx = with(localDensity) { dispW.toPx() }.coerceAtLeast(1f)
-            val dispHpx = with(localDensity) { dispH.toPx() }.coerceAtLeast(1f)
+            val containerRatio = boxWpx / boxHpx
+            val (dispWpx, dispHpx) = when {
+                fullscreen && fsScaleMode == FsScaleMode.FILL -> boxWpx to boxHpx
+                fullscreen && fsScaleMode == FsScaleMode.CROP -> {
+                    if (containerRatio > aspect) boxWpx to (boxWpx / aspect)
+                    else (boxHpx * aspect) to boxHpx
+                }
+                else -> {
+                    // Penuh proporsional: mentok atas-bawah penuh (di Landscape) & lebar mengikuti rasio asli tanpa gepeng/terpotong
+                    if (containerRatio > aspect) (boxHpx * aspect) to boxHpx
+                    else boxWpx to (boxWpx / aspect)
+                }
+            }
             val baseScaleX = dispWpx / boxWpx
             val baseScaleY = dispHpx / boxHpx
 
@@ -1447,7 +1444,7 @@ private fun MainScreen() {
                             ScreenMonitorView(
                                 fillPane = false,
                                 rounded = 14.dp,
-                                maxHeight = portraitScreenMax,
+                                previewMaxHeight = portraitScreenMax,
                             )
                         }
                     }
