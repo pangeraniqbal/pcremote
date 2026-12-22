@@ -18,6 +18,7 @@ object Core {
     val macroEditorOpen = mutableStateOf(false)
     val editingMacro = mutableStateOf<Macro?>(null)
     val padKb = mutableStateOf(false)
+    val padGyro = mutableStateOf(false)
     val screenFullscreen = mutableStateOf(false)
     val volHudTick = mutableIntStateOf(0)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)

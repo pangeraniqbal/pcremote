@@ -147,6 +147,8 @@ fun App() {
             Core.showSettings.value = false
             Core.macroEditorOpen.value = false
             Core.editingMacro.value = null
+            Core.padKb.value = false
+            Core.padGyro.value = false
             Core.screenFullscreen.value = false
         }
     }

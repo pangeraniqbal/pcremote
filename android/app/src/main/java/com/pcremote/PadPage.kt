@@ -6,7 +6,9 @@ import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -16,13 +18,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,16 +35,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.ControlCamera
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,6 +70,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -73,9 +81,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -249,15 +261,92 @@ internal fun LandscapeTrackpadAboveKeyboard(c: ConnectionManager, modifier: Modi
 @Composable
 fun PadPage() {
     val c = Core.conn
+    val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val connState by c.state.collectAsStateWithLifecycle()
     val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
+    val gyroSens by Core.store.gyroSens.collectAsStateWithLifecycle(initialValue = 1.2f)
+    val gyroHoldMode by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = false)
     val density = LocalDensity.current.density
     val pad = remember { PadSender(c) }
     pad.sens = sens
     pad.natural = natural
     pad.density = density
     var kb by Core.padKb
+    var gyroOn by Core.padGyro
     val startVoice = rememberVoiceDictation(c)
+
+    val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
+    val gyroEngine = remember(ctx, c) { GyroPointerEngine(ctx, c) }
+    val gyroCalibrating by gyroEngine.calibrating.collectAsStateWithLifecycle()
+    val cfg = LocalConfiguration.current
+    gyroEngine.sensitivity = gyroSens
+    gyroEngine.holdToAim = gyroHoldMode
+    gyroEngine.displayRotation = remember(cfg.orientation, ctx) { readDisplayRotation(ctx) }
+
+    var appResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev ->
+            when (ev) {
+                Lifecycle.Event.ON_RESUME -> appResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> appResumed = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    val overlayBlocking = Core.showSettings.value || Core.macroEditorOpen.value || Core.screenFullscreen.value
+    val shouldRunGyro = gyroOn && hasGyro && !kb && appResumed && !overlayBlocking && connState is Conn.Online
+    DisposableEffect(shouldRunGyro) {
+        if (shouldRunGyro) {
+            if (!gyroEngine.start()) {
+                gyroOn = false
+                Core.toasts.tryEmit("Sensor gyroscope tidak tersedia di HP ini")
+            }
+        } else {
+            gyroEngine.stop()
+        }
+        onDispose { gyroEngine.stop() }
+    }
+
+    fun toggleGyro() {
+        if (!gyroOn) {
+            if (!hasGyro) {
+                Core.toasts.tryEmit("Sensor gyroscope tidak tersedia di HP ini")
+                return
+            }
+            if (connState !is Conn.Online) {
+                Core.toasts.tryEmit("Belum terhubung ke PC")
+                return
+            }
+            gyroOn = true
+        } else {
+            gyroOn = false
+        }
+    }
+
+    fun recenterCursor() {
+        if (connState !is Conn.Online) {
+            Core.toasts.tryEmit("Belum terhubung ke PC")
+            return
+        }
+        gyroEngine.recenter()
+    }
+
+    fun btnDown(b: String) {
+        if (gyroOn) gyroEngine.onButtonDown(b)
+        pad.holdDown(b)
+    }
+
+    fun btnUp(b: String) {
+        gyroEngine.onButtonUp(b)
+        pad.holdUp(b)
+    }
 
     val wide = isWideLayout()
     val narrow = isNarrowPane()
@@ -300,7 +389,7 @@ fun PadPage() {
             }
         }
     } else if (kb) {
-        // Landscape + Layar + Keyboard (Figma V2 785:7054) atau Portrait + Layar + Keyboard / Landscape Keyboard:
+        // Portrait + Layar + Keyboard:
         // InputRow (LiveInput + Mic + Keyboard biru), Clicks, Modifiers — pas di atas IME tanpa tumpang tindih!
         val kbState = rememberLiveKeyboardState(c)
         val tight = landscape
@@ -332,7 +421,7 @@ fun PadPage() {
             LiveModifiersRow(kbState, compact = tight)
         }
     } else if (wide) {
-        // Landscape tanpa layar V2: Kiri Trackpad+ScrollStrip penuh, kanan 264dp (Klik kiri & Klik kanan sama besar + Dikte & Keyboard sama besar)
+        // Landscape tanpa layar V2: Kiri Trackpad/Gyro+ScrollStrip penuh, kanan 264dp (Klik kiri & Klik kanan sama besar + Dikte & Keyboard sama besar)
         Row(
             Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -342,13 +431,21 @@ fun PadPage() {
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 radius = 24.dp,
                 stripWidth = 52.dp,
+                showGyroControls = hasGyro,
+                gyroOn = gyroOn,
+                gyroHoldMode = gyroHoldMode,
+                gyroCalibrating = gyroCalibrating,
+                gyroEngine = gyroEngine,
+                compactControls = false,
+                onToggleGyro = { toggleGyro() },
+                onRecenter = { recenterCursor() },
             )
             Column(
                 Modifier.width(264.dp).fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { pad.holdDown("left") }, { pad.holdUp("left") }, radius = 18.dp)
-                HoldButton("Klik kanan", Modifier.fillMaxWidth().weight(1f), { pad.holdDown("right") }, { pad.holdUp("right") }, radius = 18.dp)
+                HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { btnDown("left") }, { btnUp("left") }, radius = 18.dp)
+                HoldButton("Klik kanan", Modifier.fillMaxWidth().weight(1f), { btnDown("right") }, { btnUp("right") }, radius = 18.dp)
                 Row(Modifier.fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
                     ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
@@ -370,19 +467,27 @@ fun PadPage() {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 radius = if (narrow) 18.dp else 20.dp,
                 stripWidth = if (narrow) 40.dp else 46.dp,
+                showGyroControls = hasGyro,
+                gyroOn = gyroOn,
+                gyroHoldMode = gyroHoldMode,
+                gyroCalibrating = gyroCalibrating,
+                gyroEngine = gyroEngine,
+                compactControls = narrow,
+                onToggleGyro = { toggleGyro() },
+                onRecenter = { recenterCursor() },
             )
             Row(
                 Modifier.fillMaxWidth().height(btnH),
                 horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
             ) {
-                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = true, radius = 14.dp)
-                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = true, radius = 14.dp)
+                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { btnDown("left") }, { btnUp("left") }, compact = true, radius = 14.dp)
+                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { btnDown("right") }, { btnUp("right") }, compact = true, radius = 14.dp)
                 IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { startVoice() }
                 IconBox(Icons.Default.Keyboard, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { kb = true }
             }
         }
     } else {
-        // Portrait penuh V2 (783:3111): Trackpad+ScrollStrip + baris Klik (60dp) + baris Dikte & Keyboard (52dp)
+        // Portrait penuh V2 (783:3111): Trackpad/Gyro+ScrollStrip + baris Klik (60dp) + baris Dikte & Keyboard (52dp)
         Column(
             Modifier
                 .fillMaxSize()
@@ -394,13 +499,21 @@ fun PadPage() {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 radius = 24.dp,
                 stripWidth = 52.dp,
+                showGyroControls = hasGyro,
+                gyroOn = gyroOn,
+                gyroHoldMode = gyroHoldMode,
+                gyroCalibrating = gyroCalibrating,
+                gyroEngine = gyroEngine,
+                compactControls = false,
+                onToggleGyro = { toggleGyro() },
+                onRecenter = { recenterCursor() },
             )
             Row(
                 Modifier.fillMaxWidth().height(60.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, radius = 18.dp)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, radius = 18.dp)
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { btnDown("left") }, { btnUp("left") }, radius = 18.dp)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { btnDown("right") }, { btnUp("right") }, radius = 18.dp)
             }
             Row(
                 Modifier.fillMaxWidth().height(52.dp),
@@ -413,7 +526,13 @@ fun PadPage() {
     }
 }
 
-/** Kartu Trackpad terpadu V2: permukaan sentuh Compose murni #1C1C1E (mendukung multi-touch bersamaan dengan tombol tahan Klik kiri/kanan + sample historis 120–480 Hz) + strip scroll menyatu #262628 di sisi kanan. */
+/**
+ * Kartu Trackpad & Gyro Pointer terpadu V2:
+ * - Mode Trackpad: permukaan sentuh Compose murni multi-touch + sampel historis 120–480 Hz + pil cepat Gyro.
+ * - Mode Gyro Pointer: area Clutch (tahan = jeda di Toggle Aktif, atau tahan = bidik di Tahan Bidik),
+ *   ketuk = klik kiri anti-miss, 2 jari = klik kanan/scroll, pil Tengah (Recenter) & pil Gyro aktif.
+ * - Strip kanan #262628 selalu aktif untuk scroll halus (otomatis menjeda gyro saat sedang scroll).
+ */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun UnifiedTrackpadCard(
@@ -421,160 +540,480 @@ private fun UnifiedTrackpadCard(
     modifier: Modifier,
     radius: Dp = 24.dp,
     stripWidth: Dp = 52.dp,
+    showGyroControls: Boolean = false,
+    gyroOn: Boolean = false,
+    gyroHoldMode: Boolean = false,
+    gyroCalibrating: Boolean = false,
+    gyroEngine: GyroPointerEngine? = null,
+    compactControls: Boolean = false,
+    onToggleGyro: (() -> Unit)? = null,
+    onRecenter: (() -> Unit)? = null,
 ) {
+    val hf = LocalHapticFeedback.current
+    var clutchDown by remember { mutableStateOf(false) }
+
+    LaunchedEffect(gyroOn) {
+        if (!gyroOn) {
+            clutchDown = false
+            gyroEngine?.setClutchTouching(false)
+            gyroEngine?.setScrollPaused(false)
+        }
+    }
+
     Row(
         modifier
             .clip(RoundedCornerShape(radius))
             .background(Surf),
     ) {
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .pointerInput(pad) {
-                    val slop = viewConfiguration.touchSlop
-                    val moveSlop = slop * 0.50f
-                    var lastTapUpAt = 0L
+        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+            val iconOnlyPills = maxWidth < 225.dp
+            val compactBar = compactControls || maxWidth < 290.dp
+            val showCenterIcon = maxHeight >= 140.dp
+            Crossfade(
+                targetState = gyroOn,
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                label = "padGyroCrossfade",
+            ) { isGyro ->
+                if (!isGyro) {
+                    // Permukaan Trackpad murni (mendukung multi-touch bersamaan dengan tombol tahan Klik kiri/kanan)
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(pad) {
+                                val slop = viewConfiguration.touchSlop
+                                val moveSlop = slop * 0.50f
+                                var lastTapUpAt = 0L
 
-                    awaitEachGesture {
-                        val first = awaitFirstDown(requireUnconsumed = false)
-                        first.consume()
-                        val downAt = first.uptimeMillis
-                        val dragCandidate = !pad.leftBtnHeld && (downAt - lastTapUpAt) in 1L..299L
-                        var activeId = first.id
-                        var lastX = first.position.x
-                        var lastY = first.position.y
-                        var lastCx = 0f
-                        var lastCy = 0f
-                        var inMulti = false
-                        var maxPtr = 1
-                        var moved = false
-                        var scrolled = false
-                        var dragging = false
-                        var totalX = 0f
-                        var totalY = 0f
-                        var sTotalX = 0f
-                        var sTotalY = 0f
-                        var lastEventTime = downAt
-                        var cancelled = false
+                                awaitEachGesture {
+                                    val first = awaitFirstDown(requireUnconsumed = true)
+                                    first.consume()
+                                    val downAt = first.uptimeMillis
+                                    val dragCandidate = !pad.leftBtnHeld && (downAt - lastTapUpAt) in 1L..299L
+                                    var activeId = first.id
+                                    var lastX = first.position.x
+                                    var lastY = first.position.y
+                                    var lastCx = 0f
+                                    var lastCy = 0f
+                                    var inMulti = false
+                                    var maxPtr = 1
+                                    var moved = false
+                                    var scrolled = false
+                                    var dragging = false
+                                    var totalX = 0f
+                                    var totalY = 0f
+                                    var sTotalX = 0f
+                                    var sTotalY = 0f
+                                    var lastEventTime = downAt
+                                    var cancelled = false
 
-                        pad.resetStroke()
+                                    pad.resetStroke()
 
-                        fun feedSingleMove(dx: Float, dy: Float, tMs: Long) {
-                            if (dx == 0f && dy == 0f) return
-                            totalX += dx
-                            totalY += dy
-                            if (!moved && hypot(totalX, totalY) > moveSlop) {
-                                moved = true
-                                if (dragCandidate && !pad.leftBtnHeld) {
-                                    dragging = true
-                                    pad.down("left")
-                                }
-                                pad.move(totalX * 0.5f, totalY * 0.5f, tMs)
-                                pad.flush(force = true)
-                            } else if (moved) {
-                                pad.move(dx, dy, tMs)
-                                pad.flush(force = false)
-                            }
-                        }
-
-                        fun feedScroll(dx: Float, dy: Float) {
-                            if (dx == 0f && dy == 0f) return
-                            sTotalX += dx
-                            sTotalY += dy
-                            if (!scrolled && hypot(sTotalX, sTotalY) > slop) scrolled = true
-                            if (scrolled) {
-                                pad.scroll(dx, dy)
-                                pad.flush(force = false)
-                            }
-                        }
-
-                        try {
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val pressed = ev.changes.filter { it.pressed }
-                                val count = pressed.size
-                                ev.changes.firstOrNull()?.let { lastEventTime = it.uptimeMillis }
-                                if (count == 0) {
-                                    ev.changes.forEach { it.consume() }
-                                    break
-                                }
-                                if (count > maxPtr) maxPtr = count
-
-                                if (count >= 2) {
-                                    var cx = 0f
-                                    var cy = 0f
-                                    for (ch in pressed) {
-                                        cx += ch.position.x
-                                        cy += ch.position.y
+                                    fun feedSingleMove(dx: Float, dy: Float, tMs: Long) {
+                                        if (dx == 0f && dy == 0f) return
+                                        totalX += dx
+                                        totalY += dy
+                                        if (!moved && hypot(totalX, totalY) > moveSlop) {
+                                            moved = true
+                                            if (dragCandidate && !pad.leftBtnHeld) {
+                                                dragging = true
+                                                pad.down("left")
+                                            }
+                                            pad.move(totalX * 0.5f, totalY * 0.5f, tMs)
+                                            pad.flush(force = true)
+                                        } else if (moved) {
+                                            pad.move(dx, dy, tMs)
+                                            pad.flush(force = false)
+                                        }
                                     }
-                                    cx /= count
-                                    cy /= count
-                                    if (!inMulti) {
-                                        inMulti = true
-                                        lastCx = cx
-                                        lastCy = cy
-                                    } else {
-                                        feedScroll(cx - lastCx, cy - lastCy)
-                                        lastCx = cx
-                                        lastCy = cy
+
+                                    fun feedScroll(dx: Float, dy: Float) {
+                                        if (dx == 0f && dy == 0f) return
+                                        sTotalX += dx
+                                        sTotalY += dy
+                                        if (!scrolled && hypot(sTotalX, sTotalY) > slop) scrolled = true
+                                        if (scrolled) {
+                                            pad.scroll(dx, dy)
+                                            pad.flush(force = false)
+                                        }
                                     }
-                                    ev.changes.forEach { if (it.positionChanged()) it.consume() }
-                                } else if (maxPtr == 1 && count == 1) {
-                                    inMulti = false
-                                    val p = pressed.firstOrNull { it.id == activeId } ?: pressed[0].also {
-                                        activeId = it.id
-                                        lastX = it.position.x
-                                        lastY = it.position.y
+
+                                    try {
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val pressed = ev.changes.filter { it.pressed }
+                                            val count = pressed.size
+                                            ev.changes.firstOrNull()?.let { lastEventTime = it.uptimeMillis }
+                                            if (count == 0) {
+                                                ev.changes.forEach { it.consume() }
+                                                break
+                                            }
+                                            if (count > maxPtr) maxPtr = count
+
+                                            if (count >= 2) {
+                                                var cx = 0f
+                                                var cy = 0f
+                                                for (ch in pressed) {
+                                                    cx += ch.position.x
+                                                    cy += ch.position.y
+                                                }
+                                                cx /= count
+                                                cy /= count
+                                                if (!inMulti) {
+                                                    inMulti = true
+                                                    lastCx = cx
+                                                    lastCy = cy
+                                                } else {
+                                                    feedScroll(cx - lastCx, cy - lastCy)
+                                                    lastCx = cx
+                                                    lastCy = cy
+                                                }
+                                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            } else if (maxPtr == 1 && count == 1) {
+                                                inMulti = false
+                                                val p = pressed.firstOrNull { it.id == activeId } ?: pressed[0].also {
+                                                    activeId = it.id
+                                                    lastX = it.position.x
+                                                    lastY = it.position.y
+                                                }
+                                                val hist = p.historical
+                                                for (h in hist) {
+                                                    feedSingleMove(h.position.x - lastX, h.position.y - lastY, h.uptimeMillis)
+                                                    lastX = h.position.x
+                                                    lastY = h.position.y
+                                                }
+                                                feedSingleMove(p.position.x - lastX, p.position.y - lastY, p.uptimeMillis)
+                                                lastX = p.position.x
+                                                lastY = p.position.y
+                                                if (p.positionChanged()) p.consume()
+                                            } else {
+                                                inMulti = false
+                                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        }
+                                    } catch (t: Throwable) {
+                                        cancelled = true
+                                        throw t
+                                    } finally {
+                                        pad.flush(force = true)
+                                        pad.resetStroke()
+                                        val wasDrag = dragging
+                                        if (dragging) {
+                                            dragging = false
+                                            pad.up("left")
+                                        }
+                                        if (!cancelled) {
+                                            val dur = (lastEventTime - downAt).coerceAtLeast(0L)
+                                            if (!wasDrag && !pad.leftBtnHeld && maxPtr == 1 && !moved && dur < 260L) {
+                                                pad.click("left")
+                                                lastTapUpAt = lastEventTime
+                                            } else if (!pad.rightBtnHeld && maxPtr == 2 && !scrolled && dur < 320L) {
+                                                pad.click("right")
+                                            }
+                                        }
                                     }
-                                    val hist = p.historical
-                                    for (h in hist) {
-                                        feedSingleMove(h.position.x - lastX, h.position.y - lastY, h.uptimeMillis)
-                                        lastX = h.position.x
-                                        lastY = h.position.y
+                                }
+                            },
+                    )
+                } else {
+                    // Permukaan Gyro Pointer:
+                    // - Mode Toggle Aktif (default): menyentuh pad langsung menjeda gyro (Clutch / ketuk cepat = klik kiri nol goyang).
+                    // - Mode Tahan Bidik: menahan pad mengaktifkan bidik gyro; ketuk cepat = klik kiri.
+                    // - 2 jari geser = scroll, 2 jari ketuk = klik kanan.
+                    val activeAim = if (gyroHoldMode) clutchDown else !clutchDown
+                    val surfaceBg by animateColorAsState(
+                        targetValue = if (clutchDown) SurfClick else Surf,
+                        animationSpec = tween(150),
+                        label = "gyroSurfBg",
+                    )
+                    val badgeBg by animateColorAsState(
+                        targetValue = when {
+                            gyroCalibrating -> AccentBg
+                            activeAim -> Accent.copy(alpha = 0.22f)
+                            else -> Surf2
+                        },
+                        animationSpec = tween(170),
+                        label = "gyroBadgeBg",
+                    )
+                    val badgeTint by animateColorAsState(
+                        targetValue = when {
+                            gyroCalibrating -> AccentTint
+                            activeAim -> AccentTint
+                            else -> Muted
+                        },
+                        animationSpec = tween(170),
+                        label = "gyroBadgeTint",
+                    )
+                    val latestHoldMode = rememberUpdatedState(gyroHoldMode)
+
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(surfaceBg)
+                            .pointerInput(pad, gyroEngine) {
+                                val slop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val first = awaitFirstDown(requireUnconsumed = true)
+                                    first.consume()
+                                    val downAt = first.uptimeMillis
+                                    val downX = first.position.x
+                                    val downY = first.position.y
+                                    var maxPtr = 1
+                                    var inMulti = false
+                                    var fingerMoved = false
+                                    var scrolled = false
+                                    var lastCx = 0f
+                                    var lastCy = 0f
+                                    var sTotalX = 0f
+                                    var sTotalY = 0f
+                                    var lastEventTime = downAt
+                                    var cancelled = false
+
+                                    clutchDown = true
+                                    gyroEngine?.setClutchTouching(true)
+
+                                    try {
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val pressed = ev.changes.filter { it.pressed }
+                                            val count = pressed.size
+                                            ev.changes.firstOrNull()?.let { lastEventTime = it.uptimeMillis }
+                                            if (count == 0) {
+                                                ev.changes.forEach { it.consume() }
+                                                break
+                                            }
+                                            if (count > maxPtr) maxPtr = count
+                                            if (count >= 2) {
+                                                gyroEngine?.setScrollPaused(true)
+                                                var cx = 0f
+                                                var cy = 0f
+                                                for (ch in pressed) {
+                                                    cx += ch.position.x
+                                                    cy += ch.position.y
+                                                }
+                                                cx /= count
+                                                cy /= count
+                                                if (!inMulti) {
+                                                    inMulti = true
+                                                    lastCx = cx
+                                                    lastCy = cy
+                                                } else {
+                                                    val dx = cx - lastCx
+                                                    val dy = cy - lastCy
+                                                    lastCx = cx
+                                                    lastCy = cy
+                                                    sTotalX += dx
+                                                    sTotalY += dy
+                                                    if (!scrolled && hypot(sTotalX, sTotalY) > slop) scrolled = true
+                                                    if (scrolled) {
+                                                        pad.scroll(dx, dy)
+                                                        pad.flush(force = false)
+                                                    }
+                                                }
+                                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            } else {
+                                                inMulti = false
+                                                if (count == 1 && !fingerMoved) {
+                                                    val p = pressed[0]
+                                                    if (hypot(p.position.x - downX, p.position.y - downY) > slop) {
+                                                        fingerMoved = true
+                                                    }
+                                                }
+                                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        }
+                                    } catch (t: Throwable) {
+                                        cancelled = true
+                                        throw t
+                                    } finally {
+                                        val movedByGyro = gyroEngine?.movedSinceClutch == true
+                                        clutchDown = false
+                                        gyroEngine?.setClutchTouching(false)
+                                        gyroEngine?.setScrollPaused(false)
+                                        pad.flush(force = true)
+                                        if (!cancelled) {
+                                            val dur = (lastEventTime - downAt).coerceAtLeast(0L)
+                                            val allowTapClick = !fingerMoved && (!latestHoldMode.value || !movedByGyro)
+                                            if (maxPtr == 1 && allowTapClick && !pad.leftBtnHeld && dur < 230L) {
+                                                // Ketuk cepat pada permukaan Gyro = klik kiri bebas goyang (Click Freeze)
+                                                gyroEngine?.freezeForTap(if (latestHoldMode.value) 100L else 135L)
+                                                pad.click("left")
+                                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (maxPtr == 2 && !scrolled && !pad.rightBtnHeld && dur < 320L) {
+                                                gyroEngine?.freezeForTap(135L)
+                                                pad.click("right")
+                                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
                                     }
-                                    feedSingleMove(p.position.x - lastX, p.position.y - lastY, p.uptimeMillis)
-                                    lastX = p.position.x
-                                    lastY = p.position.y
-                                    if (p.positionChanged()) p.consume()
-                                } else {
-                                    inMulti = false
-                                    ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            Modifier.padding(
+                                top = if (compactBar) 38.dp else 44.dp,
+                                bottom = 10.dp,
+                                start = 14.dp,
+                                end = 14.dp,
+                            ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(if (compactBar) 6.dp else 10.dp, Alignment.CenterVertically),
+                        ) {
+                            if (showCenterIcon) {
+                                Box(
+                                    Modifier
+                                        .size(if (compactBar) 40.dp else 52.dp)
+                                        .clip(CircleShape)
+                                        .background(badgeBg),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (!activeAim && !gyroCalibrating) Icons.Default.Pause else Icons.Default.ControlCamera,
+                                        contentDescription = null,
+                                        tint = badgeTint,
+                                        modifier = Modifier.size(if (compactBar) 20.dp else 26.dp),
+                                    )
                                 }
                             }
-                        } catch (t: Throwable) {
-                            cancelled = true
-                            throw t
-                        } finally {
-                            pad.flush(force = true)
-                            pad.resetStroke()
-                            val wasDrag = dragging
-                            if (dragging) {
-                                dragging = false
-                                pad.up("left")
+                            val hintText = when {
+                                gyroCalibrating -> "Mengkalibrasi sensor…"
+                                gyroHoldMode && clutchDown -> "Membidik aktif"
+                                gyroHoldMode -> if (compactBar) "Tahan untuk bidik" else "Tahan area ini untuk membidik"
+                                clutchDown -> if (compactBar) "Dijeda" else "Dijeda · Lepas untuk lanjut"
+                                else -> if (compactBar) "Tahan untuk jeda" else "Arahkan HP · Tahan untuk jeda"
                             }
-                            if (!cancelled) {
-                                val dur = (lastEventTime - downAt).coerceAtLeast(0L)
-                                if (!wasDrag && !pad.leftBtnHeld && maxPtr == 1 && !moved && dur < 260L) {
-                                    pad.click("left")
-                                    lastTapUpAt = lastEventTime
-                                } else if (!pad.rightBtnHeld && maxPtr == 2 && !scrolled && dur < 320L) {
-                                    pad.click("right")
-                                }
-                            }
+                            Text(
+                                text = hintText,
+                                color = if (activeAim && !gyroCalibrating) Ink.copy(alpha = 0.86f) else Muted,
+                                fontSize = if (compactBar) 11.5.sp else 13.sp,
+                                lineHeight = if (compactBar) 14.sp else 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
-                },
-        )
+                }
+            }
+
+            // Kontrol overlay ringkas di bagian atas permukaan Pad (pil Gyro + tombol Tengah saat Gyro aktif)
+            if (showGyroControls && onToggleGyro != null) {
+                val pillH = if (compactBar) 32.dp else 36.dp
+                val pillPadH = if (iconOnlyPills) 9.dp else if (compactBar) 9.dp else 12.dp
+                val pillFont = if (compactBar) 12.sp else 12.5.sp
+                Row(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .fillMaxWidth()
+                        .padding(if (compactBar) 8.dp else 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (gyroOn) {
+                        val activeAim = if (gyroHoldMode) clutchDown else !clutchDown
+                        val dotCol by animateColorAsState(
+                            targetValue = when {
+                                gyroCalibrating -> AccentTint
+                                activeAim -> Good
+                                else -> Muted
+                            },
+                            animationSpec = tween(160),
+                            label = "gyroDotCol",
+                        )
+                        Row(
+                            Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(dotCol))
+                            Text(
+                                text = when {
+                                    gyroCalibrating -> "Kalibrasi…"
+                                    activeAim -> if (compactBar) "Aktif" else "Gyro aktif"
+                                    else -> if (compactBar) "Jeda" else "Dijeda"
+                                },
+                                color = if (activeAim && !gyroCalibrating) Ink else Muted,
+                                fontSize = if (compactBar) 11.5.sp else 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (onRecenter != null) {
+                            val (recInt, recScale) = rememberPressInteraction(0.93f)
+                            Row(
+                                Modifier
+                                    .scaleLayer(recScale)
+                                    .height(pillH)
+                                    .clip(CircleShape)
+                                    .background(Surf2)
+                                    .clickable(interactionSource = recInt, indication = LocalIndication.current) {
+                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRecenter()
+                                    }
+                                    .padding(horizontal = pillPadH),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Default.CenterFocusStrong, "Tengah layar", tint = Ink, modifier = Modifier.size(15.dp))
+                                if (!iconOnlyPills) {
+                                    Text("Tengah", color = Ink, fontSize = pillFont, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+
+                    val (gyroInt, gyroScale) = rememberPressInteraction(0.93f)
+                    val gyroPillBg by animateColorAsState(
+                        targetValue = if (gyroOn) Accent else Surf2.copy(alpha = 0.88f),
+                        animationSpec = tween(160),
+                        label = "gyroPillBg",
+                    )
+                    Row(
+                        Modifier
+                            .scaleLayer(gyroScale)
+                            .height(pillH)
+                            .clip(CircleShape)
+                            .background(gyroPillBg)
+                            .clickable(interactionSource = gyroInt, indication = LocalIndication.current) {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleGyro()
+                            }
+                            .padding(horizontal = pillPadH),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.ControlCamera,
+                            contentDescription = if (gyroOn) "Matikan Gyro" else "Aktifkan Gyro",
+                            tint = Ink,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        if (!iconOnlyPills) {
+                            Text("Gyro", color = Ink, fontSize = pillFont, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
         Column(
             Modifier
                 .width(stripWidth)
                 .fillMaxHeight()
                 .background(ScrollStripBg)
-                .pointerInput(pad) {
+                .pointerInput(pad, gyroEngine) {
                     detectVerticalDragGestures(
-                        onDragEnd = { pad.flush() },
-                        onDragCancel = { pad.flush() },
+                        onDragStart = { gyroEngine?.setScrollPaused(true) },
+                        onDragEnd = {
+                            gyroEngine?.setScrollPaused(false)
+                            pad.flush()
+                        },
+                        onDragCancel = {
+                            gyroEngine?.setScrollPaused(false)
+                            pad.flush()
+                        },
                     ) { change, dy ->
                         change.consume()
                         pad.scroll(0f, dy)

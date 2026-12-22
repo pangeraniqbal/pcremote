@@ -670,7 +670,7 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v22.3")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v22.4")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1197,6 +1197,9 @@ class ConnectionManager(
             put("a", action)
         }
     }
+
+    /** Pindahkan kursor langsung ke titik tengah monitor utama Windows (kompatibel penuh via mouse.abs). */
+    fun mouseCenter() = mouseAbs(0.5f, 0.5f, "move")
 
     fun combo(key: String, vararg mods: String) = send("key.combo") {
         put("key", key)

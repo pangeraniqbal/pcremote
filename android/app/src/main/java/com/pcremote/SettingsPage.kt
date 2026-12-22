@@ -85,6 +85,9 @@ fun SettingsPage(onBack: () -> Unit) {
     val hotkeys by Core.store.hotkeys.collectAsStateWithLifecycle(initialValue = emptyList())
     val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
+    val gyroSens by Core.store.gyroSens.collectAsStateWithLifecycle(initialValue = 1.2f)
+    val gyroHold by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = false)
+    val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
 
     var savedHost by remember { mutableStateOf("") }
     var editIp by remember { mutableStateOf(false) }
@@ -280,16 +283,18 @@ fun SettingsPage(onBack: () -> Unit) {
 
     val trackpadSection: @Composable () -> Unit = {
         var sensDrag by remember { mutableStateOf<Float?>(null) }
+        var gyroSensDrag by remember { mutableStateOf<Float?>(null) }
         val shownSens = sensDrag ?: sens
+        val shownGyroSens = gyroSensDrag ?: gyroSens
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            V2SectionLabel("Trackpad", Modifier.padding(horizontal = 4.dp))
+            V2SectionLabel(if (hasGyro) "Trackpad & Gyro" else "Trackpad", Modifier.padding(horizontal = 4.dp))
             GroupedCard(radius = 16.dp) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Kecepatan kursor", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("Kecepatan trackpad", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         Text("${"%.1f".format(shownSens)}×", color = Muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
                     CleanSlider(
@@ -319,6 +324,51 @@ fun SettingsPage(onBack: () -> Unit) {
                         checked = natural,
                         onCheckedChange = { v -> scope.launch { Core.store.setPad(sens, v) } },
                     )
+                }
+                if (hasGyro) {
+                    InsetDivider(startInset = 16.dp)
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Sensitivitas Gyro", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            Text("${"%.1f".format(shownGyroSens)}×", color = Muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                        CleanSlider(
+                            value = shownGyroSens,
+                            valueRange = 0.4f..3.0f,
+                            onValueChange = { v -> gyroSensDrag = v },
+                            onValueChangeFinished = {
+                                gyroSensDrag?.let { v -> scope.launch { Core.store.setGyro(v, gyroHold) } }
+                                gyroSensDrag = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    InsetDivider(startInset = 16.dp)
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Mode Gyro pointer", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        V2SegmentedControl(
+                            options = listOf("Toggle aktif", "Tahan bidik"),
+                            selectedIndex = if (gyroHold) 1 else 0,
+                            onSelect = { idx -> scope.launch { Core.store.setGyro(gyroSens, idx == 1) } },
+                            height = 38.dp,
+                            trackBg = Bg,
+                            fontSize = 13.sp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            if (gyroHold) "Kursor bergerak hanya saat area pad ditahan" else "Aktif terus · tahan area pad untuk jeda sementara",
+                            color = Muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -365,7 +415,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Versi", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("PC Remote v22.3", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("PC Remote v22.4", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

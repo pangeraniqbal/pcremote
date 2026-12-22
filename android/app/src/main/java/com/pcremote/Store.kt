@@ -58,6 +58,8 @@ class Store(private val ctx: Context) {
         val MACROS = stringPreferencesKey("macros")
         val SENS = floatPreferencesKey("pad_sens")
         val NATURAL = booleanPreferencesKey("pad_natural")
+        val GYRO_SENS = floatPreferencesKey("gyro_sens")
+        val GYRO_HOLD = booleanPreferencesKey("gyro_hold")
         val STREAM_MODE = stringPreferencesKey("stream_mode")
     }
 
@@ -207,11 +209,20 @@ class Store(private val ctx: Context) {
         cleanupUnusedSounds(result)
     }
 
-    // ---- trackpad & mode streaming
+    // ---- trackpad, gyro & mode streaming
     val padSens: Flow<Float> = ctx.ds.data.map { it[K.SENS] ?: 1.4f }
     val padNatural: Flow<Boolean> = ctx.ds.data.map { it[K.NATURAL] ?: true }
     suspend fun setPad(sens: Float, natural: Boolean) {
         ctx.ds.edit { it[K.SENS] = sens; it[K.NATURAL] = natural }
+    }
+
+    val gyroSens: Flow<Float> = ctx.ds.data.map { (it[K.GYRO_SENS] ?: 1.2f).coerceIn(0.4f, 3.0f) }
+    val gyroHoldMode: Flow<Boolean> = ctx.ds.data.map { it[K.GYRO_HOLD] ?: false } // false = Toggle aktif (default), true = Tahan bidik
+    suspend fun setGyro(sens: Float, holdMode: Boolean) {
+        ctx.ds.edit {
+            it[K.GYRO_SENS] = sens.coerceIn(0.4f, 3.0f)
+            it[K.GYRO_HOLD] = holdMode
+        }
     }
 
     val streamMode: Flow<StreamMode> = ctx.ds.data.map { StreamMode.fromKey(it[K.STREAM_MODE]) }
@@ -284,6 +295,8 @@ class Store(private val ctx: Context) {
         val macroList = objs(prefs[K.MACROS])
         val sens = prefs[K.SENS] ?: 1.4f
         val natural = prefs[K.NATURAL] ?: true
+        val gyroSens = (prefs[K.GYRO_SENS] ?: 1.2f).coerceIn(0.4f, 3.0f)
+        val gyroHold = prefs[K.GYRO_HOLD] ?: false
         val mode = StreamMode.fromKey(prefs[K.STREAM_MODE])
 
         val soundIds = LinkedHashSet<String>()
@@ -305,12 +318,19 @@ class Store(private val ctx: Context) {
 
         JSONObject()
             .put("format", "pcremote-backup")
-            .put("version", 19)
+            .put("version", 20)
             .put("exportedAt", System.currentTimeMillis())
             .put("apps", JSONArray(appList))
             .put("hotkeys", JSONArray(hotkeyList))
             .put("macros", JSONArray(macroList))
-            .put("pad", JSONObject().put("sens", sens.toDouble()).put("natural", natural))
+            .put(
+                "pad",
+                JSONObject()
+                    .put("sens", sens.toDouble())
+                    .put("natural", natural)
+                    .put("gyroSens", gyroSens.toDouble())
+                    .put("gyroHold", gyroHold),
+            )
             .put("streamMode", mode.key)
             .put("sounds", soundsArr)
             .toString(2)
@@ -381,6 +401,11 @@ class Store(private val ctx: Context) {
                 val sens = p.optDouble("sens", 1.4).toFloat().coerceIn(0.5f, 3.5f)
                 val nat = p.optBoolean("natural", true)
                 setPad(sens, nat)
+                if (p.has("gyroSens") || p.has("gyroHold")) {
+                    val gs = p.optDouble("gyroSens", 1.2).toFloat().coerceIn(0.4f, 3.0f)
+                    val gh = p.optBoolean("gyroHold", false)
+                    setGyro(gs, gh)
+                }
             }
             if (o.has("streamMode")) {
                 setStreamMode(StreamMode.fromKey(o.optString("streamMode")))
