@@ -3,10 +3,14 @@ package com.pcremote
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -28,9 +32,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +53,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SpeakerPhone
 import androidx.compose.material.icons.filled.TouchApp
@@ -103,6 +104,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
@@ -193,6 +195,19 @@ private fun PageContent() {
     }
 }
 
+private enum class FsScaleMode(val label: String, val toast: String) {
+    FILL("Penuh", "Tampilan: Penuh layar"),
+    CROP("Crop", "Tampilan: Crop proporsional"),
+    FIT("Asli", "Tampilan: Rasio asli"),
+    ;
+
+    fun next(): FsScaleMode = when (this) {
+        FILL -> CROP
+        CROP -> FIT
+        FIT -> FILL
+    }
+}
+
 @Composable
 private fun ScreenMonitorView(
     fillPane: Boolean,
@@ -200,6 +215,8 @@ private fun ScreenMonitorView(
     showFullscreenBtn: Boolean = true,
     rounded: Dp = 14.dp,
     maxHeight: Dp = 232.dp,
+    fsPortrait: Boolean = false,
+    onToggleOrientation: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val frame by Core.conn.screenFrame.collectAsStateWithLifecycle()
@@ -221,7 +238,7 @@ private fun ScreenMonitorView(
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    var cropFill by remember { mutableStateOf(false) }
+    var fsScaleMode by remember { mutableStateOf(FsScaleMode.FILL) }
     var directTouch by remember { mutableStateOf(false) }
     var showKb by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
@@ -237,6 +254,7 @@ private fun ScreenMonitorView(
         if (!fullscreen) {
             showKb = false
         } else {
+            fsScaleMode = if (landscape) FsScaleMode.FILL else FsScaleMode.FIT
             showHud = true
             hudTick++
         }
@@ -285,17 +303,23 @@ private fun ScreenMonitorView(
             val boxW = maxWidth
             val boxH = maxHeight
             val containerRatio = if (boxH.value > 0f) boxW.value / boxH.value else aspect
-            val (dispW, dispH) = if (fullscreen && cropFill) {
-                if (containerRatio > aspect) boxW to (boxW / aspect)
-                else (boxH * aspect) to boxH
-            } else {
-                if (containerRatio > aspect) (boxH * aspect) to boxH
-                else boxW to (boxW / aspect)
+            val (dispW, dispH) = when {
+                fullscreen && fsScaleMode == FsScaleMode.FILL -> boxW to boxH
+                fullscreen && fsScaleMode == FsScaleMode.CROP -> {
+                    if (containerRatio > aspect) boxW to (boxW / aspect)
+                    else (boxH * aspect) to boxH
+                }
+                else -> {
+                    if (containerRatio > aspect) (boxH * aspect) to boxH
+                    else boxW to (boxW / aspect)
+                }
             }
             val boxWpx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val boxHpx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val dispWpx = with(localDensity) { dispW.toPx() }.coerceAtLeast(1f)
             val dispHpx = with(localDensity) { dispH.toPx() }.coerceAtLeast(1f)
+            val baseScaleX = dispWpx / boxWpx
+            val baseScaleY = dispHpx / boxHpx
 
             if (isH264) {
                 val surfHolder = remember { arrayOfNulls<Surface>(1) }
@@ -312,6 +336,10 @@ private fun ScreenMonitorView(
                 AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
                             isOpaque = true
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
@@ -324,7 +352,9 @@ private fun ScreenMonitorView(
                                     Core.conn.attachScreenSurface(s)
                                 }
 
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                    invalidate()
+                                }
 
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                     surfHolder[0]?.let {
@@ -340,10 +370,10 @@ private fun ScreenMonitorView(
                         }
                     },
                     modifier = Modifier
-                        .requiredSize(dispW, dispH)
+                        .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
+                            scaleX = baseScaleX * scale
+                            scaleY = baseScaleY * scale
                             translationX = offset.x
                             translationY = offset.y
                         },
@@ -381,12 +411,12 @@ private fun ScreenMonitorView(
                         bitmap = f.image,
                         contentDescription = "Layar PC",
                         contentScale = ContentScale.FillBounds,
-                        filterQuality = if (scale > 1.02f || (fullscreen && cropFill)) FilterQuality.Medium else FilterQuality.Low,
+                        filterQuality = if (scale > 1.02f || (fullscreen && fsScaleMode != FsScaleMode.FIT)) FilterQuality.Medium else FilterQuality.Low,
                         modifier = Modifier
-                            .requiredSize(dispW, dispH)
+                            .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
+                                scaleX = baseScaleX * scale
+                                scaleY = baseScaleY * scale
                                 translationX = offset.x
                                 translationY = offset.y
                             },
@@ -413,7 +443,8 @@ private fun ScreenMonitorView(
 
             // Lapisan gestur sentuh di atas video (di bawah HUD & Keyboard):
             // - Mode split: cubit 2 jari untuk zoom + geser untuk pan.
-            // - Mode layar penuh: Trackpad penuh atau Sentuh Langsung (ketuk posisi tepat + tahan = klik kanan).
+            // - Mode layar penuh: Trackpad penuh atau Sentuh Langsung, scroll 2 jari mulus di kedua mode,
+            //   cubit 2 jari untuk zoom (1x-4x), 2 jari ketuk = klik kanan, 3 jari ketuk = toggle HUD.
             Box(
                 Modifier
                     .fillMaxSize()
@@ -422,11 +453,29 @@ private fun ScreenMonitorView(
                         val moveSlop = slop * 0.55f
                         var lastTapUp = 0L
 
+                        fun clampOffset(raw: Offset, s: Float): Offset {
+                            val maxX = ((dispWpx * s - boxWpx) / 2f).coerceAtLeast(0f)
+                            val maxY = ((dispHpx * s - boxHpx) / 2f).coerceAtLeast(0f)
+                            if (maxX <= 0.5f && maxY <= 0.5f) return Offset.Zero
+                            return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+                        }
+
                         fun toVideoNorm(pos: Offset): Pair<Float, Float>? {
                             val vx = (pos.x - boxWpx / 2f - offset.x) / scale + dispWpx / 2f
                             val vy = (pos.y - boxHpx / 2f - offset.y) / scale + dispHpx / 2f
                             if (vx < 0f || vx > dispWpx || vy < 0f || vy > dispHpx) return null
                             return (vx / dispWpx).coerceIn(0f, 1f) to (vy / dispHpx).coerceIn(0f, 1f)
+                        }
+
+                        fun emitAxisCleanScroll(dx: Float, dy: Float, forceFlush: Boolean = false) {
+                            val adx = abs(dx)
+                            val ady = abs(dy)
+                            val sx = if (ady > adx * 2.5f) 0f else dx
+                            val sy = if (adx > ady * 2.5f) 0f else dy
+                            if (sx != 0f || sy != 0f) {
+                                pad.scroll(sx, sy)
+                                pad.flush(force = forceFlush)
+                            }
                         }
 
                         awaitEachGesture {
@@ -444,6 +493,12 @@ private fun ScreenMonitorView(
                             var absDragging = false
                             var longFired = false
                             var total = Offset.Zero
+                            var twoFingerInit = false
+                            var ptr0Id: PointerId? = null
+                            var ptr1Id: PointerId? = null
+                            var initSpan = 0f
+                            var prevSpan = 0f
+                            var prevCentroid = Offset.Zero
                             var sTotal = Offset.Zero
                             var lastAbsSendAt = 0L
                             var lastAbsNorm = downNorm
@@ -472,113 +527,146 @@ private fun ScreenMonitorView(
                                     if (cnt > maxPtr) maxPtr = cnt
 
                                     if (cnt >= 2) {
-                                        val zoomChange = event.calculateZoom()
-                                        val panChange = event.calculatePan()
-                                        val centroid = event.calculateCentroid(useCurrent = true)
+                                        val c0 = if (twoFingerInit && ptr0Id != null) pressed.firstOrNull { it.id == ptr0Id } else null
+                                        val c1 = if (twoFingerInit && ptr1Id != null) pressed.firstOrNull { it.id == ptr1Id } else null
+                                        if (c0 == null || c1 == null) {
+                                            val f0 = pressed[0]
+                                            val f1 = pressed[1]
+                                            ptr0Id = f0.id
+                                            ptr1Id = f1.id
+                                            val sp = (f1.position - f0.position).getDistance()
+                                            val ct = Offset((f0.position.x + f1.position.x) * 0.5f, (f0.position.y + f1.position.y) * 0.5f)
+                                            twoFingerInit = true
+                                            initSpan = sp
+                                            prevSpan = sp
+                                            prevCentroid = ct
+                                            sTotal = Offset.Zero
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            continue
+                                        }
+                                        val p0 = c0.position
+                                        val p1 = c1.position
+                                        val curSpan = (p1 - p0).getDistance()
+                                        val curCentroid = Offset((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+
+                                        val panChange = curCentroid - prevCentroid
+                                        val zoomFactor = if (prevSpan > 12f && curSpan > 12f) curSpan / prevSpan else 1f
+                                        prevSpan = curSpan
+                                        prevCentroid = curCentroid
                                         sTotal += panChange
-                                        val pinchActive = abs(zoomChange - 1f) > 0.015f
-                                        if (!fullscreen || directTouch || zooming || (!scrolled && pinchActive) || scale > 1.02f) {
-                                            if (pinchActive || sTotal.getDistance() > slop) {
+
+                                        val spanDelta = abs(curSpan - initSpan)
+                                        val panDist = sTotal.getDistance()
+
+                                        if (!fullscreen) {
+                                            // Preview split: 2 jari selalu untuk pinch-zoom & pan
+                                            if (spanDelta > slop * 0.5f || panDist > slop * 0.5f) {
                                                 zooming = true
                                                 moved = true
                                             }
-                                            if (zooming || scale > 1.02f) {
-                                                val oldScale = scale
-                                                val newScale = (oldScale * zoomChange).coerceIn(1f, 4f)
-                                                val factor = if (oldScale > 0f) newScale / oldScale else 1f
-                                                val center = Offset(boxWpx / 2f, boxHpx / 2f)
-                                                val raw = if (centroid != Offset.Unspecified) {
-                                                    (offset - (centroid - center)) * factor + (centroid - center) + panChange
-                                                } else {
-                                                    offset * factor + panChange
+                                        } else if (!scrolled && !zooming) {
+                                            if (!directTouch && scale > 1.05f) {
+                                                // Mode Trackpad saat sedang di-zoom: 2 jari menggeser / mengatur zoom viewport
+                                                if (panDist > slop * 0.6f || spanDelta > slop * 0.6f) {
+                                                    zooming = true
+                                                    moved = true
                                                 }
-                                                val maxX = (boxWpx * (newScale - 1f)) / 2f
-                                                val maxY = (boxHpx * (newScale - 1f)) / 2f
-                                                scale = newScale
-                                                offset = if (newScale <= 1.01f) {
-                                                    Offset.Zero
-                                                } else {
-                                                    Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+                                            } else {
+                                                // Mode Trackpad (normal) & Mode Sentuh Langsung (semua zoom):
+                                                // Bedakan secara akurat antara cubit zoom (jari melebar/menyempit) vs scroll 2 jari sejajar!
+                                                val isPinch = spanDelta > slop * 1.15f && spanDelta > panDist * 0.75f
+                                                if (isPinch) {
+                                                    zooming = true
+                                                    moved = true
+                                                } else if (panDist > slop) {
+                                                    scrolled = true
+                                                    moved = true
+                                                    if (directTouch) {
+                                                        // Arahkan kursor Windows tepat ke jendela di bawah 2 jari agar jendela itu yang ter-scroll
+                                                        toVideoNorm(curCentroid)?.let { (nx, ny) ->
+                                                            Core.conn.mouseAbs(nx, ny, "move")
+                                                        }
+                                                    }
+                                                    emitAxisCleanScroll(sTotal.x * 0.5f, sTotal.y * 0.5f, forceFlush = true)
                                                 }
-                                            }
-                                        } else {
-                                            if (!scrolled && sTotal.getDistance() > slop) {
-                                                scrolled = true
-                                                moved = true
-                                            }
-                                            if (scrolled && panChange != Offset.Zero) {
-                                                pad.scroll(panChange.x, panChange.y)
-                                                pad.flush(force = false)
                                             }
                                         }
+
+                                        if (zooming) {
+                                            val oldScale = scale
+                                            val newScale = (oldScale * zoomFactor).coerceIn(1f, 4f)
+                                            val factor = if (oldScale > 0f) newScale / oldScale else 1f
+                                            val center = Offset(boxWpx / 2f, boxHpx / 2f)
+                                            val raw = (offset - (curCentroid - center)) * factor + (curCentroid - center) + panChange
+                                            scale = newScale
+                                            offset = clampOffset(raw, newScale)
+                                        } else if (scrolled && panChange != Offset.Zero) {
+                                            emitAxisCleanScroll(panChange.x, panChange.y, forceFlush = false)
+                                        }
                                         event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                    } else if (cnt == 1 && maxPtr == 1) {
-                                        val p = pressed[0]
-                                        val d = p.positionChange()
-                                        total += d
-                                        if (!fullscreen) {
-                                            if (!moved && total.getDistance() > slop) moved = true
-                                            if (scale > 1.01f && d != Offset.Zero) {
-                                                val maxX = (boxWpx * (scale - 1f)) / 2f
-                                                val maxY = (boxHpx * (scale - 1f)) / 2f
-                                                offset = Offset(
-                                                    (offset.x + d.x).coerceIn(-maxX, maxX),
-                                                    (offset.y + d.y).coerceIn(-maxY, maxY),
-                                                )
-                                                p.consume()
-                                            }
-                                        } else if (!directTouch) {
-                                            if (!moved && total.getDistance() > moveSlop) {
-                                                moved = true
-                                                if (dragCandidate) {
-                                                    padDragging = true
-                                                    pad.down("left")
+                                    } else {
+                                        twoFingerInit = false
+                                        ptr0Id = null
+                                        ptr1Id = null
+                                        if (cnt == 1 && maxPtr == 1) {
+                                            val p = pressed[0]
+                                            val d = p.positionChange()
+                                            total += d
+                                            if (!fullscreen) {
+                                                if (!moved && total.getDistance() > slop) moved = true
+                                                if (scale > 1.01f && d != Offset.Zero) {
+                                                    offset = clampOffset(offset + d, scale)
+                                                    p.consume()
                                                 }
-                                                pad.move(total.x * 0.5f, total.y * 0.5f)
-                                                pad.flush(force = true)
-                                            } else if (moved && (d.x != 0f || d.y != 0f)) {
-                                                pad.move(d.x, d.y)
-                                                pad.flush(force = false)
-                                            }
-                                            if (p.positionChanged()) p.consume()
-                                        } else if (!longFired) {
-                                            if (!moved && total.getDistance() > slop) {
-                                                moved = true
-                                                if (scale <= 1.02f && downNorm != null) {
-                                                    absDragging = true
-                                                    Core.conn.mouseAbs(downNorm.first, downNorm.second, "down")
+                                            } else if (!directTouch) {
+                                                if (!moved && total.getDistance() > moveSlop) {
+                                                    moved = true
+                                                    if (dragCandidate) {
+                                                        padDragging = true
+                                                        pad.down("left")
+                                                    }
+                                                    pad.move(total.x * 0.5f, total.y * 0.5f)
+                                                    pad.flush(force = true)
+                                                } else if (moved && (d.x != 0f || d.y != 0f)) {
+                                                    pad.move(d.x, d.y)
+                                                    pad.flush(force = false)
                                                 }
-                                            }
-                                            if (moved) {
-                                                if (scale > 1.02f && !absDragging && d != Offset.Zero) {
-                                                    val maxX = (boxWpx * (scale - 1f)) / 2f
-                                                    val maxY = (boxHpx * (scale - 1f)) / 2f
-                                                    offset = Offset(
-                                                        (offset.x + d.x).coerceIn(-maxX, maxX),
-                                                        (offset.y + d.y).coerceIn(-maxY, maxY),
-                                                    )
-                                                } else if (absDragging) {
-                                                    val norm = toVideoNorm(p.position)
-                                                    if (norm != null) {
-                                                        lastAbsNorm = norm
-                                                        val now = SystemClock.uptimeMillis()
-                                                        if (now - lastAbsSendAt >= 16L) {
-                                                            lastAbsSendAt = now
-                                                            Core.conn.mouseAbs(norm.first, norm.second, "move")
+                                                if (p.positionChanged()) p.consume()
+                                            } else if (!longFired) {
+                                                val canPanViewport = (dispWpx * scale > boxWpx + 2f) || (dispHpx * scale > boxHpx + 2f)
+                                                if (!moved && total.getDistance() > slop) {
+                                                    moved = true
+                                                    if (!canPanViewport && downNorm != null) {
+                                                        absDragging = true
+                                                        Core.conn.mouseAbs(downNorm.first, downNorm.second, "down")
+                                                    }
+                                                }
+                                                if (moved) {
+                                                    if (canPanViewport && !absDragging && d != Offset.Zero) {
+                                                        offset = clampOffset(offset + d, scale)
+                                                    } else if (absDragging) {
+                                                        val norm = toVideoNorm(p.position)
+                                                        if (norm != null) {
+                                                            lastAbsNorm = norm
+                                                            val now = SystemClock.uptimeMillis()
+                                                            if (now - lastAbsSendAt >= 16L) {
+                                                                lastAbsSendAt = now
+                                                                Core.conn.mouseAbs(norm.first, norm.second, "move")
+                                                            }
                                                         }
                                                     }
                                                 }
+                                                if (p.positionChanged()) p.consume()
                                             }
-                                            if (p.positionChanged()) p.consume()
                                         }
                                     }
                                 }
                             } finally {
-                                if (fullscreen && !directTouch) {
+                                if (scrolled || (fullscreen && !directTouch)) {
                                     pad.flush(force = true)
                                     pad.resetStroke()
-                                    if (padDragging) pad.up("left")
                                 }
+                                if (padDragging) pad.up("left")
                                 if (absDragging) {
                                     val end = lastAbsNorm ?: downNorm
                                     if (end != null) Core.conn.mouseAbs(end.first, end.second, "up")
@@ -588,7 +676,7 @@ private fun ScreenMonitorView(
 
                             if (scale < 1.03f) {
                                 scale = 1f
-                                offset = Offset.Zero
+                                offset = clampOffset(offset, 1f)
                             }
 
                             if (fullscreen) {
@@ -756,26 +844,60 @@ private fun ScreenMonitorView(
                                 Text("${"%.1f".format(scale)}×", color = Ink, fontSize = if (landscape) 13.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
-                        Box(
+                        Row(
                             Modifier
-                                .size(pillH)
+                                .height(pillH)
                                 .clip(RoundedCornerShape(pillRad))
-                                .background(if (cropFill) Accent else Surf2)
+                                .background(if (fsScaleMode != FsScaleMode.FIT) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    cropFill = !cropFill
+                                    val next = fsScaleMode.next()
+                                    fsScaleMode = next
                                     scale = 1f
                                     offset = Offset.Zero
                                     hudTick++
-                                },
-                            contentAlignment = Alignment.Center,
+                                    Core.toasts.tryEmit(next.toast)
+                                }
+                                .padding(horizontal = if (landscape) pillPad else 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
                                 Icons.Default.AspectRatio,
-                                contentDescription = if (cropFill) "Pas layar" else "Penuhi layar",
+                                contentDescription = fsScaleMode.toast,
                                 tint = Ink,
                                 modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
                             )
+                            if (landscape) {
+                                Text(
+                                    fsScaleMode.label,
+                                    color = Ink,
+                                    fontSize = pillFs,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        if (onToggleOrientation != null) {
+                            Box(
+                                Modifier
+                                    .size(pillH)
+                                    .clip(RoundedCornerShape(pillRad))
+                                    .background(if (fsPortrait) Accent else Surf2)
+                                    .clickable {
+                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleOrientation()
+                                        hudTick++
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Default.ScreenRotation,
+                                    contentDescription = if (fsPortrait) "Putar ke Landscape" else "Putar ke Portrait",
+                                    tint = Ink,
+                                    modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
+                                )
+                            }
                         }
                         Box(
                             Modifier
@@ -886,6 +1008,7 @@ private fun ScreenMonitorView(
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     Core.padKb.value = false
+                                    Core.padGyro.value = false
                                     Core.screenFullscreen.value = true
                                 },
                             contentAlignment = Alignment.Center,
@@ -1078,6 +1201,28 @@ private fun MainScreen() {
     val view = LocalView.current
     val context = LocalContext.current
     val keepScreenOn = screenOn || Core.tab.intValue == 3
+    var fsPortrait by remember { mutableStateOf(false) }
+
+    LaunchedEffect(fullscreen) {
+        if (!fullscreen) fsPortrait = false
+    }
+    DisposableEffect(context, fullscreen) {
+        val act = context.findActivity()
+        onDispose {
+            if (fullscreen && act != null) {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+    LaunchedEffect(context, fullscreen, fsPortrait) {
+        if (fullscreen) {
+            context.findActivity()?.requestedOrientation = if (fsPortrait) {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+    }
 
     LaunchedEffect(Core.tab.intValue) {
         if (Core.tab.intValue != 3 && Core.padKb.value) {
@@ -1099,9 +1244,22 @@ private fun MainScreen() {
         view.keepScreenOn = keepScreenOn
         onDispose { view.keepScreenOn = false }
     }
-    DisposableEffect(view, immersive) {
+    DisposableEffect(view, immersive, landscape) {
         val window = context.findActivity()?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val wantCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                if (window.attributes.layoutInDisplayCutoutMode != wantCutout) {
+                    window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = wantCutout }
+                }
+            }
+        }
         if (immersive && controller != null) {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -1120,6 +1278,8 @@ private fun MainScreen() {
             ScreenMonitorView(
                 fillPane = true,
                 fullscreen = true,
+                fsPortrait = fsPortrait,
+                onToggleOrientation = { fsPortrait = !fsPortrait },
                 modifier = Modifier.fillMaxSize(),
             )
             SnackbarHost(
