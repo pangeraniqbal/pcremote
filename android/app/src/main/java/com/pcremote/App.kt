@@ -65,11 +65,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.ControlCamera
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Keyboard
@@ -198,19 +195,6 @@ private fun PageContent() {
     }
 }
 
-private enum class FsScaleMode(val label: String, val toast: String) {
-    FIT("Penuh", "Tampilan: Penuh proporsional (mentok atas-bawah)"),
-    FILL("Lebar", "Tampilan: Isi seluruh layar"),
-    CROP("Crop", "Tampilan: Crop proporsional"),
-    ;
-
-    fun next(): FsScaleMode = when (this) {
-        FIT -> FILL
-        FILL -> CROP
-        CROP -> FIT
-    }
-}
-
 @Composable
 private fun ScreenMonitorView(
     fillPane: Boolean,
@@ -230,10 +214,6 @@ private fun ScreenMonitorView(
     val connState by Core.conn.state.collectAsStateWithLifecycle()
     val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
-    val gyroSens by Core.store.gyroSens.collectAsStateWithLifecycle(initialValue = 1.2f)
-    val gyroHoldMode by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = true)
-    val ctx = LocalContext.current
-    val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
     val localDensity = LocalDensity.current
     val pad = remember { PadSender(Core.conn) }
     pad.sens = sens
@@ -245,33 +225,10 @@ private fun ScreenMonitorView(
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    var fsScaleMode by remember { mutableStateOf(FsScaleMode.FIT) }
     var directTouch by remember { mutableStateOf(false) }
-    var fsGyro by Core.padGyro
     var showKb by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
     var hudTick by remember { mutableIntStateOf(0) }
-
-    val fsGyroEngine = remember(ctx) { GyroPointerEngine(ctx, Core.conn) }
-    val cfg = LocalConfiguration.current
-    fsGyroEngine.sensitivity = gyroSens
-    fsGyroEngine.holdToAim = gyroHoldMode
-    fsGyroEngine.displayRotation = remember(cfg.orientation, ctx) { readDisplayRotation(ctx) }
-
-    val runFsGyro = fullscreen && fsGyro && hasGyro && !showKb && connState is Conn.Online
-    DisposableEffect(runFsGyro) {
-        if (runFsGyro) {
-            if (!fsGyroEngine.start()) {
-                fsGyro = false
-                Core.toasts.tryEmit("Sensor gyroscope tidak tersedia di HP ini")
-            }
-        } else {
-            fsGyroEngine.stop()
-        }
-        onDispose {
-            fsGyroEngine.stop()
-        }
-    }
 
     BackHandler(enabled = fullscreen && showKb) {
         showKb = false
@@ -283,7 +240,6 @@ private fun ScreenMonitorView(
         if (!fullscreen) {
             showKb = false
         } else {
-            fsScaleMode = FsScaleMode.FIT
             showHud = true
             hudTick++
         }
@@ -332,17 +288,11 @@ private fun ScreenMonitorView(
             val boxWpx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val boxHpx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val containerRatio = boxWpx / boxHpx
-            val (dispWpx, dispHpx) = when {
-                fullscreen && fsScaleMode == FsScaleMode.FILL -> boxWpx to boxHpx
-                fullscreen && fsScaleMode == FsScaleMode.CROP -> {
-                    if (containerRatio > aspect) boxWpx to (boxWpx / aspect)
-                    else (boxHpx * aspect) to boxHpx
-                }
-                else -> {
-                    // Penuh proporsional: mentok atas-bawah penuh (di Landscape) & lebar mengikuti rasio asli tanpa gepeng/terpotong
-                    if (containerRatio > aspect) (boxHpx * aspect) to boxHpx
-                    else boxWpx to (boxWpx / aspect)
-                }
+            // Penuh proporsional: mentok atas-bawah penuh (Landscape) & lebar mengikuti rasio asli tanpa gepeng/terpotong
+            val (dispWpx, dispHpx) = if (containerRatio > aspect) {
+                (boxHpx * aspect) to boxHpx
+            } else {
+                boxWpx to (boxWpx / aspect)
             }
             val baseScaleX = dispWpx / boxWpx
             val baseScaleY = dispHpx / boxHpx
@@ -437,7 +387,7 @@ private fun ScreenMonitorView(
                         bitmap = f.image,
                         contentDescription = "Layar PC",
                         contentScale = ContentScale.FillBounds,
-                        filterQuality = if (scale > 1.02f || (fullscreen && fsScaleMode != FsScaleMode.FIT)) FilterQuality.Medium else FilterQuality.Low,
+                        filterQuality = if (scale > 1.02f) FilterQuality.Medium else FilterQuality.Low,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -474,7 +424,7 @@ private fun ScreenMonitorView(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(fullscreen, directTouch, fsGyro, gyroHoldMode, boxWpx, boxHpx, dispWpx, dispHpx) {
+                    .pointerInput(fullscreen, directTouch, boxWpx, boxHpx, dispWpx, dispHpx) {
                         val slop = viewConfiguration.touchSlop
                         val moveSlop = slop * 0.55f
                         var lastTapUp = 0L
@@ -508,9 +458,8 @@ private fun ScreenMonitorView(
                             val first = awaitFirstDown(requireUnconsumed = true)
                             val t0 = SystemClock.uptimeMillis()
                             val downPos = first.position
-                            val gyroActiveNow = fullscreen && fsGyro && !showKb
-                            val downNorm = if (fullscreen && directTouch && !gyroActiveNow) toVideoNorm(downPos) else null
-                            val dragCandidate = fullscreen && !directTouch && !gyroActiveNow && (t0 - lastTapUp) in 1L..299L
+                            val downNorm = if (fullscreen && directTouch) toVideoNorm(downPos) else null
+                            val dragCandidate = fullscreen && !directTouch && (t0 - lastTapUp) in 1L..299L
 
                             var maxPtr = 1
                             var moved = false
@@ -529,13 +478,11 @@ private fun ScreenMonitorView(
                             var sTotal = Offset.Zero
                             var lastAbsSendAt = 0L
                             var lastAbsNorm = downNorm
-                            if (fullscreen && !directTouch && !gyroActiveNow) pad.resetStroke()
-                            if (gyroActiveNow) fsGyroEngine.setClutchTouching(true)
+                            if (fullscreen && !directTouch) pad.resetStroke()
 
-                            var movedByGyro = false
                             try {
                                 while (true) {
-                                    val waitLong = fullscreen && directTouch && !gyroActiveNow && !moved && !longFired && maxPtr == 1 && downNorm != null
+                                    val waitLong = fullscreen && directTouch && !moved && !longFired && maxPtr == 1 && downNorm != null
                                     val event = if (waitLong) {
                                         val rem = (450L - (SystemClock.uptimeMillis() - t0)).coerceAtLeast(1L)
                                         val ev = withTimeoutOrNull(rem) { awaitPointerEvent() }
@@ -556,7 +503,6 @@ private fun ScreenMonitorView(
                                     if (cnt > maxPtr) maxPtr = cnt
 
                                     if (cnt >= 2) {
-                                        if (gyroActiveNow) fsGyroEngine.setScrollPaused(true)
                                         val c0 = if (twoFingerInit && ptr0Id != null) pressed.firstOrNull { it.id == ptr0Id } else null
                                         val c1 = if (twoFingerInit && ptr1Id != null) pressed.firstOrNull { it.id == ptr1Id } else null
                                         if (c0 == null || c1 == null) {
@@ -596,7 +542,7 @@ private fun ScreenMonitorView(
                                             }
                                         } else if (!scrolled && !zooming) {
                                             if (!directTouch && scale > 1.05f) {
-                                                // Mode Trackpad/Gyro saat sedang di-zoom: 2 jari menggeser / mengatur zoom viewport
+                                                // Mode Trackpad saat sedang di-zoom: 2 jari menggeser / mengatur zoom viewport
                                                 if (panDist > slop * 0.6f || spanDelta > slop * 0.6f) {
                                                     zooming = true
                                                     moved = true
@@ -610,7 +556,7 @@ private fun ScreenMonitorView(
                                                 } else if (panDist > slop) {
                                                     scrolled = true
                                                     moved = true
-                                                    if (directTouch && !gyroActiveNow) {
+                                                    if (directTouch) {
                                                         toVideoNorm(curCentroid)?.let { (nx, ny) ->
                                                             Core.conn.mouseAbs(nx, ny, "move")
                                                         }
@@ -640,13 +586,7 @@ private fun ScreenMonitorView(
                                             val p = pressed[0]
                                             val d = p.positionChange()
                                             total += d
-                                            if (gyroActiveNow) {
-                                                if (!moved && total.getDistance() > slop) moved = true
-                                                if (scale > 1.01f && d != Offset.Zero) {
-                                                    offset = clampOffset(offset + d, scale)
-                                                }
-                                                if (p.positionChanged()) p.consume()
-                                            } else if (!fullscreen) {
+                                            if (!fullscreen) {
                                                 if (!moved && total.getDistance() > slop) moved = true
                                                 if (scale > 1.01f && d != Offset.Zero) {
                                                     offset = clampOffset(offset + d, scale)
@@ -696,12 +636,7 @@ private fun ScreenMonitorView(
                                     }
                                 }
                             } finally {
-                                if (gyroActiveNow) {
-                                    movedByGyro = fsGyroEngine.movedSinceClutch
-                                    fsGyroEngine.setClutchTouching(false)
-                                    fsGyroEngine.setScrollPaused(false)
-                                }
-                                if (scrolled || (fullscreen && !directTouch && !gyroActiveNow)) {
+                                if (scrolled || (fullscreen && !directTouch)) {
                                     pad.flush(force = true)
                                     pad.resetStroke()
                                 }
@@ -727,18 +662,11 @@ private fun ScreenMonitorView(
                                         if (next) hudTick++
                                     }
                                     maxPtr == 2 && !moved && !scrolled && !zooming && dur < 300L -> {
-                                        if (gyroActiveNow) fsGyroEngine.freezeForTap(135L)
                                         pad.click("right")
                                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
                                     maxPtr == 1 && !moved && !padDragging && !absDragging && !longFired && dur < 280L -> {
-                                        if (gyroActiveNow) {
-                                            if (!gyroHoldMode || !movedByGyro) {
-                                                fsGyroEngine.freezeForTap(if (gyroHoldMode) 100L else 135L)
-                                                pad.click("left")
-                                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
-                                        } else if (!directTouch) {
+                                        if (!directTouch) {
                                             pad.click("left")
                                             lastTapUp = SystemClock.uptimeMillis()
                                         } else if (downNorm != null) {
@@ -806,19 +734,15 @@ private fun ScreenMonitorView(
                         horizontalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Mode: Pad vs Sentuh (mematikan Gyro bila sedang aktif)
+                        // Mode: Pad vs Sentuh
                         Row(
                             Modifier
                                 .height(pillH)
                                 .clip(RoundedCornerShape(pillRad))
-                                .background(if (!fsGyro && directTouch) Accent else Surf2)
+                                .background(if (directTouch) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (fsGyro) {
-                                        fsGyro = false
-                                    } else {
-                                        directTouch = !directTouch
-                                    }
+                                    directTouch = !directTouch
                                     hudTick++
                                     Core.toasts.tryEmit(if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad")
                                 }
@@ -834,7 +758,7 @@ private fun ScreenMonitorView(
                             )
                             Text(
                                 if (landscape) {
-                                    if (directTouch) "Sentuh" else "Pad"
+                                    if (directTouch) "Mode: Sentuh" else "Mode: Pad"
                                 } else {
                                     if (directTouch) "Sentuh" else "Pad"
                                 },
@@ -843,55 +767,6 @@ private fun ScreenMonitorView(
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
-                        }
-                        // Gyro Pointer di Fullscreen
-                        if (hasGyro) {
-                            Row(
-                                Modifier
-                                    .height(pillH)
-                                    .clip(RoundedCornerShape(pillRad))
-                                    .background(if (fsGyro) Accent else Surf2)
-                                    .clickable {
-                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        fsGyro = !fsGyro
-                                        hudTick++
-                                        Core.toasts.tryEmit(if (fsGyro) "Gyro Pointer aktif" else "Gyro Pointer dimatikan")
-                                    }
-                                    .padding(horizontal = if (landscape) pillPad else 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.ControlCamera,
-                                    contentDescription = if (fsGyro) "Matikan Gyro" else "Aktifkan Gyro",
-                                    tint = Ink,
-                                    modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
-                                )
-                                if (landscape) {
-                                    Text("Gyro", color = Ink, fontSize = pillFs, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                }
-                            }
-                            if (fsGyro) {
-                                Box(
-                                    Modifier
-                                        .size(pillH)
-                                        .clip(RoundedCornerShape(pillRad))
-                                        .background(Surf2)
-                                        .clickable {
-                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            fsGyroEngine.recenter()
-                                            hudTick++
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        Icons.Default.CenterFocusStrong,
-                                        contentDescription = "Tengah layar",
-                                        tint = Ink,
-                                        modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
-                                    )
-                                }
-                            }
                         }
                         // Keyboard
                         Row(
@@ -941,40 +816,6 @@ private fun ScreenMonitorView(
                             ) {
                                 Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(15.dp))
                                 Text("${"%.1f".format(scale)}×", color = Ink, fontSize = if (landscape) 13.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            }
-                        }
-                        Row(
-                            Modifier
-                                .height(pillH)
-                                .clip(RoundedCornerShape(pillRad))
-                                .background(if (fsScaleMode != FsScaleMode.FIT) Accent else Surf2)
-                                .clickable {
-                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val next = fsScaleMode.next()
-                                    fsScaleMode = next
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                    hudTick++
-                                    Core.toasts.tryEmit(next.toast)
-                                }
-                                .padding(horizontal = if (landscape) pillPad else 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.AspectRatio,
-                                contentDescription = fsScaleMode.toast,
-                                tint = Ink,
-                                modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
-                            )
-                            if (landscape) {
-                                Text(
-                                    fsScaleMode.label,
-                                    color = Ink,
-                                    fontSize = pillFs,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
                             }
                         }
                         if (onToggleOrientation != null) {
@@ -1107,6 +948,7 @@ private fun ScreenMonitorView(
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     Core.padKb.value = false
+                                    Core.padGyro.value = false
                                     Core.screenFullscreen.value = true
                                 },
                             contentAlignment = Alignment.Center,
@@ -1312,26 +1154,12 @@ private fun MainScreen() {
             }
         }
     }
-    val fsGyroLocked = fullscreen && Core.padGyro.value
-    var lastFsTargetPortrait by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(fullscreen) {
-        if (!fullscreen) lastFsTargetPortrait = null
-    }
-    LaunchedEffect(context, fullscreen, fsPortrait, fsGyroLocked) {
+    LaunchedEffect(context, fullscreen, fsPortrait) {
         if (fullscreen) {
-            val act = context.findActivity() ?: return@LaunchedEffect
-            val orientationChanged = lastFsTargetPortrait != fsPortrait
-            lastFsTargetPortrait = fsPortrait
-            if (!fsGyroLocked || orientationChanged) {
-                act.requestedOrientation = if (fsPortrait) {
-                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                } else {
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                }
-            }
-            if (fsGyroLocked) {
-                if (orientationChanged) delay(350L)
-                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            context.findActivity()?.requestedOrientation = if (fsPortrait) {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
         }
     }
