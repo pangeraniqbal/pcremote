@@ -138,9 +138,10 @@ private fun AppIconBadge(app: AppItem, size: Dp = 46.dp, fontSize: TextUnit = 18
         }
     }
     val rad = if (size <= 38.dp) 10.dp else 13.dp
-    if (bmp != null) {
+    val img = bmp
+    if (img != null) {
         Image(
-            bitmap = bmp,
+            bitmap = img,
             contentDescription = app.name,
             modifier = Modifier.size(size).clip(RoundedCornerShape(rad)),
             contentScale = ContentScale.Fit,
