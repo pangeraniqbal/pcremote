@@ -670,7 +670,7 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v22.4")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v22.5")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1160,6 +1160,16 @@ class ConnectionManager(
 
     fun supportsSubPixel(): Boolean = curUdpSid != 0
 
+    /** Cek apakah server Windows >= v22.5 sehingga mendukung jalur linear 1:1 bebas akselerasi Windows (kind=3). */
+    fun supportsLinearMouse(): Boolean {
+        val v = serverVer.value.trim()
+        if (v.isEmpty()) return false
+        val parts = v.split('.')
+        val maj = parts.getOrNull(0)?.toIntOrNull() ?: return false
+        val min = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        return maj > 22 || (maj == 22 && min >= 5)
+    }
+
     /** Kirim delta kursor (presisi 0.25 px) via UDP fast-path bila siap, fallback WebSocket off-UI-thread. */
     fun mouseMove(dx4: Int, dy4: Int) {
         if (dx4 == 0 && dy4 == 0) return
@@ -1172,6 +1182,31 @@ class ConnectionManager(
                     put("dy4", dy4)
                     put("dx", dx4 / 4)
                     put("dy", dy4 / 4)
+                }
+            }
+        }
+    }
+
+    /**
+     * Kirim delta kursor 1:1 piksel linear (bebas Enhance Pointer Precision & nol lag smoother di Windows >= v22.5),
+     * otomatis fallback ke mouseMove biasa untuk server Windows versi lama.
+     */
+    fun mouseMoveLinear(dx4: Int, dy4: Int) {
+        if (dx4 == 0 && dy4 == 0) return
+        if (!supportsLinearMouse()) {
+            mouseMove(dx4, dy4)
+            return
+        }
+        if (udpReady) {
+            udpExec.execute { sendUdpRaw(3, dx4, dy4) }
+        } else {
+            udpExec.execute {
+                send("mouse.move") {
+                    put("dx4", dx4)
+                    put("dy4", dy4)
+                    put("dx", dx4 / 4)
+                    put("dy", dy4 / 4)
+                    put("lin", true)
                 }
             }
         }

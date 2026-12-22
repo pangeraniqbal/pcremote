@@ -86,7 +86,7 @@ fun SettingsPage(onBack: () -> Unit) {
     val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
     val gyroSens by Core.store.gyroSens.collectAsStateWithLifecycle(initialValue = 1.2f)
-    val gyroHold by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = false)
+    val gyroHold by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = true)
     val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
 
     var savedHost by remember { mutableStateOf("") }
@@ -353,16 +353,16 @@ fun SettingsPage(onBack: () -> Unit) {
                     ) {
                         Text("Mode Gyro pointer", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         V2SegmentedControl(
-                            options = listOf("Toggle aktif", "Tahan bidik"),
-                            selectedIndex = if (gyroHold) 1 else 0,
-                            onSelect = { idx -> scope.launch { Core.store.setGyro(gyroSens, idx == 1) } },
+                            options = listOf("Tahan bidik", "Toggle aktif"),
+                            selectedIndex = if (gyroHold) 0 else 1,
+                            onSelect = { idx -> scope.launch { Core.store.setGyro(gyroSens, idx == 0) } },
                             height = 38.dp,
                             trackBg = Bg,
                             fontSize = 13.sp,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
-                            if (gyroHold) "Kursor bergerak hanya saat area pad ditahan" else "Aktif terus · tahan area pad untuk jeda sementara",
+                            if (gyroHold) "Tahan area pad untuk membidik · ketuk = klik kiri" else "Aktif terus · tahan area pad untuk jeda sementara",
                             color = Muted,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -415,7 +415,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Versi", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("PC Remote v22.4", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("PC Remote v22.5", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

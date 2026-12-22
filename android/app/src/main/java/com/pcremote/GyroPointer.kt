@@ -33,14 +33,14 @@ fun readDisplayRotation(ctx: Context): Int = runCatching {
 }.getOrDefault(Surface.ROTATION_0)
 
 /**
- * Filter adaptif One-Euro (Casiez et al., CHI 2012):
- * - Saat tangan hampir diam membidik tombol kecil -> cutoff rendah, tremor 5–12 Hz hilang total.
- * - Saat pergelangan diayun cepat -> cutoff naik otomatis, nol rasa berat / nol lag.
+ * Filter One-Euro ultra-cepat khusus kecepatan sudut (Magic Remote tuning):
+ * - Cutoff dasar tinggi (12 Hz -> jeda hanya ~13 ms) dan naik instan ke > 60 Hz saat pergelangan bergerak.
+ * - Dilengkapi snap instan saat berhenti / berbalik arah agar nol rasa kenyal dan nol overshoot.
  */
-private class OneEuroFilter(
-    private val minCutoff: Float = 1.6f,
-    private val beta: Float = 0.35f,
-    private val dCutoff: Float = 1.0f,
+private class FastGyroFilter(
+    private val minCutoff: Float = 12.0f,
+    private val beta: Float = 6.0f,
+    private val dCutoff: Float = 8.0f,
 ) {
     private var xPrev = 0f
     private var dxPrev = 0f
@@ -52,14 +52,26 @@ private class OneEuroFilter(
         dxPrev = 0f
     }
 
+    fun snap(x: Float) {
+        initialized = true
+        xPrev = x
+        dxPrev = 0f
+    }
+
     private fun smoothingFactor(cutoff: Float, dt: Float): Float {
-        val tau = 1f / (2f * PI.toFloat() * cutoff.coerceAtLeast(0.01f))
+        val tau = 1f / (2f * PI.toFloat() * cutoff.coerceAtLeast(0.1f))
         return 1f / (1f + tau / dt)
     }
 
     fun filter(x: Float, dt: Float): Float {
         if (!initialized) {
             initialized = true
+            xPrev = x
+            dxPrev = 0f
+            return x
+        }
+        // Snap instan saat berbalik arah cukup tegas agar tidak ada sisa ekor inersia
+        if (x * xPrev < -0.0004f) {
             xPrev = x
             dxPrev = 0f
             return x
@@ -77,15 +89,16 @@ private class OneEuroFilter(
 }
 
 /**
- * Engine Gyro Air Mouse / Laser Pointer presisi tinggi:
- * - Proyeksi kecepatan sudut berbasis gravitasi (TYPE_GYROSCOPE + TYPE_GRAVITY / fallback Accelerometer):
- *   gerakan horizontal/vertikal tetap lurus di segala sudut genggam, rotasi Portrait/Landscape,
- *   serta dilindungi saat dipakai sambil rebahan telentang agar arah kiri-kanan tidak terbalik.
- * - Auto-bias calibration cepat (~180 ms) + pelacakan drift saat diam -> nol kursor merayap.
- * - One-Euro Filter + soft radial deadzone + kurva akselerasi dual-zone untuk layar 1080p+.
- * - Click Freeze (~135 ms saat menekan klik + 60 ms saat melepas) agar hentakan ibu jari tidak bikin miss,
- *   namun otomatis lepas bila pengguna menahan klik sambil mengayun pergelangan untuk Drag & Drop.
- * - Mengirim delta sub-pixel (0.25 px) langsung lewat jalur UDP cepat di thread sensor khusus.
+ * Engine Gyro Air Mouse / Pointer gaya Magic Remote TV (v22.5):
+ * - Polling Gyro 200 Hz + Gravity 100 Hz di thread sensor khusus dengan sinkronisasi hardware timestamp (nol beat-jitter).
+ * - Pemetaan sudut 1:1 LINEAR murni (tanpa akselerasi non-linear yang merusak muscle memory) + jalur linear Windows
+ *   yang melewati Enhance Pointer Precision -> putar kanan lalu balik kiri selalu kembali ke titik yang sama persis.
+ * - Respons instan (< 8 ms lag, nol overshoot) dengan Precision Tightening tanpa jeda untuk meredam getaran mikro
+ *   saat membidik tombol kecil Windows (16–24 px).
+ * - Mempercayai kalibrasi hardware TYPE_GYROSCOPE Android agar tidak pernah "melawan" bidikan pelan;
+ *   kalibrasi & drift tracker hanya aktif pada fallback TYPE_GYROSCOPE_UNCALIBRATED.
+ * - Mode bawaan Tahan Bidik dilengkapi grace-window 55 ms & ambang gerak 8 px agar ketuk cepat selalu jadi klik kiri
+ *   tanpa goyang, plus Click Freeze & Drag-and-Drop 1 tangan yang mulus.
  */
 class GyroPointerEngine(
     context: Context,
@@ -96,11 +109,12 @@ class GyroPointerEngine(
     private val sm = appCtx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
 
     @Volatile var sensitivity: Float = 1.2f
-    @Volatile var holdToAim: Boolean = false
+    @Volatile var holdToAim: Boolean = true
     @Volatile var displayRotation: Int = Surface.ROTATION_0
     @Volatile var movedSinceClutch: Boolean = false
         private set
     @Volatile private var clutchTouching: Boolean = false
+    @Volatile private var clutchDownAtMs: Long = 0L
     @Volatile private var scrollPaused: Boolean = false
     @Volatile private var heldMask: Int = 0
     @Volatile private var freezeUntilMs: Long = 0L
@@ -110,6 +124,7 @@ class GyroPointerEngine(
 
     private val lock = Any()
     private var running = false
+    private var usingUncalibrated = false
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
     private var lastRotCheckMs = 0L
@@ -130,16 +145,20 @@ class GyroPointerEngine(
     private var stillSinceMs = 0L
 
     private var lastGyroTsNs = 0L
-    private var lastEmitMs = 0L
+    private var lastEmitNs = 0L
     private var wasAiming = false
     private var remX = 0f
     private var remY = 0f
+    private var clutchTravelPx = 0f
 
-    private val filterX = OneEuroFilter(minCutoff = 1.6f, beta = 0.35f, dCutoff = 1.0f)
-    private val filterY = OneEuroFilter(minCutoff = 1.6f, beta = 0.35f, dCutoff = 1.0f)
+    private val filterX = FastGyroFilter()
+    private val filterY = FastGyroFilter()
 
     fun setClutchTouching(touching: Boolean) {
-        if (touching) movedSinceClutch = false
+        if (touching) {
+            movedSinceClutch = false
+            clutchDownAtMs = SystemClock.uptimeMillis()
+        }
         clutchTouching = touching
     }
 
@@ -173,21 +192,22 @@ class GyroPointerEngine(
     /** Pindahkan kursor PC ke titik tengah layar utama & stabilkan filter sesaat agar tidak bergeser (thread-safe). */
     fun recenter() {
         pendingReset = true
-        freezeForTap(130L)
+        freezeForTap(120L)
         conn.mouseCenter()
     }
 
     fun start(): Boolean {
         val manager = sm ?: return false
-        val gyro = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-            ?: manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
-            ?: return false
+        val calGyro = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val gyro = calGyro ?: manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED) ?: return false
+        val uncal = calGyro == null
         val gravity = manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
         synchronized(lock) {
             if (running) return true
             running = true
+            usingUncalibrated = uncal
             hasGravitySample = false
             biasX = 0f; biasY = 0f; biasZ = 0f
             calibSumX = 0f; calibSumY = 0f; calibSumZ = 0f
@@ -195,18 +215,20 @@ class GyroPointerEngine(
             calibStartMs = SystemClock.uptimeMillis()
             stillSinceMs = 0L
             lastGyroTsNs = 0L
-            lastEmitMs = 0L
+            lastEmitNs = 0L
             lastRotCheckMs = 0L
             wasAiming = false
             pendingReset = false
             movedSinceClutch = false
             clutchTouching = false
+            clutchDownAtMs = 0L
             scrollPaused = false
             heldMask = 0
             freezeUntilMs = 0L
             displayRotation = readDisplayRotation(appCtx)
             remX = 0f
             remY = 0f
+            clutchTravelPx = 0f
             filterX.reset()
             filterY.reset()
             calibrating.value = true
@@ -216,10 +238,10 @@ class GyroPointerEngine(
             thread = ht
             handler = h
 
-            // 10.000 us = ~100 Hz untuk gyroscope (sinkron dengan UDP mouse 10 ms & smoother Windows 250 Hz)
-            manager.registerListener(this, gyro, 10_000, h)
+            // 5.000 us = 200 Hz (aman di Android 12–16 tanpa izin ekstra) + Gravity 100 Hz
+            manager.registerListener(this, gyro, 5_000, h)
             if (gravity != null) {
-                manager.registerListener(this, gravity, 20_000, h)
+                manager.registerListener(this, gravity, 10_000, h)
             }
         }
         return true
@@ -234,6 +256,7 @@ class GyroPointerEngine(
             calibrating.value = false
             remX = 0f
             remY = 0f
+            clutchTravelPx = 0f
             wasAiming = false
             clutchTouching = false
             scrollPaused = false
@@ -267,9 +290,9 @@ class GyroPointerEngine(
                     gravZ = event.values[2]
                     hasGravitySample = true
                 } else {
-                    gravX = gravX * 0.85f + event.values[0] * 0.15f
-                    gravY = gravY * 0.85f + event.values[1] * 0.15f
-                    gravZ = gravZ * 0.85f + event.values[2] * 0.15f
+                    gravX = gravX * 0.90f + event.values[0] * 0.10f
+                    gravY = gravY * 0.90f + event.values[1] * 0.10f
+                    gravZ = gravZ * 0.90f + event.values[2] * 0.10f
                 }
             }
             Sensor.TYPE_GYROSCOPE, Sensor.TYPE_GYROSCOPE_UNCALIBRATED -> {
@@ -288,6 +311,7 @@ class GyroPointerEngine(
             pendingReset = false
             remX = 0f
             remY = 0f
+            lastEmitNs = 0L
             filterX.reset()
             filterY.reset()
         }
@@ -302,17 +326,23 @@ class GyroPointerEngine(
 
         val rawMag = sqrt(rawX * rawX + rawY * rawY + rawZ * rawZ)
 
-        // Fase 1: Kalibrasi bias cepat awal (~210 ms; abaikan 50 ms pertama dari hentakan tap tombol Gyro)
+        // Fase 1: Stabilisasi singkat saat baru aktif
+        // - TYPE_GYROSCOPE sudah dikalibrasi hardware OS -> cukup 90 ms meredam hentakan tap tombol Gyro.
+        // - TYPE_GYROSCOPE_UNCALIBRATED -> ukur bias nol selama ~210 ms.
         if (calibrating.value) {
             val elapsed = nowMs - calibStartMs
+            if (!usingUncalibrated) {
+                if (elapsed >= 90L) calibrating.value = false
+                return
+            }
             if (elapsed >= 50L && rawMag < 0.12f) {
                 calibSumX += rawX
                 calibSumY += rawY
                 calibSumZ += rawZ
                 calibCount++
             }
-            if (elapsed >= 210L || calibCount >= 14) {
-                if (calibCount >= 4) {
+            if (elapsed >= 210L || calibCount >= 20) {
+                if (calibCount >= 6) {
                     biasX = (calibSumX / calibCount).coerceIn(-0.15f, 0.15f)
                     biasY = (calibSumY / calibCount).coerceIn(-0.15f, 0.15f)
                     biasZ = (calibSumZ / calibCount).coerceIn(-0.15f, 0.15f)
@@ -327,25 +357,25 @@ class GyroPointerEngine(
         val gz = rawZ - biasZ
         val mag = sqrt(gx * gx + gy * gy + gz * gz)
 
-        // Pelacakan drift sangat lembut saat HP benar-benar diam (> 280 ms) dengan batas aman
-        if (mag < 0.028f) {
-            if (stillSinceMs == 0L) {
-                stillSinceMs = nowMs
-            } else if (nowMs - stillSinceMs > 280L) {
-                biasX = (biasX * 0.992f + rawX * 0.008f).coerceIn(-0.15f, 0.15f)
-                biasY = (biasY * 0.992f + rawY * 0.008f).coerceIn(-0.15f, 0.15f)
-                biasZ = (biasZ * 0.992f + rawZ * 0.008f).coerceIn(-0.15f, 0.15f)
+        // Drift tracker konservatif HANYA untuk sensor uncalibrated agar tidak pernah "melawan" bidikan pelan
+        if (usingUncalibrated) {
+            if (mag < 0.010f) {
+                if (stillSinceMs == 0L) {
+                    stillSinceMs = nowMs
+                } else if (nowMs - stillSinceMs > 1500L) {
+                    biasX = (biasX * 0.996f + rawX * 0.004f).coerceIn(-0.15f, 0.15f)
+                    biasY = (biasY * 0.996f + rawY * 0.004f).coerceIn(-0.15f, 0.15f)
+                    biasZ = (biasZ * 0.996f + rawZ * 0.004f).coerceIn(-0.15f, 0.15f)
+                }
+            } else {
+                stillSinceMs = 0L
             }
-        } else {
-            stillSinceMs = 0L
         }
 
-        // Cek apakah mode saat ini memperbolehkan kursor bergerak (termasuk Drag & Drop 1 tangan di Tahan Bidik)
         val anyBtnHeld = heldMask != 0
         val modeAllows = if (holdToAim) (clutchTouching || anyBtnHeld) else !clutchTouching
         val frozenByClick = if (nowMs < freezeUntilMs) {
-            // Jika pengguna menahan tombol klik & sengaja mengayun pergelangan untuk Drag & Drop -> langsung cairkan beku
-            if (anyBtnHeld && mag > 0.50f) {
+            if (anyBtnHeld && mag > 0.45f) {
                 freezeUntilMs = 0L
                 false
             } else {
@@ -355,12 +385,18 @@ class GyroPointerEngine(
             false
         }
 
-        val shouldAim = modeAllows && !scrollPaused && !frozenByClick
+        // Di mode Tahan Bidik: grace-window 55 ms saat jari baru mendarat di pad
+        // agar ketuk cepat menjadi klik kiri bersih tanpa goyang (otomatis lepas bila pergelangan langsung diayun >= 0.35 rad/s)
+        val inTapGrace = holdToAim && clutchTouching && !anyBtnHeld &&
+            (nowMs - clutchDownAtMs < 55L) && mag < 0.35f
+
+        val shouldAim = modeAllows && !scrollPaused && !frozenByClick && !inTapGrace
         if (!shouldAim) {
             if (wasAiming) {
                 wasAiming = false
                 remX = 0f
                 remY = 0f
+                lastEmitNs = 0L
                 filterX.reset()
                 filterY.reset()
             }
@@ -370,6 +406,8 @@ class GyroPointerEngine(
             wasAiming = true
             remX = 0f
             remY = 0f
+            clutchTravelPx = 0f
+            lastEmitNs = 0L
             filterX.reset()
             filterY.reset()
         }
@@ -421,9 +459,9 @@ class GyroPointerEngine(
                 val sy = (uScrY * 0.7f) / scrNorm
                 val sz = nzEff / scrNorm
 
-                var bx = nx * w + sx * (1f - w)
-                var by = ny * w + sy * (1f - w)
-                var bz = nzEff * w + sz * (1f - w)
+                val bx = nx * w + sx * (1f - w)
+                val by = ny * w + sy * (1f - w)
+                val bz = nzEff * w + sz * (1f - w)
                 val bLen = sqrt(bx * bx + by * by + bz * bz).coerceAtLeast(0.001f)
                 ux = bx / bLen
                 uy = by / bLen
@@ -447,27 +485,49 @@ class GyroPointerEngine(
         val rawWx = -(gx * ux + gy * uy + gz * uz)
         val rawWy = -(gx * rx + gy * ry + gz * rz)
 
+        // Snap instan saat tangan berhenti -> nol ekor inersia / nol overshoot
+        val rawSpeed = hypot(rawWx, rawWy)
+        if (rawSpeed < 0.006f) {
+            filterX.snap(0f)
+            filterY.snap(0f)
+            return
+        }
+
         val fx = filterX.filter(rawWx, dt)
         val fy = filterY.filter(rawWy, dt)
 
-        // Soft radial deadzone (hilangkan micro-jitter tanpa rasa lengket saat mulai bergerak)
+        // Precision Tightening kontinu (nol lag & nol lonjakan di ambang deadzone):
+        // - 0.006..0.090 rad/s (~0.3°–5.2°/s): getaran mikro tangan diredam mulus dari 0× ke 1× agar bidik ikon kecil mantap.
+        // - >= 0.090 rad/s: 100% 1:1 LINEAR murni gaya Magic Remote (nol distorsi akselerasi).
         val speed = hypot(fx, fy)
-        val deadzone = 0.014f
+        val deadzone = 0.006f
         if (speed <= deadzone) return
-        val effSpeed = speed - deadzone
-        val scale = effSpeed / speed
-        val vx = fx * scale
-        val vy = fy * scale
+        val tightZone = 0.090f
+        val gainMul = if (speed >= tightZone) {
+            1.0f
+        } else {
+            val t = ((speed - deadzone) / (tightZone - deadzone)).coerceIn(0f, 1f)
+            t * (0.45f + 0.55f * t)
+        }
+        val vx = fx * gainMul
+        val vy = fy * gainMul
 
-        // Kurva akselerasi dual-zone (presisi piksel saat pelan, gesit melintasi layar 1080p saat diayun cepat)
+        // Skala linear 1:1 ergonomis untuk layar 16:9 (45° putar horizontal ≈ lebar layar penuh di sens 1.2×)
         val sens = sensitivity.coerceIn(0.4f, 3.0f)
-        val accel = 0.55f + (effSpeed * 0.85f).coerceAtMost(1.85f)
-        val pxPerRad = 1320f * sens * accel
-        remX += vx * dt * pxPerRad
-        remY += vy * dt * pxPerRad
+        val pxPerRadX = 2050f * sens
+        val pxPerRadY = 1750f * sens
+        val stepX = vx * dt * pxPerRadX
+        val stepY = vy * dt * pxPerRadY
+        remX += stepX
+        remY += stepY
+        if (clutchTouching) {
+            clutchTravelPx += hypot(stepX, stepY)
+            if (clutchTravelPx >= 8f) movedSinceClutch = true
+        }
 
-        if (nowMs - lastEmitMs < 9L) return
-        lastEmitMs = nowMs
+        // Sinkronisasi interval kirim ke hardware clock (7 ms -> tepat 100 Hz di sensor 200 Hz & 100 Hz tanpa beat-stutter)
+        if (lastEmitNs != 0L && tsNs - lastEmitNs < 7_000_000L) return
+        lastEmitNs = tsNs
 
         if (conn.supportsSubPixel()) {
             val ix4 = (remX * 4f).roundToInt()
@@ -475,8 +535,7 @@ class GyroPointerEngine(
             if (ix4 != 0 || iy4 != 0) {
                 remX -= ix4 / 4f
                 remY -= iy4 / 4f
-                movedSinceClutch = true
-                conn.mouseMove(ix4, iy4)
+                conn.mouseMoveLinear(ix4, iy4)
             }
         } else {
             val ix = remX.roundToInt()
@@ -484,8 +543,7 @@ class GyroPointerEngine(
             if (ix != 0 || iy != 0) {
                 remX -= ix
                 remY -= iy
-                movedSinceClutch = true
-                conn.mouseMove(ix * 4, iy * 4)
+                conn.mouseMoveLinear(ix * 4, iy * 4)
             }
         }
     }

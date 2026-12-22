@@ -113,7 +113,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "22.4";
+    public const string AppVersion = "22.5";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -928,10 +928,17 @@ sealed class RemoteServer : IDisposable
                 break;
             case "mouse.move":
                 Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
+                bool lin = J.Bool(r, "lin");
                 if (r.TryGetProperty("dx4", out _) || r.TryGetProperty("dy4", out _))
-                    Input.Move(J.Int(r, "dx4") / 4.0, J.Int(r, "dy4") / 4.0);
+                {
+                    if (lin) Input.MoveLinear(J.Int(r, "dx4") / 4.0, J.Int(r, "dy4") / 4.0);
+                    else Input.Move(J.Int(r, "dx4") / 4.0, J.Int(r, "dy4") / 4.0);
+                }
                 else
-                    Input.Move(J.Int(r, "dx"), J.Int(r, "dy"));
+                {
+                    if (lin) Input.MoveLinear(J.Int(r, "dx"), J.Int(r, "dy"));
+                    else Input.Move(J.Int(r, "dx"), J.Int(r, "dy"));
+                }
                 break;
             case "mouse.btn":
             {
@@ -1435,6 +1442,7 @@ sealed class RemoteServer : IDisposable
 
         if (kind == 1) Input.Move(dx / 4.0, dy / 4.0);
         else if (kind == 2) Input.Scroll(dx, dy);
+        else if (kind == 3) Input.MoveLinear(dx / 4.0, dy / 4.0);
     }
 
     async Task DiscoveryLoop()

@@ -217,7 +217,7 @@ class Store(private val ctx: Context) {
     }
 
     val gyroSens: Flow<Float> = ctx.ds.data.map { (it[K.GYRO_SENS] ?: 1.2f).coerceIn(0.4f, 3.0f) }
-    val gyroHoldMode: Flow<Boolean> = ctx.ds.data.map { it[K.GYRO_HOLD] ?: false } // false = Toggle aktif (default), true = Tahan bidik
+    val gyroHoldMode: Flow<Boolean> = ctx.ds.data.map { it[K.GYRO_HOLD] ?: true } // true = Tahan bidik (default), false = Toggle aktif
     suspend fun setGyro(sens: Float, holdMode: Boolean) {
         ctx.ds.edit {
             it[K.GYRO_SENS] = sens.coerceIn(0.4f, 3.0f)
@@ -296,7 +296,7 @@ class Store(private val ctx: Context) {
         val sens = prefs[K.SENS] ?: 1.4f
         val natural = prefs[K.NATURAL] ?: true
         val gyroSens = (prefs[K.GYRO_SENS] ?: 1.2f).coerceIn(0.4f, 3.0f)
-        val gyroHold = prefs[K.GYRO_HOLD] ?: false
+        val gyroHold = prefs[K.GYRO_HOLD] ?: true
         val mode = StreamMode.fromKey(prefs[K.STREAM_MODE])
 
         val soundIds = LinkedHashSet<String>()
@@ -403,7 +403,7 @@ class Store(private val ctx: Context) {
                 setPad(sens, nat)
                 if (p.has("gyroSens") || p.has("gyroHold")) {
                     val gs = p.optDouble("gyroSens", 1.2).toFloat().coerceIn(0.4f, 3.0f)
-                    val gh = p.optBoolean("gyroHold", false)
+                    val gh = p.optBoolean("gyroHold", true)
                     setGyro(gs, gh)
                 }
             }

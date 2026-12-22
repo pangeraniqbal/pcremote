@@ -312,6 +312,9 @@ static class Input
     static readonly ManualResetEventSlim MoveWake = new(false);
     static double remX, remY;
     static double fracX, fracY;
+    static double linFracX, linFracY;
+    static int linPrevX, linPrevY, linTargetX, linTargetY;
+    static long linLastAt;
     static int moveThreadStarted;
 
     static void EnsureMoveThread()
@@ -346,8 +349,67 @@ static class Input
             iy = (int)Math.Round(ty);
             remX = 0; remY = 0;
             fracX = 0; fracY = 0;
+            linFracX = 0; linFracY = 0;
+            linLastAt = 0;
         }
         RawMove(ix, iy);
+    }
+
+    /// <summary>
+    /// Gerak kursor presisi 1:1 piksel tanpa kurva akselerasi bawaan Windows (Enhance Pointer Precision)
+    /// dan tanpa jeda smoother (khusus Gyro Pointer gaya Magic Remote), aman terhadap burst UDP Wi-Fi.
+    /// </summary>
+    public static void MoveLinear(double dx, double dy)
+    {
+        if (dx == 0 && dy == 0) return;
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        int vh = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+
+        bool hasPos = GetCursorPos(out var p);
+        int ix, iy, nx = 0, ny = 0;
+        lock (MoveGate)
+        {
+            remX = 0; remY = 0;
+            fracX = 0; fracY = 0;
+            linFracX += dx;
+            linFracY += dy;
+            ix = (int)Math.Truncate(linFracX);
+            iy = (int)Math.Truncate(linFracY);
+            linFracX -= ix;
+            linFracY -= iy;
+            if (ix == 0 && iy == 0) return;
+
+            if (hasPos)
+            {
+                long now = Environment.TickCount64;
+                // Jika 2 paket UDP tiba dalam <1 ms sebelum Windows RIT sempat memperbarui GetCursorPos,
+                // lanjutkan dari target terakhir agar delta burst tidak saling menimpa; namun bila mouse fisik
+                // ikut bergerak (p != linPrev), langsung pakai posisi kursor asli p.
+                bool ritPending = (now - linLastAt) <= 40 && p.X == linPrevX && p.Y == linPrevY;
+                int baseX = ritPending ? linTargetX : p.X;
+                int baseY = ritPending ? linTargetY : p.Y;
+                nx = Math.Clamp(baseX + ix, vx, vx + vw - 1);
+                ny = Math.Clamp(baseY + iy, vy, vy + vh - 1);
+                linPrevX = p.X;
+                linPrevY = p.Y;
+                linTargetX = nx;
+                linTargetY = ny;
+                linLastAt = now;
+            }
+        }
+        if (!hasPos)
+        {
+            RawMove(ix, iy);
+            return;
+        }
+
+        // Pemetaan ke pusat piksel (nx + 0.5) agar floor/round di Win32 selalu tepat 1:1 tanpa drift ±1 px
+        int ax = Math.Clamp((int)Math.Floor(((nx - vx) + 0.5) * 65536.0 / vw), 0, 65535);
+        int ay = Math.Clamp((int)Math.Floor(((ny - vy) + 0.5) * 65536.0 / vh), 0, 65535);
+        var inp = new[] { M(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay) };
+        if (SendInput(1, inp, Size) == 0) SetCursorPos(nx, ny);
     }
 
     public static void Move(double dx, double dy)

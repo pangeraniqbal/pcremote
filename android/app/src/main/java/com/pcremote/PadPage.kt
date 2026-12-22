@@ -267,7 +267,7 @@ fun PadPage() {
     val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
     val gyroSens by Core.store.gyroSens.collectAsStateWithLifecycle(initialValue = 1.2f)
-    val gyroHoldMode by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = false)
+    val gyroHoldMode by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = true)
     val density = LocalDensity.current.density
     val pad = remember { PadSender(c) }
     pad.sens = sens
@@ -355,11 +355,12 @@ fun PadPage() {
     val screenOn = isScreenActive()
 
     if (kb && !landscape && !screenOn) {
-        // Portrait tanpa tampil layar + Keyboard (Figma V2 785:3224):
-        // Trackpad tetap tampil di atas, diikuti InputBar, baris Klik + Mic + Keyboard biru, dan baris Modifiers.
+        // Portrait tanpa tampil layar + Keyboard:
+        // Touchpad di atas -> Klik kiri & Klik kanan persis di bawah touchpad -> Text field + Dikte + Keyboard biru -> Modifiers.
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val showPad = maxHeight >= 210.dp
             val kbState = rememberLiveKeyboardState(c)
+            val inputH = if (showPad) 44.dp else 38.dp
             Column(
                 Modifier
                     .fillMaxSize()
@@ -375,22 +376,28 @@ fun PadPage() {
                         stripWidth = 48.dp,
                     )
                 }
-                LiveInputBox(kbState, compact = !showPad, modifier = Modifier.fillMaxWidth())
                 Row(
                     Modifier.fillMaxWidth().height(if (showPad) 48.dp else 44.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = !showPad)
                     HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = !showPad)
-                    IconBox(Icons.Default.Mic, false, Modifier.width(48.dp).fillMaxHeight()) { startVoice() }
-                    IconBox(Icons.Default.Keyboard, true, Modifier.width(48.dp).fillMaxHeight()) { kb = false }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LiveInputBox(kbState, compact = !showPad, modifier = Modifier.weight(1f))
+                    IconBox(Icons.Default.Mic, false, Modifier.size(inputH)) { startVoice() }
+                    IconBox(Icons.Default.Keyboard, true, Modifier.size(inputH)) { kb = false }
                 }
                 LiveModifiersRow(kbState, compact = !showPad)
             }
         }
     } else if (kb) {
         // Portrait + Layar + Keyboard:
-        // InputRow (LiveInput + Mic + Keyboard biru), Clicks, Modifiers — pas di atas IME tanpa tumpang tindih!
+        // Klik kiri & Klik kanan di atas text field -> Text field + Dikte + Keyboard biru -> Modifiers.
         val kbState = rememberLiveKeyboardState(c)
         val tight = landscape
         val rowH = if (tight) 38.dp else 44.dp
@@ -403,6 +410,13 @@ fun PadPage() {
             verticalArrangement = Arrangement.spacedBy(if (tight) 6.dp else 10.dp),
         ) {
             Row(
+                Modifier.fillMaxWidth().height(rowH),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = tight)
+                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = tight)
+            }
+            Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -410,13 +424,6 @@ fun PadPage() {
                 LiveInputBox(kbState, compact = tight, modifier = Modifier.weight(1f))
                 IconBox(Icons.Default.Mic, false, Modifier.size(iconSz)) { startVoice() }
                 IconBox(Icons.Default.Keyboard, true, Modifier.size(iconSz)) { kb = false }
-            }
-            Row(
-                Modifier.fillMaxWidth().height(rowH),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = tight)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = tight)
             }
             LiveModifiersRow(kbState, compact = tight)
         }
@@ -542,7 +549,7 @@ private fun UnifiedTrackpadCard(
     stripWidth: Dp = 52.dp,
     showGyroControls: Boolean = false,
     gyroOn: Boolean = false,
-    gyroHoldMode: Boolean = false,
+    gyroHoldMode: Boolean = true,
     gyroCalibrating: Boolean = false,
     gyroEngine: GyroPointerEngine? = null,
     compactControls: Boolean = false,
@@ -876,9 +883,9 @@ private fun UnifiedTrackpadCard(
                                 }
                             }
                             val hintText = when {
-                                gyroCalibrating -> "Mengkalibrasi sensor…"
+                                gyroCalibrating -> "Menyiapkan sensor…"
                                 gyroHoldMode && clutchDown -> "Membidik aktif"
-                                gyroHoldMode -> if (compactBar) "Tahan untuk bidik" else "Tahan area ini untuk membidik"
+                                gyroHoldMode -> if (compactBar) "Tahan untuk bidik" else "Tahan untuk bidik · Ketuk = klik"
                                 clutchDown -> if (compactBar) "Dijeda" else "Dijeda · Lepas untuk lanjut"
                                 else -> if (compactBar) "Tahan untuk jeda" else "Arahkan HP · Tahan untuk jeda"
                             }
