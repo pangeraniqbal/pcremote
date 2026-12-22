@@ -8,6 +8,13 @@ sealed interface Conn {
     data class Unpaired(val reason: String?) : Conn
 }
 
+data class MediaSessionItem(
+    val id: String,
+    val app: String,
+    val title: String = "",
+    val playing: Boolean = false,
+)
+
 data class MediaInfo(
     val active: Boolean = false,
     val title: String = "",
@@ -18,6 +25,21 @@ data class MediaInfo(
     val dur: Double = 0.0,
     val canSeek: Boolean = false,
     val at: Long = 0L,            // SystemClock.elapsedRealtime() saat pesan diterima
+    val sessionId: String = "",
+    val artId: String = "",
+    val artB64: String = "",
+    val sessions: List<MediaSessionItem> = emptyList(),
+)
+
+data class AudioOutputItem(
+    val id: String,
+    val name: String,
+    val active: Boolean = false,
+)
+
+data class OpenWindowItem(
+    val proc: String,
+    val title: String = "",
 )
 
 data class AudioInfo(val vol: Int = 0, val muted: Boolean = false, val mic: String = "none")
@@ -42,19 +64,23 @@ data class MixerItem(
 data class AppItem(val id: String, val name: String, val icon: String = "", val folder: String = "")
 data class Hotkey(val label: String, val mods: List<String>, val key: String)
 data class Step(
-    val kind: String,                       // launch | url | cmd | key | text | sys | sound | delay
+    val kind: String,                       // launch|url|cmd|key|text|sys|sound|delay|mouse|window|wait|audio|clipboard|template|key_hold|file|macro|http
     val v: String = "",
     val name: String = "",
     val mods: List<String> = emptyList(),
     val key: String = "",
     val ms: Int = 1000,
+    val opt: String = "",
+    val x: Int = 0,
+    val y: Int = 0,
 )
 data class Macro(
     val id: String,
     val name: String,
     val steps: List<Step>,
     val folder: String = "",
-    val repeat: Int = 1,
+    val repeat: Int = 1,                    // 0 = loop terus (∞) sampai Stop, 1..99 = jumlah pengulangan
+    val stepDelayMs: Int = 100,             // jeda antar-langkah (0..2000 ms)
 )
 data class MacroProgress(
     val running: Boolean = false,

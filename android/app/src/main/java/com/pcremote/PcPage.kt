@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,13 +92,42 @@ fun PcPage() {
     val remSec = (sys.timerSec - elapsedSec).coerceAtLeast(0)
     val timerActive = remSec > 0 && sys.timerAction.isNotBlank()
     var timerMode by rememberSaveable { mutableStateOf("sleep") }
+    // Skala durasi pintar (1–15m per 1m, 20–60m per 5m, 75–360m per 15m) agar presisi & bebas pilih 1 menit – 6 jam
+    val timerSteps = remember {
+        buildList {
+            for (m in 1..15) add(m)
+            for (m in 20..60 step 5) add(m)
+            for (m in 75..360 step 15) add(m)
+        }
+    }
+    var timerStepIdx by rememberSaveable { mutableIntStateOf(17) } // default 30 menit (index 17)
+    val selectedMin = timerSteps[timerStepIdx.coerceIn(0, timerSteps.lastIndex)]
+    fun fmtMinLabel(m: Int): String = when {
+        m < 60 -> "${m}m"
+        m % 60 == 0 -> "${m / 60}j"
+        else -> "${m / 60}j ${m % 60}m"
+    }
 
     var confirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }  // aksi, judul, pesan
     var confirmWifiOff by remember { mutableStateOf(false) }
     var showMixer by rememberSaveable { mutableStateOf(false) }
 
     var bdrag by remember { mutableStateOf<Float?>(null) }
+    var bHoldUntil by remember { mutableLongStateOf(0L) }
     var lastBright by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(bHoldUntil) {
+        if (bHoldUntil > 0L) {
+            val wait = (bHoldUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (wait > 0L) delay(wait)
+            bdrag = null
+            bHoldUntil = 0L
+        }
+    }
+    val brightShown = if (bdrag != null && (SystemClock.elapsedRealtime() < bHoldUntil || bHoldUntil == 0L)) {
+        bdrag!!
+    } else {
+        sys.brightness.coerceIn(0, 100).toFloat()
+    }
 
     var vdrag by remember { mutableStateOf<Float?>(null) }
     var vHoldUntil by remember { mutableLongStateOf(0L) }
@@ -113,7 +143,7 @@ fun PcPage() {
     val volShown = if (vdrag != null && (SystemClock.elapsedRealtime() < vHoldUntil || vHoldUntil == 0L)) vdrag!! else a.vol.toFloat()
 
     val brightOk = sys.brightness >= 0
-    val displayBright = (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()).toInt()
+    val displayBright = brightShown.toInt()
     val wifiOn = sys.wifi == "on"
     val btOn = sys.bt == "on"
     val wide = isWideLayout()
@@ -149,9 +179,10 @@ fun PcPage() {
                     )
                 }
                 CleanSlider(
-                    value = if (brightOk) (bdrag ?: sys.brightness.coerceIn(0, 100).toFloat()) else 0f,
+                    value = if (brightOk) brightShown else 0f,
                     onValueChange = {
                         bdrag = it
+                        bHoldUntil = 0L
                         val t = SystemClock.elapsedRealtime()
                         if (t - lastBright > 90) {
                             lastBright = t
@@ -160,7 +191,7 @@ fun PcPage() {
                     },
                     onValueChangeFinished = {
                         bdrag?.let { c.setBrightness(it.toInt()) }
-                        bdrag = null
+                        bHoldUntil = SystemClock.elapsedRealtime() + 350L
                     },
                     valueRange = 0f..100f,
                     enabled = brightOk,
@@ -264,8 +295,17 @@ fun PcPage() {
         }
     }
 
-    // Kartu Timer otomatis V2
+    // Kartu Timer otomatis V2 (4 aksi: Kunci / Sleep / Restart / Matikan + slider bebas 1 mnt – 6 jam)
     val timerCard: @Composable (Boolean, Modifier) -> Unit = { tight, mod ->
+        val modeKeys = listOf("lock", "sleep", "restart", "shutdown")
+        val modeLabels = if (narrow) listOf("Kunci", "Sleep", "Reset", "Mati") else listOf("Kunci", "Sleep", "Restart", "Matikan")
+        val modeIdx = modeKeys.indexOf(timerMode).coerceAtLeast(0)
+        fun timerActionTitle(key: String): String = when (key) {
+            "lock" -> "Kunci"
+            "restart" -> "Restart"
+            "shutdown" -> "Shutdown"
+            else -> "Sleep"
+        }
         Column(
             mod
                 .fillMaxWidth()
@@ -284,7 +324,7 @@ fun PcPage() {
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (timerActive) {
-                    val actLabel = if (sys.timerAction == "shutdown") "Shutdown" else "Sleep"
+                    val actLabel = timerActionTitle(sys.timerAction)
                     Text(
                         "$actLabel · ${fmtTime(remSec.toDouble())}",
                         color = Good,
@@ -306,46 +346,54 @@ fun PcPage() {
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 } else {
-                    Text("Nonaktif", color = Muted, fontSize = if (narrow) 12.sp else 13.sp)
+                    Text(fmtMinLabel(selectedMin), color = AccentTint, fontSize = if (narrow) 12.5.sp else 13.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
             V2SegmentedControl(
-                options = listOf("Sleep", "Shutdown"),
-                selectedIndex = if (timerMode == "shutdown") 1 else 0,
-                onSelect = { idx -> timerMode = if (idx == 1) "shutdown" else "sleep" },
-                height = if (narrow) 38.dp else if (tight) 34.dp else 40.dp,
+                options = modeLabels,
+                selectedIndex = modeIdx,
+                onSelect = { idx -> timerMode = modeKeys[idx] },
+                height = if (narrow) 36.dp else if (tight) 34.dp else 38.dp,
                 trackBg = Bg,
-                fontSize = if (narrow) 13.sp else 13.5.sp,
+                fontSize = if (narrow) 11.5.sp else 12.5.sp,
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 7.dp)) {
-                listOf(15, 30, 60, 90, 120).forEach { min ->
-                    val (presetInt, presetScale) = rememberPressInteraction(0.92f)
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .scaleLayer(presetScale)
-                            .height(if (narrow) 40.dp else if (tight) 34.dp else 40.dp)
-                            .clip(RoundedCornerShape(if (narrow) 11.dp else 12.dp))
-                            .background(Surf2)
-                            .clickable(interactionSource = presetInt, indication = LocalIndication.current) {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                c.setPowerTimer(timerMode, min)
-                                val label = if (timerMode == "shutdown") "Shutdown" else "Sleep"
-                                Core.toasts.tryEmit("Timer $label: $min menit")
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "${min}m",
-                            color = Ink,
-                            fontSize = if (narrow) 12.5.sp else 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp),
+            ) {
+                CleanSlider(
+                    value = timerStepIdx.toFloat(),
+                    onValueChange = { timerStepIdx = it.toInt().coerceIn(0, timerSteps.lastIndex) },
+                    valueRange = 0f..timerSteps.lastIndex.toFloat(),
+                    slim = tight && !narrow,
+                    modifier = Modifier.weight(1f),
+                )
+                val (goInt, goScale) = rememberPressInteraction(0.94f)
+                Box(
+                    Modifier
+                        .scaleLayer(goScale)
+                        .height(if (narrow) 36.dp else if (tight) 34.dp else 38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Accent)
+                        .clickable(interactionSource = goInt, indication = LocalIndication.current) {
+                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            c.setPowerTimer(timerMode, selectedMin)
+                            Core.toasts.tryEmit("Timer ${timerActionTitle(timerMode)}: ${fmtMinLabel(selectedMin)}")
+                        }
+                        .padding(horizontal = if (narrow) 12.dp else 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (timerActive) "Ubah" else "Mulai",
+                        color = Ink,
+                        fontSize = if (narrow) 12.5.sp else 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
                 }
             }
         }

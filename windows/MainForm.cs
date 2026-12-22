@@ -276,6 +276,7 @@ sealed class MainForm : Form
     static readonly Color Good = Color.FromArgb(48, 209, 88);
     static readonly Color Danger = Color.FromArgb(255, 105, 97);
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string AdminTaskName = "PCRemoteAutoStart";
 
     readonly Config cfg = Config.Load();
     readonly PinGuard pin = new();
@@ -286,6 +287,8 @@ sealed class MainForm : Form
     readonly Label emptyTitle = new(), emptySub = new();
     readonly ListBox list = new();
     readonly ToggleSwitch auto = new();
+    readonly ToggleSwitch autoAdmin = new();
+    bool syncingAuto;
     readonly GroupedRowButton removeRow = new("Hapus perangkat") { CenterText = true, RightText = "" };
     readonly GroupedRowButton refreshNetRow = new("Refresh IP");
     readonly Font devNameFont = new("Segoe UI Semibold", 9.5f);
@@ -316,7 +319,7 @@ sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(412, 672);
+        ClientSize = new Size(412, 712);
         Font = new Font("Segoe UI", 9.5f);
         DoubleBuffered = true;
 
@@ -343,7 +346,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v22.8", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v23.0", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -484,7 +487,7 @@ sealed class MainForm : Form
         });
         AddRow(setHdr, 12);
 
-        var setCard = new RoundedPanel { Size = new Size(376, 174), FillColor = Panel, Radius = 16 };
+        var setCard = new RoundedPanel { Size = new Size(376, 214), FillColor = Panel, Radius = 16 };
 
         var autoRow = new Panel
         {
@@ -499,17 +502,108 @@ sealed class MainForm : Form
         };
         auto.Location = new Point(306, 7);
         auto.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        bool autoOn = IsAutoStart();
-        if (autoOn) SetAutoStart(true);
-        auto.Checked = autoOn;
-        auto.CheckedChanged += (_, _) => SetAutoStart(auto.Checked);
+
+        bool adminTaskOn = IsAdminAutoStart();
+        bool regAutoOn = IsAutoStart();
+        if (adminTaskOn && IsElevated())
+        {
+            // Sinkronkan path .exe terbaru secara diam-diam saat sudah berjalan sebagai Admin
+            TrySetAdminAutoStart(true, silent: true);
+            SetAutoStart(false);
+        }
+        else if (regAutoOn && !adminTaskOn)
+        {
+            SetAutoStart(true);
+        }
+
+        syncingAuto = true;
+        auto.Checked = adminTaskOn || regAutoOn;
+        autoAdmin.Checked = adminTaskOn;
+        syncingAuto = false;
+
+        auto.CheckedChanged += (_, _) =>
+        {
+            if (syncingAuto) return;
+            if (auto.Checked)
+            {
+                if (!autoAdmin.Checked) SetAutoStart(true);
+            }
+            else
+            {
+                SetAutoStart(false);
+                if (autoAdmin.Checked)
+                {
+                    if (TrySetAdminAutoStart(false))
+                    {
+                        syncingAuto = true;
+                        autoAdmin.Checked = false;
+                        syncingAuto = false;
+                    }
+                    else
+                    {
+                        // UAC dibatalkan saat hapus task Admin: kembalikan status toggle
+                        syncingAuto = true;
+                        auto.Checked = true;
+                        syncingAuto = false;
+                    }
+                }
+            }
+        };
         autoLbl.Click += (_, _) => auto.Checked = !auto.Checked;
         autoRow.Controls.AddRange(new Control[] { autoLbl, auto });
+
+        var autoAdminRow = new Panel
+        {
+            Location = new Point(6, 46), Size = new Size(364, 40),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            BackColor = Panel,
+        };
+        autoAdminRow.Paint += (_, pe) =>
+        {
+            using var pen = new Pen(Surf2, 1f);
+            pe.Graphics.DrawLine(pen, 16, 0, autoAdminRow.Width - 12, 0);
+        };
+        var autoAdminLbl = new Label
+        {
+            Text = "Mulai otomatis (Admin)", AutoSize = true, Location = new Point(10, 10),
+            ForeColor = Ink, BackColor = Panel, Font = new Font("Segoe UI", 9.5f), Cursor = Cursors.Hand,
+        };
+        autoAdmin.Location = new Point(306, 7);
+        autoAdmin.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        tip.SetToolTip(autoAdminRow, "Jalankan otomatis sebagai Administrator saat login (via Task Scheduler, tanpa pop-up UAC)");
+        tip.SetToolTip(autoAdminLbl, "Jalankan otomatis sebagai Administrator saat login (via Task Scheduler, tanpa pop-up UAC)");
+        autoAdmin.CheckedChanged += (_, _) =>
+        {
+            if (syncingAuto) return;
+            bool want = autoAdmin.Checked;
+            if (TrySetAdminAutoStart(want))
+            {
+                syncingAuto = true;
+                if (want)
+                {
+                    SetAutoStart(false); // cegah double start dari HKCU Run
+                    auto.Checked = true;
+                }
+                else if (auto.Checked)
+                {
+                    SetAutoStart(true); // kembali ke auto-start standar bila Mulai otomatis masih aktif
+                }
+                syncingAuto = false;
+            }
+            else
+            {
+                syncingAuto = true;
+                autoAdmin.Checked = !want;
+                syncingAuto = false;
+            }
+        };
+        autoAdminLbl.Click += (_, _) => autoAdmin.Checked = !autoAdmin.Checked;
+        autoAdminRow.Controls.AddRange(new Control[] { autoAdminLbl, autoAdmin });
 
         bool elevated = IsElevated();
         var adminRow = new GroupedRowButton("Mode Admin")
         {
-            Location = new Point(6, 46), Size = new Size(364, 40),
+            Location = new Point(6, 86), Size = new Size(364, 40),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
             RightText = elevated ? "Aktif ✓" : "›",
             RightTextColor = elevated ? Good : Muted,
@@ -517,22 +611,22 @@ sealed class MainForm : Form
         };
         tip.SetToolTip(adminRow, elevated
             ? "Berjalan sebagai Administrator (kursor & shortcut aktif di Task Manager / jendela Admin)"
-            : "Jalankan ulang sebagai Administrator agar kursor & shortcut bekerja di Task Manager / jendela Admin");
+            : "Jalankan ulang sekarang sebagai Administrator agar kursor & shortcut bekerja di Task Manager / jendela Admin");
         if (!elevated) adminRow.Click += (_, _) => RestartAsAdmin();
 
         var fwRow = new GroupedRowButton("Izinkan di Firewall")
         {
-            Location = new Point(6, 86), Size = new Size(364, 40),
+            Location = new Point(6, 126), Size = new Size(364, 40),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
         };
         fwRow.Click += (_, _) => AllowFirewall();
 
-        refreshNetRow.Location = new Point(6, 126);
+        refreshNetRow.Location = new Point(6, 166);
         refreshNetRow.Size = new Size(364, 40);
         refreshNetRow.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         refreshNetRow.Click += (_, _) => RefreshNetwork();
 
-        setCard.Controls.AddRange(new Control[] { autoRow, adminRow, fwRow, refreshNetRow });
+        setCard.Controls.AddRange(new Control[] { autoRow, autoAdminRow, adminRow, fwRow, refreshNetRow });
         AddRow(setCard, 6);
 
         Controls.Add(root);
@@ -571,7 +665,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "PC Remote v22.8";
+        tray.Text = "PC Remote v23.0";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -788,7 +882,7 @@ sealed class MainForm : Form
             ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Siap, menunggu HP";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v22.8";
+        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v23.0";
         trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 
@@ -882,6 +976,90 @@ sealed class MainForm : Form
             else k.DeleteValue("PCRemote", false);
         }
         catch { }
+    }
+
+    static bool IsAdminAutoStart()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Query /TN \"{AdminTaskName}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            if (p == null) return false;
+            p.WaitForExit(2000);
+            return p.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+
+    static bool TrySetAdminAutoStart(bool on, bool silent = false)
+    {
+        string? tmpXml = null;
+        try
+        {
+            string args;
+            if (on)
+            {
+                string? exe = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(exe)) return false;
+                string userId = System.Security.SecurityElement.Escape(WindowsIdentity.GetCurrent().Name) ?? "";
+                string escExe = System.Security.SecurityElement.Escape(exe) ?? exe;
+                string xml =
+                    "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                    "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                    "  <RegistrationInfo><Description>PC Remote Auto-Start (Administrator)</Description></RegistrationInfo>\r\n" +
+                    "  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + userId + "</UserId></LogonTrigger></Triggers>\r\n" +
+                    "  <Principals><Principal id=\"Author\"><UserId>" + userId + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n" +
+                    "  <Settings>\r\n" +
+                    "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n" +
+                    "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
+                    "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
+                    "    <AllowHardTerminate>false</AllowHardTerminate>\r\n" +
+                    "    <StartWhenAvailable>true</StartWhenAvailable>\r\n" +
+                    "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n" +
+                    "    <Priority>5</Priority>\r\n" +
+                    "  </Settings>\r\n" +
+                    "  <Actions Context=\"Author\"><Exec><Command>" + escExe + "</Command><Arguments>--tray</Arguments></Exec></Actions>\r\n" +
+                    "</Task>";
+                tmpXml = Path.Combine(Path.GetTempPath(), $"pcremote_task_{Environment.ProcessId}.xml");
+                File.WriteAllText(tmpXml, xml, System.Text.Encoding.Unicode);
+                args = $"/Create /TN \"{AdminTaskName}\" /XML \"{tmpXml}\" /F";
+            }
+            else
+            {
+                args = $"/Delete /TN \"{AdminTaskName}\" /F";
+            }
+
+            var psi = new ProcessStartInfo("schtasks.exe", args);
+            if (IsElevated())
+            {
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+            }
+            else
+            {
+                if (silent) return false;
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+            }
+            using var p = Process.Start(psi);
+            if (p == null) return false;
+            p.WaitForExit(15_000);
+            return p.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (tmpXml != null) { try { File.Delete(tmpXml); } catch { } }
+        }
     }
 
     static bool IsElevated()

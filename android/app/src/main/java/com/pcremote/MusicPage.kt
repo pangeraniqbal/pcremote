@@ -1,5 +1,7 @@
 package com.pcremote
 
+import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
@@ -11,6 +13,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +37,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -49,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +64,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,6 +92,7 @@ import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -101,12 +112,61 @@ private val lyricsCache = object : LinkedHashMap<String, LyricsState.Loaded>(32,
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsState.Loaded>?) = size > 30
 }
 
+private data class DiskLyricEntry(val loaded: LyricsState.Loaded, val offsetSec: Float)
+
+private object LyricsDiskCache {
+    private const val MAX_FILES = 150
+
+    private fun dir(ctx: Context): File = File(ctx.filesDir, "lyrics_cache").apply { mkdirs() }
+    private fun fileFor(ctx: Context, key: String): File = File(dir(ctx), sha256Hex(key.toByteArray(Charsets.UTF_8)).take(24) + ".json")
+
+    fun read(ctx: Context, key: String): DiskLyricEntry? = runCatching {
+        val f = fileFor(ctx, key)
+        if (!f.exists() || f.length() == 0L || f.length() > 512 * 1024) return null
+        val o = JSONObject(f.readText(Charsets.UTF_8))
+        val arr = o.optJSONArray("lines") ?: return null
+        val lines = ArrayList<LyricLine>(arr.length())
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONArray(i) ?: continue
+            if (row.length() < 2) continue
+            lines.add(LyricLine(row.optDouble(0, 0.0), row.optString(1)))
+        }
+        if (lines.isEmpty()) return null
+        f.setLastModified(System.currentTimeMillis())
+        val synced = o.optBoolean("synced", false)
+        val source = o.optString("source", "Cache")
+        val offset = o.optDouble("offset", 0.0).toFloat().coerceIn(-10f, 10f)
+        DiskLyricEntry(LyricsState.Loaded(lines, synced, source), offset)
+    }.getOrNull()
+
+    fun write(ctx: Context, key: String, loaded: LyricsState.Loaded, offsetSec: Float = 0f) {
+        runCatching {
+            val d = dir(ctx)
+            val arr = JSONArray()
+            for (l in loaded.lines) {
+                arr.put(JSONArray().put(l.sec).put(l.text))
+            }
+            val json = JSONObject()
+                .put("synced", loaded.synced)
+                .put("source", loaded.source)
+                .put("offset", offsetSec.coerceIn(-10f, 10f).toDouble())
+                .put("lines", arr)
+                .toString()
+            fileFor(ctx, key).writeText(json, Charsets.UTF_8)
+            val files = d.listFiles()
+            if (files != null && files.size > MAX_FILES) {
+                files.sortedBy { it.lastModified() }.take(files.size - MAX_FILES).forEach { it.delete() }
+            }
+        }
+    }
+}
+
 private val lyricsHttp = OkHttpClient.Builder()
     .connectTimeout(4, TimeUnit.SECONDS)
     .readTimeout(5, TimeUnit.SECONDS)
     .build()
 
-private const val LYRICS_APP_UA = "PCRemote/22.8 (https://github.com/pcremote)"
+private const val LYRICS_APP_UA = "PCRemote/23.0 (https://github.com/pcremote)"
 private const val LYRICS_WEB_UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private val EXT_RX = Regex("(?i)\\.(mp3|flac|wav|m4a|ogg|aac|mp4|mkv|webm)$")
@@ -638,12 +698,19 @@ private suspend fun raceProviders(
     }
 }
 
-private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double): LyricsState {
+private suspend fun fetchLyrics(ctx: Context, rawTitle: String, rawArtist: String, dur: Double): Pair<LyricsState, Float> {
     val key = "${rawTitle.trim().lowercase()}|${rawArtist.trim().lowercase()}"
-    synchronized(lyricsCache) { lyricsCache[key] }?.let { return it }
+    val diskEntry = withContext(Dispatchers.IO) { LyricsDiskCache.read(ctx, key) }
+    synchronized(lyricsCache) { lyricsCache[key] }?.let { cached ->
+        return cached to (diskEntry?.offsetSec ?: 0f)
+    }
+    if (diskEntry != null) {
+        synchronized(lyricsCache) { lyricsCache[key] = diskEntry.loaded }
+        return diskEntry.loaded to diskEntry.offsetSec
+    }
 
     val q = cleanTrack(rawTitle, rawArtist)
-    if (q.track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.")
+    if (q.track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.") to 0f
 
     val loaded = withContext(Dispatchers.IO) {
         // Tahap 1: LRCLIB (utama, cepat & presisi). Jika dapat lirik tersinkronisasi langsung tampilkan!
@@ -681,15 +748,17 @@ private suspend fun fetchLyrics(rawTitle: String, rawArtist: String, dur: Double
 
     return if (loaded != null) {
         synchronized(lyricsCache) { lyricsCache[key] = loaded }
-        loaded
+        withContext(Dispatchers.IO) { LyricsDiskCache.write(ctx, key, loaded, 0f) }
+        loaded to 0f
     } else {
-        LyricsState.Error("Lirik tidak ditemukan di semua sumber.")
+        LyricsState.Error("Lirik tidak ditemukan di semua sumber.") to 0f
     }
 }
 
 @Composable
 fun MusicPage() {
     val c = Core.conn
+    val ctx = LocalContext.current
     val m by c.media.collectAsStateWithLifecycle()
     val a by c.audio.collectAsStateWithLifecycle()
 
@@ -705,12 +774,29 @@ fun MusicPage() {
         }
     }
 
+    // Decode Cover Album (Album Art) off-main-thread hanya saat artId berganti
+    var artBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(m.artId, m.artB64) {
+        if (m.artId.isBlank() || m.artB64.isBlank()) {
+            artBitmap = null
+        } else {
+            artBitmap = withContext(Dispatchers.Default) {
+                runCatching {
+                    val bytes = Base64.decode(m.artB64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
+    }
+
     // Posisi lagu dihitung lokal setiap 0,25 dtk saat lirik tampil (atau 0,5 dtk biasa) -> hemat jaringan & lirik presisi.
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var drag by remember { mutableStateOf<Float?>(null) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
+    var showSessions by remember { mutableStateOf(false) }
     var retryTick by remember { mutableIntStateOf(0) }
     var lyricsState by remember { mutableStateOf<LyricsState>(LyricsState.Idle) }
+    var lyricOffsetSec by remember { mutableFloatStateOf(0f) }
     val lyricsListState = rememberLazyListState()
     val hf = LocalHapticFeedback.current
     val wide = isWideLayout()
@@ -728,24 +814,33 @@ fun MusicPage() {
     val durMax = maxOf(m.dur.toFloat(), 1f)
     val seekShown = (drag ?: pos.toFloat()).coerceIn(0f, durMax)
 
+    val trackCacheKey = remember(m.title, m.artist) { "${m.title.trim().lowercase()}|${m.artist.trim().lowercase()}" }
+
     LaunchedEffect(m.title, m.artist, m.active, showLyrics, retryTick) {
         if (!showLyrics || !m.active || m.title.isBlank()) {
             lyricsState = LyricsState.Idle
             return@LaunchedEffect
         }
-        val key = "${m.title.trim().lowercase()}|${m.artist.trim().lowercase()}"
-        val cached = synchronized(lyricsCache) { lyricsCache[key] }
-        if (cached != null) {
-            lyricsState = cached
-            return@LaunchedEffect
-        }
         lyricsState = LyricsState.Loading
-        lyricsState = fetchLyrics(m.title, m.artist, m.dur)
+        val (st, savedOff) = fetchLyrics(ctx, m.title, m.artist, m.dur)
+        lyricsState = st
+        lyricOffsetSec = savedOff
     }
 
     val loadedLyrics = lyricsState as? LyricsState.Loaded
+    fun adjustLyricOffset(delta: Float?, reset: Boolean = false) {
+        val next = if (reset) 0f else (lyricOffsetSec + (delta ?: 0f)).coerceIn(-10f, 10f)
+        val rounded = kotlin.math.round(next * 2f) / 2f
+        lyricOffsetSec = rounded
+        val loaded = loadedLyrics ?: return
+        Core.scope.launch(Dispatchers.IO) {
+            LyricsDiskCache.write(ctx, trackCacheKey, loaded, rounded)
+        }
+    }
+
+    val syncedPos = pos + lyricOffsetSec
     val activeIdx = if (loadedLyrics != null && loadedLyrics.synced) {
-        loadedLyrics.lines.indexOfLast { it.sec <= pos + 0.25 }
+        loadedLyrics.lines.indexOfLast { it.sec <= syncedPos + 0.25 }
     } else {
         -1
     }
@@ -810,19 +905,79 @@ fun MusicPage() {
                                 }
                             }
                             is LyricsState.Loaded -> {
-                                if (!narrow) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            if (st.synced) "Lirik tersinkronisasi" else "Lirik",
-                                            color = Muted,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        Text(st.source, color = Muted, fontSize = 11.sp)
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (narrow) st.source else if (st.synced) "${st.source} · Sinkron" else st.source,
+                                        color = Muted,
+                                        fontSize = if (narrow) 10.5.sp else 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                    )
+                                    if (st.synced) {
+                                        val offLabel = when {
+                                            lyricOffsetSec > 0.05f -> "+${"%.1f".format(lyricOffsetSec)}s"
+                                            lyricOffsetSec < -0.05f -> "${"%.1f".format(lyricOffsetSec)}s"
+                                            else -> "0.0s"
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .height(24.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(Surf2)
+                                                    .clickable {
+                                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        adjustLyricOffset(-0.5f)
+                                                    }
+                                                    .padding(horizontal = 7.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text("−", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            Box(
+                                                Modifier
+                                                    .height(24.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(if (abs(lyricOffsetSec) > 0.05f) AccentBg else Surf2)
+                                                    .clickable {
+                                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        adjustLyricOffset(null, reset = true)
+                                                    }
+                                                    .padding(horizontal = 6.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    offLabel,
+                                                    color = if (abs(lyricOffsetSec) > 0.05f) AccentTint else Muted,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            Box(
+                                                Modifier
+                                                    .height(24.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(Surf2)
+                                                    .clickable {
+                                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        adjustLyricOffset(+0.5f)
+                                                    }
+                                                    .padding(horizontal = 7.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text("+", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
                                     }
                                 }
                                 LazyColumn(
@@ -848,7 +1003,7 @@ fun MusicPage() {
                                                 .fillMaxWidth()
                                                 .scaleLayer(lineScale)
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .clickable { c.seek(line.sec) }
+                                                .clickable { c.seek((line.sec - lyricOffsetSec).coerceAtLeast(0.0)) }
                                                 .padding(vertical = 2.dp, horizontal = 4.dp)
                                         } else {
                                             Modifier.fillMaxWidth().scaleLayer(lineScale).padding(vertical = 2.dp, horizontal = 4.dp)
@@ -877,12 +1032,52 @@ fun MusicPage() {
                     }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = if (hasTrack) Ink.copy(alpha = 0.65f) else Muted.copy(alpha = 0.55f),
-                            modifier = Modifier.size(if (narrow) 46.dp else if (compact) 60.dp else 92.dp),
-                        )
+                        val bmp = artBitmap
+                        Crossfade(targetState = bmp, animationSpec = tween(240), label = "albumArtFade") { img ->
+                            if (img != null && hasTrack) {
+                                Image(
+                                    bitmap = img,
+                                    contentDescription = m.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.MusicNote,
+                                        contentDescription = null,
+                                        tint = if (hasTrack) Ink.copy(alpha = 0.65f) else Muted.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(if (narrow) 46.dp else if (compact) 60.dp else 92.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (m.sessions.size > 1) {
+                            Row(
+                                Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(if (narrow) 8.dp else 12.dp)
+                                    .clip(CircleShape)
+                                    .background(Bg.copy(alpha = 0.72f))
+                                    .border(1.dp, Ink.copy(alpha = 0.14f), CircleShape)
+                                    .clickable {
+                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showSessions = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    m.app.ifBlank { "Pemutar" },
+                                    color = Ink,
+                                    fontSize = if (narrow) 11.sp else 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                                Icon(Icons.Default.KeyboardArrowDown, "Pilih pemutar", tint = Ink, modifier = Modifier.size(15.dp))
+                            }
+                        }
                     }
                 }
             }
@@ -910,13 +1105,27 @@ fun MusicPage() {
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (subtitle.isNotBlank()) {
-                    Text(
-                        text = subtitle,
-                        color = Muted,
-                        fontSize = if (narrow) 12.sp else if (isTight) 13.5.sp else 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier = if (m.sessions.size > 1) {
+                            Modifier.clip(RoundedCornerShape(6.dp)).clickable { showSessions = true }
+                        } else {
+                            Modifier
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = subtitle,
+                            color = if (m.sessions.size > 1) AccentTint else Muted,
+                            fontSize = if (narrow) 12.sp else if (isTight) 13.5.sp else 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (m.sessions.size > 1) {
+                            Icon(Icons.Default.KeyboardArrowDown, "Ganti pemutar", tint = AccentTint, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 } else if (!hasTrack) {
                     Text(
                         text = "Putar musik di PC",
@@ -1084,6 +1293,55 @@ fun MusicPage() {
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
+            }
+        }
+    }
+
+    if (showSessions && m.sessions.isNotEmpty()) {
+        V2BottomSheet(onDismiss = { showSessions = false }) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Sumber pemutar media", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                GroupedCard(radius = 16.dp, bg = Surf) {
+                    m.sessions.forEachIndexed { idx, s ->
+                        if (idx > 0) InsetDivider(startInset = 16.dp)
+                        val selected = s.id == m.sessionId
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    c.selectMediaSession(s.id)
+                                    showSessions = false
+                                    Core.toasts.tryEmit("Pemutar: ${s.app}")
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(if (s.playing) Good else Line))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(s.app.ifBlank { "Pemutar" }, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (s.title.isNotBlank()) {
+                                    Text(s.title, color = Muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (selected) Icon(Icons.Default.Check, null, tint = AccentTint, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    InsetDivider(startInset = 16.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                c.selectMediaSession("")
+                                showSessions = false
+                                Core.toasts.tryEmit("Pemutar: Otomatis")
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Otomatis (ikuti Windows)", color = AccentTint, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
             }
         }
     }

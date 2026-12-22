@@ -33,10 +33,12 @@ private fun objs(s: String?): List<JSONObject> = try {
 fun Step.toJson(): JSONObject = JSONObject()
     .put("k", kind).put("v", v).put("name", name)
     .put("mods", JSONArray(mods)).put("key", key).put("ms", ms)
+    .put("opt", opt).put("x", x).put("y", y)
 
 private fun JSONObject.toStep() = Step(
     kind = optString("k"), v = optString("v"), name = optString("name"),
     mods = strList(optJSONArray("mods")), key = optString("key"), ms = optInt("ms", 1000),
+    opt = optString("opt"), x = optInt("x", 0), y = optInt("y", 0),
 )
 
 data class ImportedSound(val id: String, val name: String, val ext: String)
@@ -61,6 +63,7 @@ class Store(private val ctx: Context) {
         val GYRO_SENS = floatPreferencesKey("gyro_sens")
         val GYRO_HOLD = booleanPreferencesKey("gyro_hold")
         val STREAM_MODE = stringPreferencesKey("stream_mode")
+        val VOICE_LANG = stringPreferencesKey("voice_lang")
     }
 
     private fun soundsDir(): File = File(ctx.filesDir, "sounds").apply { mkdirs() }
@@ -160,6 +163,8 @@ class Store(private val ctx: Context) {
     }
 
     // ---- macro
+    private fun normRepeat(raw: Int): Int = if (raw == 0) 0 else raw.coerceIn(1, 99)
+
     private fun parseMacros(raw: String?): List<Macro> =
         objs(raw).map { o ->
             val st = o.optJSONArray("steps")
@@ -168,7 +173,8 @@ class Store(private val ctx: Context) {
                 name = o.optString("name"),
                 steps = if (st == null) emptyList() else (0 until st.length()).map { st.getJSONObject(it).toStep() },
                 folder = o.optString("folder"),
-                repeat = o.optInt("repeat", 1).coerceIn(1, 50),
+                repeat = normRepeat(o.optInt("repeat", 1)),
+                stepDelayMs = o.optInt("stepDelayMs", 100).coerceIn(0, 2000),
             )
         }
 
@@ -178,7 +184,8 @@ class Store(private val ctx: Context) {
                 .put("id", it.id)
                 .put("name", it.name)
                 .put("folder", it.folder)
-                .put("repeat", it.repeat)
+                .put("repeat", normRepeat(it.repeat))
+                .put("stepDelayMs", it.stepDelayMs.coerceIn(0, 2000))
                 .put("steps", JSONArray(it.steps.map { s -> s.toJson() }))
         }).toString()
 
@@ -228,6 +235,20 @@ class Store(private val ctx: Context) {
     val streamMode: Flow<StreamMode> = ctx.ds.data.map { StreamMode.fromKey(it[K.STREAM_MODE]) }
     suspend fun setStreamMode(mode: StreamMode) {
         ctx.ds.edit { it[K.STREAM_MODE] = mode.key }
+    }
+
+    val voiceLang: Flow<String> = ctx.ds.data.map { raw ->
+        when (raw[K.VOICE_LANG]) {
+            "auto", "en-US", "id-ID" -> raw[K.VOICE_LANG]!!
+            else -> "id-ID"
+        }
+    }
+    suspend fun setVoiceLang(lang: String) {
+        val clean = when (lang) {
+            "auto", "en-US", "id-ID" -> lang
+            else -> "id-ID"
+        }
+        ctx.ds.edit { it[K.VOICE_LANG] = clean }
     }
 
     // ---- soundboard (penyimpanan file audio lokal + upload ke PC)
@@ -298,6 +319,7 @@ class Store(private val ctx: Context) {
         val gyroSens = (prefs[K.GYRO_SENS] ?: 1.2f).coerceIn(0.4f, 3.0f)
         val gyroHold = prefs[K.GYRO_HOLD] ?: true
         val mode = StreamMode.fromKey(prefs[K.STREAM_MODE])
+        val vLang = prefs[K.VOICE_LANG] ?: "id-ID"
 
         val soundIds = LinkedHashSet<String>()
         for (m in macroList) {
@@ -318,7 +340,7 @@ class Store(private val ctx: Context) {
 
         JSONObject()
             .put("format", "pcremote-backup")
-            .put("version", 20)
+            .put("version", 23)
             .put("exportedAt", System.currentTimeMillis())
             .put("apps", JSONArray(appList))
             .put("hotkeys", JSONArray(hotkeyList))
@@ -329,7 +351,8 @@ class Store(private val ctx: Context) {
                     .put("sens", sens.toDouble())
                     .put("natural", natural)
                     .put("gyroSens", gyroSens.toDouble())
-                    .put("gyroHold", gyroHold),
+                    .put("gyroHold", gyroHold)
+                    .put("voiceLang", vLang),
             )
             .put("streamMode", mode.key)
             .put("sounds", soundsArr)
@@ -372,7 +395,8 @@ class Store(private val ctx: Context) {
                         name = x.optString("name").ifBlank { "Macro" },
                         steps = steps,
                         folder = x.optString("folder"),
-                        repeat = x.optInt("repeat", 1).coerceIn(1, 50),
+                        repeat = normRepeat(x.optInt("repeat", 1)),
+                        stepDelayMs = x.optInt("stepDelayMs", 100).coerceIn(0, 2000),
                     )
                 }
             }
@@ -405,6 +429,9 @@ class Store(private val ctx: Context) {
                     val gs = p.optDouble("gyroSens", 1.2).toFloat().coerceIn(0.4f, 3.0f)
                     val gh = p.optBoolean("gyroHold", true)
                     setGyro(gs, gh)
+                }
+                if (p.has("voiceLang")) {
+                    setVoiceLang(p.optString("voiceLang", "id-ID"))
                 }
             }
             if (o.has("streamMode")) {

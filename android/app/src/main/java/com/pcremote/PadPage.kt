@@ -13,10 +13,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -189,9 +192,22 @@ class PadSender(private val c: ConnectionManager) {
     }
 }
 
-/** Launcher dikte suara bersama (dipakai di PadPage maupun Fullscreen Keyboard Dock). */
+/** Siklus cepat bahasa dikte suara (tekan-tahan tombol Dikte). */
+internal fun cycleVoiceDictationLang(current: String) {
+    val (next, label) = when (current) {
+        "id-ID" -> "en-US" to "English"
+        "en-US" -> "auto" to "Otomatis"
+        else -> "id-ID" to "Indonesia"
+    }
+    Core.scope.launch { Core.store.setVoiceLang(next) }
+    Core.toasts.tryEmit("Bahasa dikte: $label")
+}
+
+/** Launcher dikte suara bersama (dipakai di PadPage maupun Fullscreen Keyboard Dock) dengan opsi ID / EN / Otomatis. */
 @Composable
 internal fun rememberVoiceDictation(c: ConnectionManager): () -> Unit {
+    val voiceLang by Core.store.voiceLang.collectAsStateWithLifecycle(initialValue = "id-ID")
+    val latestLang = rememberUpdatedState(voiceLang)
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             val rawSpoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
@@ -218,12 +234,26 @@ internal fun rememberVoiceDictation(c: ConnectionManager): () -> Unit {
         }
     }
     return {
+        val lang = latestLang.value
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
-            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "id-ID")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara (Bahasa Indonesia)…")
+            when (lang) {
+                "en-US" -> {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-US")
+                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "en-US")
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak (English)…")
+                }
+                "auto" -> {
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara / Speak…")
+                }
+                else -> {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
+                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "id-ID")
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara (Indonesia)…")
+                }
+            }
         }
         runCatching { voiceLauncher.launch(i) }.onFailure {
             Core.toasts.tryEmit("Voice typing tidak tersedia di HP ini")
@@ -269,6 +299,7 @@ fun PadPage() {
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
     val gyroSens by Core.store.gyroSens.collectAsStateWithLifecycle(initialValue = 1.2f)
     val gyroHoldMode by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = true)
+    val voiceLang by Core.store.voiceLang.collectAsStateWithLifecycle(initialValue = "id-ID")
     val density = LocalDensity.current.density
     val pad = remember { PadSender(c) }
     pad.sens = sens
@@ -284,6 +315,7 @@ fun PadPage() {
     val cfg = LocalConfiguration.current
     gyroEngine.sensitivity = gyroSens
     gyroEngine.holdToAim = gyroHoldMode
+    gyroEngine.naturalScroll = natural
     gyroEngine.displayRotation = remember(cfg.orientation, ctx) { readDisplayRotation(ctx) }
 
     var appResumed by remember(lifecycleOwner) {
@@ -402,7 +434,7 @@ fun PadPage() {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LiveInputBox(kbState, compact = !showPad, modifier = Modifier.weight(1f))
-                    IconBox(Icons.Default.Mic, false, Modifier.size(inputH)) { startVoice() }
+                    IconBox(Icons.Default.Mic, false, Modifier.size(inputH), onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
                     IconBox(Icons.Default.Keyboard, true, Modifier.size(inputH)) { kb = false }
                 }
                 LiveModifiersRow(kbState, compact = !showPad)
@@ -435,7 +467,7 @@ fun PadPage() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 LiveInputBox(kbState, compact = tight, modifier = Modifier.weight(1f))
-                IconBox(Icons.Default.Mic, false, Modifier.size(iconSz)) { startVoice() }
+                IconBox(Icons.Default.Mic, false, Modifier.size(iconSz), onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
                 IconBox(Icons.Default.Keyboard, true, Modifier.size(iconSz)) { kb = false }
             }
             LiveModifiersRow(kbState, compact = tight)
@@ -467,7 +499,7 @@ fun PadPage() {
                 HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { btnDown("left") }, { btnUp("left") }, radius = 18.dp)
                 HoldButton("Klik kanan", Modifier.fillMaxWidth().weight(1f), { btnDown("right") }, { btnUp("right") }, radius = 18.dp)
                 Row(Modifier.fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
+                    ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight(), onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
                     ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
                 }
             }
@@ -502,7 +534,7 @@ fun PadPage() {
             ) {
                 HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { btnDown("left") }, { btnUp("left") }, compact = true, radius = 14.dp)
                 HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { btnDown("right") }, { btnUp("right") }, compact = true, radius = 14.dp)
-                IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { startVoice() }
+                IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp, onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
                 IconBox(Icons.Default.Keyboard, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { kb = true }
             }
         }
@@ -539,7 +571,7 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(52.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight()) { startVoice() }
+                ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight(), onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
                 ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
             }
         }
@@ -571,12 +603,15 @@ private fun UnifiedTrackpadCard(
 ) {
     val hf = LocalHapticFeedback.current
     var clutchDown by remember { mutableStateOf(false) }
+    var gyroScrollDown by remember { mutableStateOf(false) }
 
     LaunchedEffect(gyroOn) {
         if (!gyroOn) {
             clutchDown = false
+            gyroScrollDown = false
             gyroEngine?.setClutchTouching(false)
             gyroEngine?.setScrollPaused(false)
+            gyroEngine?.setGyroScrollHeld(false)
         }
     }
 
@@ -1017,6 +1052,56 @@ private fun UnifiedTrackpadCard(
                     }
                 }
             }
+
+            // Tombol tahan Gyro Scroll di bawah permukaan Gyro (tahan & ayun pergelangan tangan atas/bawah untuk scroll)
+            if (gyroOn && gyroEngine != null && maxHeight >= 115.dp) {
+                val scrollBg by animateColorAsState(
+                    targetValue = if (gyroScrollDown) Accent else Surf2.copy(alpha = 0.90f),
+                    animationSpec = tween(140),
+                    label = "gyroScrollBtnBg",
+                )
+                val scrollH = if (compactBar) 32.dp else 36.dp
+                Row(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = if (compactBar) 8.dp else 12.dp)
+                        .height(scrollH)
+                        .clip(CircleShape)
+                        .background(scrollBg)
+                        .pointerInput(gyroEngine) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                gyroScrollDown = true
+                                gyroEngine.setGyroScrollHeld(true)
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                try {
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        ch.consume()
+                                        if (!ch.pressed) break
+                                    }
+                                } finally {
+                                    gyroScrollDown = false
+                                    gyroEngine.setGyroScrollHeld(false)
+                                }
+                            }
+                        }
+                        .padding(horizontal = if (compactBar) 12.dp else 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Default.SwapVert, "Tahan Gyro Scroll", tint = Ink, modifier = Modifier.size(16.dp))
+                    Text(
+                        if (gyroScrollDown) "Ayun atas/bawah…" else if (compactBar) "Tahan Scroll" else "Tahan untuk Gyro Scroll",
+                        color = Ink,
+                        fontSize = if (compactBar) 11.5.sp else 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         Column(
             Modifier
@@ -1049,12 +1134,14 @@ private fun UnifiedTrackpadCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ToolPadBtn(
     label: String,
     icon: ImageVector,
     active: Boolean,
     modifier: Modifier,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
@@ -1065,10 +1152,18 @@ private fun ToolPadBtn(
             .scaleLayer(scale)
             .clip(RoundedCornerShape(16.dp))
             .background(bg)
-            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
-                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = {
+                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+                onLongClick = if (onLongClick != null) ({
+                    hf.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }) else null,
+            )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -1078,12 +1173,14 @@ private fun ToolPadBtn(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun IconBox(
     icon: ImageVector,
     active: Boolean,
     modifier: Modifier = Modifier.width(48.dp).fillMaxHeight(),
     radius: Dp = 14.dp,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val hf = LocalHapticFeedback.current
@@ -1094,10 +1191,18 @@ private fun IconBox(
             .scaleLayer(scale)
             .clip(RoundedCornerShape(radius))
             .background(bg)
-            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
-                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = {
+                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+                onLongClick = if (onLongClick != null) ({
+                    hf.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }) else null,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, null, tint = Ink, modifier = Modifier.size(20.dp))
@@ -1337,6 +1442,7 @@ internal fun KeyboardPanel(
 ) {
     val state = rememberLiveKeyboardState(c)
     val startVoice = rememberVoiceDictation(c)
+    val voiceLang by Core.store.voiceLang.collectAsStateWithLifecycle(initialValue = "id-ID")
     val rowH = if (compact) 38.dp else 44.dp
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 10.dp)) {
         Row(
@@ -1346,7 +1452,13 @@ internal fun KeyboardPanel(
         ) {
             LiveInputBox(state, compact = compact, modifier = Modifier.weight(1f))
             if (showVoice) {
-                IconBox(Icons.Default.Mic, false, Modifier.size(rowH), radius = 12.dp) { startVoice() }
+                IconBox(
+                    Icons.Default.Mic,
+                    false,
+                    Modifier.size(rowH),
+                    radius = 12.dp,
+                    onLongClick = { cycleVoiceDictationLang(voiceLang) },
+                ) { startVoice() }
             }
             if (onClose != null) {
                 val (interaction, scale) = rememberPressInteraction(0.94f)

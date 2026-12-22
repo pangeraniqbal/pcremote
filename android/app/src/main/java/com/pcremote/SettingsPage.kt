@@ -87,6 +87,7 @@ fun SettingsPage(onBack: () -> Unit) {
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
     val gyroSens by Core.store.gyroSens.collectAsStateWithLifecycle(initialValue = 1.2f)
     val gyroHold by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = true)
+    val voiceLang by Core.store.voiceLang.collectAsStateWithLifecycle(initialValue = "id-ID")
     val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
 
     var savedHost by remember { mutableStateOf("") }
@@ -370,6 +371,24 @@ fun SettingsPage(onBack: () -> Unit) {
                         )
                     }
                 }
+                InsetDivider(startInset = 16.dp)
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val langOpts = listOf("auto" to "Otomatis", "id-ID" to "Indonesia", "en-US" to "English")
+                    val langIdx = langOpts.indexOfFirst { it.first == voiceLang }.coerceAtLeast(0)
+                    Text("Bahasa dikte suara", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    V2SegmentedControl(
+                        options = langOpts.map { it.second },
+                        selectedIndex = langIdx,
+                        onSelect = { idx -> scope.launch { Core.store.setVoiceLang(langOpts[idx].first) } },
+                        height = 38.dp,
+                        trackBg = Bg,
+                        fontSize = 13.sp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }
@@ -415,7 +434,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Versi", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("PC Remote v22.8", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("PC Remote v23.0", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

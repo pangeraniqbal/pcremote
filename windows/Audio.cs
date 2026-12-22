@@ -11,15 +11,18 @@ namespace PCRemote;
 
 record AudioSnap(int Vol, bool Muted, string Mic);
 record MixerItem(int Pid, string Name, int Vol, bool Muted, string Dev, string DevId);
+record AudioOutputDevice(string Id, string Name, bool IsDefault);
 
 /// <summary>
-/// Volume master, mute mic semua perangkat, dan mixer per-aplikasi di SEMUA perangkat output aktif (WASAPI).
+/// Volume master, mute mic semua perangkat, ganti output default (Earphone &lt;-&gt; Bluetooth),
+/// dan mixer per-aplikasi (+ Suara Sistem) di SEMUA perangkat output aktif (WASAPI).
 /// Objek COM dibuat per-panggilan supaya aman dipakai dari thread mana pun.
 /// </summary>
 static class AudioController
 {
+    public const string SystemSoundsName = "Suara Sistem";
     static readonly object Gate = new();
-    static readonly Dictionary<int, string> Names = new();
+    static readonly Dictionary<int, (string Raw, string Friendly)> Names = new();
 
     static MMDevice? Render(MMDeviceEnumerator en)
     {
@@ -141,35 +144,140 @@ static class AudioController
         }
     }
 
-    // ---- Mixer per-aplikasi ----
+    // ---- Mixer per-aplikasi & daftar/ganti perangkat output audio ----
     static string ProcName(int pid)
     {
-        if (Names.TryGetValue(pid, out var n)) return n;
+        if (pid <= 0) return SystemSoundsName;
+        string raw = "";
+        Process? proc = null;
         try
         {
-            using var p = Process.GetProcessById(pid);
-            n = p.ProcessName;
+            proc = Process.GetProcessById(pid);
+            raw = proc.ProcessName ?? "";
+        }
+        catch
+        {
+            Names.Remove(pid);
+            return "PID " + pid;
+        }
+
+        try
+        {
+            if (Names.TryGetValue(pid, out var cached) &&
+                string.Equals(cached.Raw, raw, StringComparison.OrdinalIgnoreCase))
+            {
+                return cached.Friendly;
+            }
+            string friendly = raw;
             try
             {
-                var desc = p.MainModule?.FileVersionInfo.FileDescription;
-                if (!string.IsNullOrWhiteSpace(desc)) n = desc!;
+                var desc = proc.MainModule?.FileVersionInfo.FileDescription;
+                if (!string.IsNullOrWhiteSpace(desc)) friendly = desc.Trim();
+            }
+            catch { }
+            if (Names.Count > 300) Names.Clear();
+            Names[pid] = (raw, friendly);
+            return friendly;
+        }
+        finally
+        {
+            proc.Dispose();
+        }
+    }
+
+    public static List<AudioOutputDevice> ListOutputs()
+    {
+        var res = new List<AudioOutputDevice>();
+        lock (Gate)
+        {
+            try
+            {
+                using var en = new MMDeviceEnumerator();
+                string defId = "";
+                try
+                {
+                    using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                    defId = def.ID ?? "";
+                }
+                catch { }
+
+                var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+                foreach (var d in devs)
+                {
+                    try
+                    {
+                        string id = d.ID ?? "";
+                        string name = d.FriendlyName ?? "";
+                        if (id.Length > 0 && name.Length > 0)
+                            res.Add(new AudioOutputDevice(id, name, string.Equals(id, defId, StringComparison.OrdinalIgnoreCase)));
+                    }
+                    catch { }
+                    finally { d.Dispose(); }
+                }
             }
             catch { }
         }
-        catch { n = "PID " + pid; }
-        if (Names.Count > 300) Names.Clear();
-        return Names[pid] = n!;
+        return res;
+    }
+
+    /// <summary>Ganti perangkat output audio default Windows (cocokkan berdasarkan ID atau nama perangkat).</summary>
+    public static (bool Ok, string? Err) SetDefaultOutput(string? idOrName)
+    {
+        string target = (idOrName ?? "").Trim();
+        if (target.Length == 0) return (false, "Perangkat audio belum dipilih");
+        var outputs = ListOutputs();
+        if (outputs.Count == 0) return (false, "Tidak ada perangkat output audio aktif");
+
+        var match = outputs.FirstOrDefault(x => string.Equals(x.Id, target, StringComparison.OrdinalIgnoreCase))
+            ?? outputs.FirstOrDefault(x => string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase))
+            ?? outputs.FirstOrDefault(x => x.Name.Contains(target, StringComparison.OrdinalIgnoreCase));
+        if (match == null) return (false, $"Perangkat audio \"{target}\" tidak ditemukan");
+
+        object? rawObj = null;
+        try
+        {
+            var comType = Type.GetTypeFromCLSID(new Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9"));
+            if (comType == null) return (false, "Antarmuka audio Windows tidak tersedia");
+            rawObj = Activator.CreateInstance(comType);
+            if (rawObj is not Native.IPolicyConfig cfg) return (false, "Antarmuka audio Windows tidak didukung");
+            int hr0 = cfg.SetDefaultEndpoint(match.Id, 0); // eConsole
+            int hr1 = cfg.SetDefaultEndpoint(match.Id, 1); // eMultimedia
+            int hr2 = cfg.SetDefaultEndpoint(match.Id, 2); // eCommunications
+            if (hr0 < 0 && hr1 < 0 && hr2 < 0)
+                return (false, "Windows menolak perubahan perangkat output audio");
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, "Gagal ganti output audio: " + ex.Message);
+        }
+        finally
+        {
+            if (rawObj != null && Marshal.IsComObject(rawObj))
+            {
+                try { Marshal.ReleaseComObject(rawObj); } catch { }
+            }
+        }
     }
 
     public static List<MixerItem> Mixer()
     {
         var byAppDev = new Dictionary<string, (MixerItem Item, bool Active)>(StringComparer.OrdinalIgnoreCase);
         var activeApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenPids = new HashSet<int>();
         lock (Gate)
         {
             try
             {
                 using var en = new MMDeviceEnumerator();
+                string defId = "";
+                try
+                {
+                    using var def = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                    defId = def.ID ?? "";
+                }
+                catch { }
+
                 var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
                 foreach (var d in devs)
                 {
@@ -177,6 +285,7 @@ static class AudioController
                     {
                         string devId = d.ID ?? "";
                         string devName = d.FriendlyName ?? "";
+                        bool isDefDev = string.Equals(devId, defId, StringComparison.OrdinalIgnoreCase);
                         var sm = d.AudioSessionManager;
                         sm.RefreshSessions();
                         var ss = sm.Sessions;
@@ -185,11 +294,23 @@ static class AudioController
                             try
                             {
                                 var s = ss[i];
-                                if (s.IsSystemSoundsSession) continue;
+                                if (s.IsSystemSoundsSession)
+                                {
+                                    // Sertakan Suara Sistem hanya di perangkat output default agar daftar tetap rapi
+                                    if (!isDefDev) continue;
+                                    var sysKey = SystemSoundsName + "\u001F" + devId;
+                                    if (!byAppDev.ContainsKey(sysKey))
+                                    {
+                                        var ssv = s.SimpleAudioVolume;
+                                        byAppDev[sysKey] = (new MixerItem(0, SystemSoundsName, (int)Math.Round(ssv.Volume * 100), ssv.Mute, devName, devId), true);
+                                    }
+                                    continue;
+                                }
                                 uint pid = s.GetProcessID;
                                 if (pid == 0) continue;
                                 var st = s.State;
                                 if (st == AudioSessionState.AudioSessionStateExpired) continue;
+                                seenPids.Add((int)pid);
                                 string name = ProcName((int)pid);
                                 bool isAct = st == AudioSessionState.AudioSessionStateActive;
                                 if (isAct) activeApps.Add(name);
@@ -204,6 +325,12 @@ static class AudioController
                     catch { }
                     finally { d.Dispose(); }
                 }
+                // Bersihkan PID lama yang sudah tidak ada dari cache agar tidak pernah tertukar saat Windows daur ulang PID
+                if (Names.Count > 0)
+                {
+                    var stale = Names.Keys.Where(k => !seenPids.Contains(k)).ToList();
+                    foreach (var k in stale) Names.Remove(k);
+                }
             }
             catch { }
         }
@@ -215,7 +342,8 @@ static class AudioController
             res.Add(kv.Item);
         }
         return res
-            .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x.Pid == 0 ? 1 : 0)
+            .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.Dev, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
@@ -227,7 +355,10 @@ static class AudioController
             try
             {
                 using var en = new MMDeviceEnumerator();
-                string targetName = !string.IsNullOrWhiteSpace(appName) ? appName! : ProcName(pid);
+                bool wantSys = (pid == 0 && (string.IsNullOrWhiteSpace(appName) ||
+                    string.Equals(appName.Trim(), SystemSoundsName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(appName.Trim(), "System Sounds", StringComparison.OrdinalIgnoreCase)));
+                string targetName = !string.IsNullOrWhiteSpace(appName) ? appName.Trim() : ProcName(pid);
                 var devs = en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
                 foreach (var d in devs)
                 {
@@ -243,10 +374,21 @@ static class AudioController
                             try
                             {
                                 var s = ss[i];
-                                if (s.IsSystemSoundsSession) continue;
+                                if (s.IsSystemSoundsSession)
+                                {
+                                    if (!wantSys) continue;
+                                    if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
+                                    if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
+                                    continue;
+                                }
+                                if (wantSys) continue;
                                 int spid = (int)s.GetProcessID;
                                 if (spid == 0) continue;
-                                if (spid != pid && !string.Equals(ProcName(spid), targetName, StringComparison.OrdinalIgnoreCase)) continue;
+                                string sname = ProcName(spid);
+                                bool match = (pid > 0 && spid == pid)
+                                    || string.Equals(sname, targetName, StringComparison.OrdinalIgnoreCase)
+                                    || (pid <= 0 && targetName.Length >= 2 && sname.Contains(targetName, StringComparison.OrdinalIgnoreCase));
+                                if (!match) continue;
                                 if (vol.HasValue) s.SimpleAudioVolume.Volume = Math.Clamp(vol.Value, 0, 100) / 100f;
                                 if (mute.HasValue) s.SimpleAudioVolume.Mute = mute.Value;
                             }
@@ -651,6 +793,7 @@ static class Soundboard
     {
         public readonly WaveOutEvent Out;
         public readonly IDisposable Reader;
+        public readonly TaskCompletionSource<bool> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int disposed;
 
         public ClipHandle(WaveOutEvent o, IDisposable r) { Out = o; Reader = r; }
@@ -658,6 +801,7 @@ static class Soundboard
         public void DisposeOnce()
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            Done.TrySetResult(true);
             try { Out.Stop(); } catch { }
             try { Out.Dispose(); } catch { }
             try { Reader.Dispose(); } catch { }
@@ -727,8 +871,12 @@ static class Soundboard
         catch { return null; }
     }
 
-    public static (bool Ok, string? Err) Play(string? idOrPath, int volumePct = 100, string? label = null)
+    public static (bool Ok, string? Err) Play(string? idOrPath, int volumePct = 100, string? label = null) =>
+        Play(idOrPath, volumePct, label, out _);
+
+    public static (bool Ok, string? Err) Play(string? idOrPath, int volumePct, string? label, out Task playbackDone)
     {
+        playbackDone = Task.CompletedTask;
         string? path = ResolvePath(idOrPath);
         if (path == null) return (false, "File suara belum tersedia di PC");
         float vol = Math.Clamp(volumePct, 0, 100) / 100f;
@@ -799,9 +947,11 @@ static class Soundboard
                         wasCurrent = true;
                     }
                 }
+                handle.Done.TrySetResult(true);
                 if (wasCurrent) EmitState(false, "", "", 0);
                 _ = Task.Run(handle.DisposeOnce);
             };
+            playbackDone = handle.Done.Task;
             output.Play();
             EmitState(true, cid, clipName, durMs);
             return (true, null);
@@ -813,6 +963,20 @@ static class Soundboard
             EmitState(false, "", "", 0);
             return (false, "Gagal memutar suara: " + ex.Message);
         }
+    }
+
+    public static async Task WaitCurrentAsync(int timeoutMs, CancellationToken ct)
+    {
+        ClipHandle? cur;
+        lock (Gate) cur = current;
+        if (cur == null) return;
+        int wait = Math.Clamp(timeoutMs, 200, 300_000);
+        try
+        {
+            await Task.WhenAny(cur.Done.Task, Task.Delay(wait, ct));
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { }
     }
 
     public static void StopAll()

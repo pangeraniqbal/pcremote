@@ -50,6 +50,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
@@ -488,7 +489,11 @@ private fun ActiveProgressStrip(
     val isMacro = prog.running
     val title = if (isMacro) prog.name.ifBlank { "Macro" } else soundProg.name.ifBlank { "Suara" }
     val statusText = if (isMacro) {
-        "Berjalan · ${prog.step}/${prog.totalSteps}"
+        when {
+            prog.totalLoops == 0 -> "Berjalan · ${prog.step}/${prog.totalSteps} · Loop ${prog.loop} (∞)"
+            prog.totalLoops > 1 -> "Berjalan · ${prog.step}/${prog.totalSteps} · ${prog.loop}/${prog.totalLoops}×"
+            else -> "Berjalan · ${prog.step}/${prog.totalSteps}"
+        }
     } else {
         val elapsedSec = ((nowMs - soundProg.startedAt).coerceAtLeast(0L) / 1000.0)
         val durSec = soundProg.durMs / 1000.0
@@ -496,9 +501,13 @@ private fun ActiveProgressStrip(
     }
 
     val fraction: Float? = if (isMacro) {
-        val totalOps = (prog.totalSteps * prog.totalLoops).coerceAtLeast(1)
-        val doneOps = ((prog.loop - 1).coerceAtLeast(0) * prog.totalSteps + prog.step).coerceIn(0, totalOps)
-        doneOps.toFloat() / totalOps.toFloat()
+        if (prog.totalLoops == 0) {
+            if (prog.totalSteps > 0) prog.step.toFloat() / prog.totalSteps.toFloat() else null
+        } else {
+            val totalOps = (prog.totalSteps * prog.totalLoops).coerceAtLeast(1)
+            val doneOps = ((prog.loop - 1).coerceAtLeast(0) * prog.totalSteps + prog.step).coerceIn(0, totalOps)
+            doneOps.toFloat() / totalOps.toFloat()
+        }
     } else if (soundProg.durMs > 0) {
         val elapsed = (nowMs - soundProg.startedAt).coerceAtLeast(0L)
         (elapsed.toFloat() / soundProg.durMs.toFloat()).coerceIn(0f, 1f)
@@ -893,12 +902,12 @@ fun AppsPage() {
                                 return@PagedLauncherGrid
                             }
                             val isRunning = prog.running && prog.id == m.id
-                            val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound"
+                            val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound" && m.repeat == 1
                             if (isRunning && !isPureSound) {
                                 Core.conn.macroCancel()
                                 Core.toasts.tryEmit("Macro dihentikan")
                             } else {
-                                Core.conn.macroRun(m)
+                                Core.conn.macroRun(m, macros)
                             }
                         },
                         onLongTap = { m -> macroMenu = m },
@@ -1007,6 +1016,15 @@ fun AppsPage() {
                 Core.editingMacro.value = m
                 Core.macroEditorOpen.value = true
             },
+            onDuplicate = {
+                macroMenu = null
+                val copy = m.copy(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = "${m.name} (Salinan)",
+                )
+                Core.scope.launch { Core.store.upsertMacro(copy) }
+                Core.toasts.tryEmit("Macro diduplikat: ${copy.name}")
+            },
             onReorder = {
                 macroMenu = null
                 appReordering = false
@@ -1030,6 +1048,7 @@ private fun ItemActionSheet(
     primaryLabel: String,
     primaryIcon: ImageVector,
     onPrimary: () -> Unit,
+    onDuplicate: (() -> Unit)? = null,
     onReorder: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -1044,6 +1063,10 @@ private fun ItemActionSheet(
             }
             GroupedCard(radius = 16.dp, bg = Surf) {
                 ActionSheetRow(primaryLabel, primaryIcon, onClick = onPrimary)
+                if (onDuplicate != null) {
+                    InsetDivider(startInset = 50.dp)
+                    ActionSheetRow("Duplikat macro", Icons.Default.ContentCopy, onClick = onDuplicate)
+                }
                 InsetDivider(startInset = 50.dp)
                 ActionSheetRow("Atur urutan (drag & drop)", Icons.Default.Tune, onClick = onReorder)
                 InsetDivider(startInset = 50.dp)
@@ -1249,7 +1272,8 @@ private fun MacroGridTile(macro: Macro, running: Boolean, wide: Boolean, compact
         isPureSound -> "${macro.steps[0].ms.coerceIn(0, 100)}%"
         else -> buildString {
             append("${macro.steps.size} langkah")
-            if (macro.repeat > 1) append(" · ${macro.repeat}×")
+            if (macro.repeat == 0) append(" · ∞")
+            else if (macro.repeat > 1) append(" · ${macro.repeat}×")
         }
     }
     val tileShape = RoundedCornerShape(tileRadius)

@@ -103,6 +103,7 @@ sealed class Client
     public IPEndPoint? AudioUdpEp;
     public long AudioUdpLastSeen;
     public uint AudioSeq;
+    public string LastArtId = "";
     public readonly SemaphoreSlim SendLock = new(1, 1);
 }
 
@@ -113,7 +114,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "22.8";
+    public const string AppVersion = "23.0";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -159,11 +160,25 @@ sealed class RemoteServer : IDisposable
         try { NetworkChange.NetworkAddressChanged += OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged; } catch { }
         Soundboard.StateChanged += OnSoundState;
+        SystemControl.BrightnessApplied += OnBrightnessApplied;
         screenStream.ModeChanged += OnScreenModeChanged;
         _ = Task.Run(AcceptLoop);
         _ = Task.Run(DiscoveryLoop);
         _ = Task.Run(StateLoop);
         _ = Task.Run(MixerLoop);
+    }
+
+    void OnBrightnessApplied()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!clients.Values.Any(x => x.Authed)) return;
+                Broadcast(SysMsg(await SystemControl.SnapshotAsync()));
+            }
+            catch { }
+        });
     }
 
     void OnSoundState(bool playing, string id, string name, int durMs) =>
@@ -814,6 +829,42 @@ sealed class RemoteServer : IDisposable
                 _ = Task.Run(async () => { await media.Seek(p); Kick(300); });
                 break;
             }
+            case "media.session":
+            {
+                var sid = J.Str(r, "id") ?? "";
+                media.SelectSession(sid);
+                Kick();
+                break;
+            }
+            case "audio.outputs":
+                _ = Task.Run(async () => await SendAsync(c, AudioOutputsMsg()));
+                break;
+            case "audio.output.set":
+            {
+                var oid = J.Str(r, "id") ?? "";
+                _ = Task.Run(async () =>
+                {
+                    var (ok, err) = AudioController.SetDefaultOutput(oid);
+                    if (!ok && err != null) await SendAsync(c, new { t = "err", msg = err });
+                    Broadcast(AudioOutputsMsg());
+                    Kick(150);
+                    KickMixer();
+                });
+                break;
+            }
+            case "mouse.pos":
+            {
+                var (mx, my) = Input.GetCursorPermille();
+                _ = SendAsync(c, new { t = "mouse.pos", x = mx, y = my });
+                break;
+            }
+            case "windows.list":
+                _ = Task.Run(async () =>
+                {
+                    var items = WindowControl.ListOpenWindows().Select(x => new { proc = x.Proc, title = x.Title }).ToList();
+                    await SendAsync(c, new { t = "windows.list", items });
+                });
+                break;
             case "vol.set":
             {
                 int v = J.Int(r, "v");
@@ -1010,6 +1061,7 @@ sealed class RemoteServer : IDisposable
                     var mid = J.Str(r, "id") ?? "";
                     var mname = J.Str(r, "name") ?? "Macro";
                     int mrep = J.Int(r, "repeat", 1);
+                    int mdelay = J.Int(r, "stepDelay", 100);
                     bool hasSound = false;
                     foreach (var stEl in steps.EnumerateArray())
                     {
@@ -1018,10 +1070,12 @@ sealed class RemoteServer : IDisposable
                     if (hasSound)
                     {
                         var clonedSteps = steps.Clone();
+                        long runGen = macros.CancelGen;
                         EnqueueSound(() =>
                         {
+                            if (macros.CancelGen != runGen) return Task.CompletedTask;
                             macros.Run(
-                                mid, mname, clonedSteps, mrep,
+                                mid, mname, clonedSteps, mrep, mdelay,
                                 st => Broadcast(MacroMsg(st)),
                                 msg => _ = SendAsync(c, new { t = "err", msg })
                             );
@@ -1031,7 +1085,7 @@ sealed class RemoteServer : IDisposable
                     else
                     {
                         macros.Run(
-                            mid, mname, steps, mrep,
+                            mid, mname, steps, mrep, mdelay,
                             st => Broadcast(MacroMsg(st)),
                             msg => _ = SendAsync(c, new { t = "err", msg })
                         );
@@ -1040,6 +1094,7 @@ sealed class RemoteServer : IDisposable
                 break;
             case "macro.cancel":
                 macros.Cancel();
+                Soundboard.StopAll();
                 Broadcast(MacroMsg(new MacroState(false, "", "", 0, 0, 0, 0, "")));
                 break;
 
@@ -1053,7 +1108,11 @@ sealed class RemoteServer : IDisposable
                 {
                     var (ok, err) = Soundboard.Save(sid, ext, b64);
                     if (ok) await SendAsync(c, new { t = "sound.saved", id = sid });
-                    else if (err != null) await SendAsync(c, new { t = "err", msg = err });
+                    else
+                    {
+                        await SendAsync(c, new { t = "sound.err", id = sid, msg = err ?? "Gagal menyimpan suara" });
+                        if (err != null) await SendAsync(c, new { t = "err", msg = err });
+                    }
                 });
                 break;
             }
@@ -1093,11 +1152,46 @@ sealed class RemoteServer : IDisposable
     }
 
     // ------------------------------------------------------------ state push
-    static object MediaMsg(MediaSnap m) => new
+    static object MediaMsg(MediaSnap m, bool includeArt)
     {
-        t = "media", active = m.Active, title = m.Title, artist = m.Artist, app = m.App,
-        playing = m.Playing, pos = m.Pos, dur = m.Dur, canSeek = m.CanSeek,
-    };
+        var sess = m.Sessions.Select(x => new { id = x.Id, app = x.App, title = x.Title, playing = x.Playing }).ToList();
+        if (includeArt)
+        {
+            return new
+            {
+                t = "media", active = m.Active, title = m.Title, artist = m.Artist, app = m.App,
+                playing = m.Playing, pos = m.Pos, dur = m.Dur, canSeek = m.CanSeek,
+                sessionId = m.SessionId, artId = m.ArtId, art = m.ArtBase64, sessions = sess,
+            };
+        }
+        return new
+        {
+            t = "media", active = m.Active, title = m.Title, artist = m.Artist, app = m.App,
+            playing = m.Playing, pos = m.Pos, dur = m.Dur, canSeek = m.CanSeek,
+            sessionId = m.SessionId, artId = m.ArtId, sessions = sess,
+        };
+    }
+
+    void BroadcastMedia(MediaSnap m)
+    {
+        object? withArt = null;
+        object? noArt = null;
+        foreach (var c in clients.Values)
+        {
+            if (!c.Authed) continue;
+            bool needArt = c.LastArtId != m.ArtId;
+            if (needArt) c.LastArtId = m.ArtId;
+            var msg = needArt ? (withArt ??= MediaMsg(m, true)) : (noArt ??= MediaMsg(m, false));
+            _ = SendAsync(c, msg);
+        }
+    }
+
+    static object AudioOutputsMsg()
+    {
+        var items = AudioController.ListOutputs()
+            .Select(x => new { id = x.Id, name = x.Name, active = x.IsDefault }).ToList();
+        return new { t = "audio.outputs", items };
+    }
 
     static object AudioMsg(AudioSnap a) => new { t = "audio", vol = a.Vol, muted = a.Muted, mic = a.Mic };
     static object SysMsg(SysSnap s) => new
@@ -1172,7 +1266,8 @@ sealed class RemoteServer : IDisposable
             await SendAsync(c, AudioMsg(a));
             await SendAsync(c, new { t = "sounds", ids = Soundboard.CachedIds() });
             var m = await media.SnapshotAsync();
-            await SendAsync(c, MediaMsg(m));
+            c.LastArtId = m.ArtId;
+            await SendAsync(c, MediaMsg(m, includeArt: true));
             _ = Task.Run(async () => { try { await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())); } catch { } });
         }
         catch { }
@@ -1187,14 +1282,35 @@ sealed class RemoteServer : IDisposable
         });
     }
 
+    static bool SessionsEqual(List<MediaSessionItem> a, List<MediaSessionItem> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (a[i] != b[i]) return false;
+        return true;
+    }
+
     static bool MediaChanged(MediaSnap? o, MediaSnap n, long now, long sentAt)
     {
         if (o == null) return true;
         if (o.Active != n.Active || o.Title != n.Title || o.Artist != n.Artist || o.App != n.App ||
-            o.Playing != n.Playing || o.CanSeek != n.CanSeek || Math.Abs(o.Dur - n.Dur) > 0.5) return true;
+            o.Playing != n.Playing || o.CanSeek != n.CanSeek || Math.Abs(o.Dur - n.Dur) > 0.5 ||
+            o.SessionId != n.SessionId || o.ArtId != n.ArtId || !SessionsEqual(o.Sessions, n.Sessions)) return true;
         double expected = o.Pos + (n.Playing ? (now - sentAt) / 1000.0 : 0);
         if (Math.Abs(expected - n.Pos) > 1.5) return true;       // user melompat (seek)
         return now - sentAt > 8000;                               // koreksi drift berkala
+    }
+
+    static bool SysChanged(SysSnap? o, SysSnap n, long now, long sentAt)
+    {
+        if (o == null) return true;
+        if (o.Wifi != n.Wifi || o.Bt != n.Bt || o.Brightness != n.Brightness || o.TimerAction != n.TimerAction) return true;
+        if (n.TimerAction.Length > 0)
+        {
+            int expectedSec = Math.Max(0, o.TimerSec - (int)((now - sentAt) / 1000));
+            if (Math.Abs(expectedSec - n.TimerSec) > 3) return true;
+        }
+        return false;
     }
 
     async Task StateLoop()
@@ -1203,6 +1319,9 @@ sealed class RemoteServer : IDisposable
         long lastMAt = 0;
         AudioSnap? lastA = null;
         ActiveApp? lastAct = null;
+        SysSnap? lastSys = null;
+        long lastSysCheckAt = 0;
+        long lastSysSentAt = 0;
         var ct = cts.Token;
 
         while (!ct.IsCancellationRequested)
@@ -1239,7 +1358,7 @@ sealed class RemoteServer : IDisposable
                 if (!clients.Values.Any(c => c.Authed))
                 {
                     if (Input.HasHeldButtons) Input.ReleaseAllHeld();
-                    lastM = null; lastA = null; lastAct = null;
+                    lastM = null; lastA = null; lastAct = null; lastSys = null;
                     continue;
                 }
 
@@ -1248,8 +1367,21 @@ sealed class RemoteServer : IDisposable
 
                 var m = await media.SnapshotAsync();
                 var a = await Task.Run(AudioController.Snapshot);
-                if (MediaChanged(lastM, m, now, lastMAt)) { lastM = m; lastMAt = now; Broadcast(MediaMsg(m)); }
+                if (MediaChanged(lastM, m, now, lastMAt)) { lastM = m; lastMAt = now; BroadcastMedia(m); }
                 if (a != lastA) { lastA = a; Broadcast(AudioMsg(a)); }
+
+                // Live-sync Kecerahan, Wi-Fi, Bluetooth, & Timer tiap 3 detik saat ada HP terhubung
+                if (now - lastSysCheckAt >= 3000)
+                {
+                    lastSysCheckAt = now;
+                    var sysSnap = await SystemControl.SnapshotAsync();
+                    if (SysChanged(lastSys, sysSnap, now, lastSysSentAt))
+                    {
+                        lastSys = sysSnap;
+                        lastSysSentAt = now;
+                        Broadcast(SysMsg(sysSnap));
+                    }
+                }
             }
             catch { }
         }
@@ -1514,6 +1646,7 @@ sealed class RemoteServer : IDisposable
         try { NetworkChange.NetworkAddressChanged -= OnNetworkChanged; } catch { }
         try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
         Soundboard.StateChanged -= OnSoundState;
+        SystemControl.BrightnessApplied -= OnBrightnessApplied;
         screenStream.ModeChanged -= OnScreenModeChanged;
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }

@@ -119,6 +119,9 @@ class ConnectionManager(
     val activeApp = MutableStateFlow(ActiveAppInfo())
     val pcApps = MutableStateFlow<List<AppItem>?>(null)
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
+    val audioOutputs = MutableStateFlow<List<AudioOutputItem>>(emptyList())
+    val openWindows = MutableStateFlow<List<OpenWindowItem>>(emptyList())
+    val cursorPos = MutableSharedFlow<Pair<Int, Int>>(extraBufferCapacity = 4)
     val audioStream = MutableStateFlow(false)
     val audioStreamMode = MutableStateFlow("")
     val screenStream = MutableStateFlow(false)
@@ -142,6 +145,7 @@ class ConnectionManager(
     fun attachScreenSurface(surface: Surface) = screenClient.attachSurface(surface)
     fun detachScreenSurface(surface: Surface) = screenClient.detachSurface(surface)
     private val pcSounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pendingSoundSaves = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     // ---- Mesin Auto-Jitter (P90 adaptif: cepat naik 3.5 dtk saat Wi-Fi padat, lambat turun 30 dtk agar anti flip-flop) ----
     private val jitterLock = Object()
@@ -670,7 +674,7 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v22.8")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v23.0")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1004,12 +1008,52 @@ class ConnectionManager(
                     if (m.isNotBlank() && audioStreamMode.value != "udp") audioStreamMode.value = m
                 }
             }
-            "media" -> media.value = MediaInfo(
-                o.optBoolean("active"), o.optString("title"), o.optString("artist"), o.optString("app"),
-                o.optBoolean("playing"), o.optDouble("pos", 0.0), o.optDouble("dur", 0.0),
-                o.optBoolean("canSeek"), SystemClock.elapsedRealtime(),
-            )
+            "media" -> {
+                val artId = o.optString("artId")
+                val artB64 = when {
+                    o.has("art") -> o.optString("art")
+                    artId.isNotEmpty() && artId == media.value.artId -> media.value.artB64
+                    else -> ""
+                }
+                val sessions = list(o.optJSONArray("sessions")) {
+                    MediaSessionItem(
+                        id = it.optString("id"),
+                        app = it.optString("app"),
+                        title = it.optString("title"),
+                        playing = it.optBoolean("playing"),
+                    )
+                }
+                media.value = MediaInfo(
+                    active = o.optBoolean("active"),
+                    title = o.optString("title"),
+                    artist = o.optString("artist"),
+                    app = o.optString("app"),
+                    playing = o.optBoolean("playing"),
+                    pos = o.optDouble("pos", 0.0),
+                    dur = o.optDouble("dur", 0.0),
+                    canSeek = o.optBoolean("canSeek"),
+                    at = SystemClock.elapsedRealtime(),
+                    sessionId = o.optString("sessionId"),
+                    artId = artId,
+                    artB64 = artB64,
+                    sessions = sessions,
+                )
+            }
             "audio" -> audio.value = AudioInfo(o.optInt("vol"), o.optBoolean("muted"), o.optString("mic", "none"))
+            "audio.outputs" -> audioOutputs.value = list(o.optJSONArray("items")) {
+                AudioOutputItem(
+                    id = it.optString("id"),
+                    name = it.optString("name"),
+                    active = it.optBoolean("active"),
+                )
+            }
+            "windows.list" -> openWindows.value = list(o.optJSONArray("items")) {
+                OpenWindowItem(
+                    proc = it.optString("proc"),
+                    title = it.optString("title"),
+                )
+            }
+            "mouse.pos" -> cursorPos.tryEmit(o.optInt("x", 500) to o.optInt("y", 500))
             "sys" -> sys.value = SysInfo(
                 wifi = o.optString("wifi", "none"),
                 bt = o.optString("bt", "none"),
@@ -1055,7 +1099,17 @@ class ConnectionManager(
             }
             "sound.saved" -> {
                 val sid = o.optString("id")
-                if (sid.isNotBlank()) pcSounds.add(sid)
+                if (sid.isNotBlank()) {
+                    pcSounds.add(sid)
+                    pendingSoundSaves.remove(sid)?.complete(true)
+                }
+            }
+            "sound.err" -> {
+                val sid = o.optString("id")
+                if (sid.isNotBlank()) {
+                    pcSounds.remove(sid)
+                    pendingSoundSaves.remove(sid)?.complete(false)
+                }
             }
             "sound.state" -> {
                 val playing = o.optBoolean("playing")
@@ -1243,6 +1297,11 @@ class ConnectionManager(
 
     fun typeText(del: Int, ins: String) = send("key.text") { put("del", del); put("ins", ins) }
     fun mediaCmd(a: String) = send("media.cmd") { put("a", a) }
+    fun selectMediaSession(id: String) = send("media.session") { put("id", id) }
+    fun requestAudioOutputs() = send("audio.outputs")
+    fun setAudioOutput(id: String) = send("audio.output.set") { put("id", id) }
+    fun requestOpenWindows() = send("windows.list")
+    fun requestCursorPos() = send("mouse.pos")
 
     fun seek(sec: Double) {
         media.value = media.value.copy(pos = sec, at = SystemClock.elapsedRealtime())
@@ -1395,7 +1454,7 @@ class ConnectionManager(
         }
     }
 
-    private fun ensureSoundUploaded(id: String): Boolean {
+    private suspend fun ensureSoundUploaded(id: String): Boolean {
         val w = ws ?: return false
         if (id.isBlank()) return false
         if (id in pcSounds) return true
@@ -1404,6 +1463,8 @@ class ConnectionManager(
             errors.tryEmit("File suara tidak ditemukan di HP")
             return false
         }
+        val waiter = CompletableDeferred<Boolean>()
+        pendingSoundSaves[id] = waiter
         val payload = JSONObject()
             .put("t", "sound.upload")
             .put("id", id)
@@ -1411,12 +1472,18 @@ class ConnectionManager(
             .put("data", pair.second)
             .toString()
         val ok = w.send(payload)
-        if (ok) {
-            pcSounds.add(id)
-        } else if (state.value is Conn.Online) {
-            reconnectNow(rediscoverFirst = false)
+        if (!ok) {
+            pendingSoundSaves.remove(id)
+            if (state.value is Conn.Online) reconnectNow(rediscoverFirst = false)
+            return false
         }
-        return ok
+        // Tunggu konfirmasi sound.saved dari Windows (maks 8 detik) agar tidak menandai cache terlalu dini bila gagal!
+        val confirmed = withTimeoutOrNull(8000L) { waiter.await() }
+        if (confirmed == null) {
+            pendingSoundSaves.remove(id)
+            return id in pcSounds
+        }
+        return confirmed
     }
 
     fun playSoundTest(id: String, vol: Int = 100, name: String = "") {
@@ -1440,35 +1507,78 @@ class ConnectionManager(
         send("sound.stop")
     }
 
-    fun macroRun(m: Macro) {
+    /** Ekspansi sub-macro (kind="macro") menjadi daftar langkah datar dengan proteksi anti-rekursi & batas 200 langkah. */
+    private fun expandMacroSteps(
+        steps: List<Step>,
+        allMacros: Map<String, Macro>,
+        visited: Set<String>,
+        depth: Int,
+        out: MutableList<Step>,
+    ) {
+        if (depth > 5 || out.size >= 200) return
+        for (s in steps) {
+            if (out.size >= 200) break
+            if (s.kind == "macro") {
+                val targetId = s.v.trim()
+                if (targetId.isEmpty() || targetId in visited) continue
+                val sub = allMacros[targetId] ?: continue
+                val subReps = if (sub.repeat <= 0) 1 else sub.repeat.coerceIn(1, 20)
+                val nextVisited = visited + targetId
+                repeat(subReps) {
+                    if (out.size < 200) {
+                        expandMacroSteps(sub.steps, allMacros, nextVisited, depth + 1, out)
+                    }
+                }
+            } else {
+                out.add(s)
+            }
+        }
+    }
+
+    fun macroRun(m: Macro, allMacros: List<Macro> = emptyList()) {
         if (ws == null) {
             errors.tryEmit("Belum terhubung ke PC")
             return
         }
         // Jalur instan soundboard: 1 langkah suara langsung diputar monofonik & tampil di progres bar suara
-        if (m.steps.size == 1 && m.steps[0].kind == "sound" && m.repeat == 1) {
+        if (m.steps.size == 1 && m.steps[0].kind == "sound" && m.repeat == 1 && m.steps[0].opt != "wait") {
             val s = m.steps[0]
             playSoundTest(s.v, s.ms, m.name.ifBlank { s.name })
             return
         }
-        val hasSound = m.steps.any { it.kind == "sound" && it.v.isNotBlank() && it.v !in pcSounds }
-        if (!hasSound) {
+        val flatSteps = if (m.steps.any { it.kind == "macro" }) {
+            val map = allMacros.associateBy { it.id }
+            val out = mutableListOf<Step>()
+            expandMacroSteps(m.steps, map, setOf(m.id), 0, out)
+            out
+        } else {
+            m.steps
+        }
+        if (flatSteps.isEmpty()) {
+            errors.tryEmit("Macro tidak memiliki langkah yang valid")
+            return
+        }
+        val missingSounds = flatSteps.filter { it.kind == "sound" && it.v.isNotBlank() && it.v !in pcSounds }
+            .map { it.v }.distinct()
+        if (missingSounds.isEmpty()) {
             send("macro.run") {
                 put("id", m.id)
                 put("name", m.name)
-                put("steps", JSONArray(m.steps.map { it.toJson() }))
+                put("steps", JSONArray(flatSteps.map { it.toJson() }))
                 put("repeat", m.repeat)
+                put("stepDelay", m.stepDelayMs.coerceIn(0, 2000))
             }
         } else {
             scope.launch(Dispatchers.IO) {
-                for (s in m.steps) {
-                    if (s.kind == "sound" && s.v.isNotBlank()) ensureSoundUploaded(s.v)
+                for (sid in missingSounds) {
+                    if (!ensureSoundUploaded(sid)) return@launch
                 }
                 send("macro.run") {
                     put("id", m.id)
                     put("name", m.name)
-                    put("steps", JSONArray(m.steps.map { it.toJson() }))
+                    put("steps", JSONArray(flatSteps.map { it.toJson() }))
                     put("repeat", m.repeat)
+                    put("stepDelay", m.stepDelayMs.coerceIn(0, 2000))
                 }
             }
         }

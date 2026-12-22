@@ -324,20 +324,23 @@ private fun detectDeck(act: ActiveAppInfo): DeckProfile {
         hasAny(p, "antigravity", "cursor", "windsurf", "vscode", "pycharm", "intellij", "webstorm", "goland") ||
         hasAny(t, "visual studio code", "android studio", "intellij idea", "antigravity", "cursor", "windsurf")) return codeDeck
 
-    if (p in setOf("vlc", "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "potplayer", "potplayermini64", "potplayermini", "mpv", "kmplayer", "gom", "wmplayer", "zunevideo", "kodi", "plex", "spotify", "itunes", "applemusic", "aimp", "foobar2000", "musicbee") ||
-        hasAny(t, "movies & tv", "film & tv", "media player", "vlc media player", "netflix")) return mediaDeck
+    if (p in setOf("vlc", "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "potplayer", "potplayermini64", "potplayermini", "mpv", "kmplayer", "gom", "wmplayer", "zunevideo", "microsoft.media.player", "kodi", "plex", "spotify", "itunes", "applemusic", "netflix", "aimp", "foobar2000", "musicbee") ||
+        hasAny(p, "media.player", "zunevideo", "applemusic", "netflix") ||
+        hasAny(t, "movies & tv", "film & tv", "media player", "vlc media player", "netflix", "apple music")) return mediaDeck
 
     if (p in setOf("powerpnt", "simpress", "wpp", "keynote") ||
         hasAny(t, "powerpoint", "libreoffice impress")) return presentDeck
 
-    if (p in setOf("adobe premiere pro", "premiere", "capcut", "resolve", "afterfx", "vegas190", "vegas200", "vegas210", "audacity", "filmora", "kdenlive", "shotcut", "blender") ||
-        hasAny(p, "premiere", "capcut", "vegas", "filmora") ||
-        hasAny(t, "premiere pro", "davinci resolve", "capcut", "after effects")) return editingDeck
+    if (p in setOf("adobe premiere pro", "premiere", "capcut", "resolve", "afterfx", "vegas190", "vegas200", "vegas210", "audacity", "filmora", "kdenlive", "shotcut", "blender", "clipchamp") ||
+        hasAny(p, "premiere", "capcut", "vegas", "filmora", "clipchamp") ||
+        hasAny(t, "premiere pro", "davinci resolve", "capcut", "after effects", "clipchamp")) return editingDeck
 
-    if (p in setOf("photoshop", "illustrator", "figma", "coreldrw", "gimp-2.10", "gimp", "lightroom", "mspaint", "paint", "affinityphoto", "affinitydesigner") ||
-        hasAny(p, "photoshop", "illustrator", "gimp", "lightroom")) return designDeck
+    if (p in setOf("photoshop", "illustrator", "figma", "coreldrw", "gimp-2.10", "gimp", "lightroom", "mspaint", "paint", "photosapp", "microsoft.photos", "affinityphoto", "affinitydesigner") ||
+        hasAny(p, "photoshop", "illustrator", "gimp", "lightroom", "photos") ||
+        hasAny(t, "microsoft photos")) return designDeck
 
-    if (p in setOf("discord", "zoom", "ms-teams", "teams", "whatsapp", "telegram", "slack", "skype") ||
+    if (p in setOf("discord", "zoom", "ms-teams", "teams", "whatsapp", "whatsapp.root", "telegram", "slack", "skype") ||
+        hasAny(p, "whatsapp", "ms-teams", "telegram") ||
         hasAny(t, "whatsapp", "telegram", "discord", "zoom meeting", "microsoft teams")) return commsDeck
 
     if (p in setOf("winword", "excel", "onenote", "notion", "obsidian", "acrobat", "acrord32", "notepad", "soffice.bin", "wps", "et") ||

@@ -1,14 +1,54 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Security.Cryptography;
 using Windows.Media.Control;
 
 namespace PCRemote;
 
-record MediaSnap(bool Active, string Title, string Artist, string App, bool Playing, double Pos, double Dur, bool CanSeek);
+record MediaSessionItem(string Id, string App, string Title, bool Playing);
 
-/// <summary>Kontrol media lewat System Media Transport Controls (Spotify, browser, VLC, dll).</summary>
+record MediaSnap(
+    bool Active,
+    string Title,
+    string Artist,
+    string App,
+    bool Playing,
+    double Pos,
+    double Dur,
+    bool CanSeek,
+    string SessionId,
+    string ArtId,
+    string ArtBase64,
+    List<MediaSessionItem> Sessions);
+
+/// <summary>
+/// Kontrol media lewat System Media Transport Controls (Spotify, browser, VLC, Apple Music, dll.)
+/// lengkap dengan Album Art (cache JPEG ringan per lagu) dan pemilihan sumber pemutar media (multi-session).
+/// </summary>
 sealed class MediaController
 {
-    static readonly MediaSnap None = new(false, "", "", "", false, 0, 0, false);
+    static readonly MediaSnap None = new(false, "", "", "", false, 0, 0, false, "", "", "", new List<MediaSessionItem>());
+    static readonly ImageCodecInfo? JpegCodec = ImageCodecInfo.GetImageEncoders()
+        .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+
+    readonly object gate = new();
     GlobalSystemMediaTransportControlsSessionManager? mgr;
+    string preferredSessionId = "";
+
+    // Cache cover album per lagu agar tidak membaca/encode ulang Thumbnail WinRT tiap 1 detik
+    string cachedArtTrackKey = "";
+    string cachedArtId = "";
+    string cachedArtB64 = "";
+    long lastArtMissTick;
+
+    public void SelectSession(string? sessionId)
+    {
+        lock (gate)
+        {
+            preferredSessionId = (sessionId ?? "").Trim();
+            cachedArtTrackKey = "";
+        }
+    }
 
     static async Task<T?> WithTimeout<T>(Task<T> task, int ms = 2000)
     {
@@ -34,23 +74,62 @@ sealed class MediaController
         return mgr;
     }
 
+    GlobalSystemMediaTransportControlsSession? ResolveSession(
+        GlobalSystemMediaTransportControlsSessionManager? m,
+        out List<GlobalSystemMediaTransportControlsSession> all)
+    {
+        all = new List<GlobalSystemMediaTransportControlsSession>();
+        if (m == null) return null;
+        try
+        {
+            var list = m.GetSessions();
+            if (list != null)
+            {
+                for (int i = 0; i < list.Count; i++) all.Add(list[i]);
+            }
+        }
+        catch { }
+
+        string pref;
+        lock (gate) pref = preferredSessionId;
+        if (pref.Length > 0)
+        {
+            var match = all.FirstOrDefault(x => string.Equals(x.SourceAppUserModelId, pref, StringComparison.OrdinalIgnoreCase));
+            if (match != null) return match;
+            lock (gate)
+            {
+                if (string.Equals(preferredSessionId, pref, StringComparison.OrdinalIgnoreCase))
+                    preferredSessionId = "";
+            }
+        }
+        return m.GetCurrentSession() ?? all.FirstOrDefault();
+    }
+
     public async Task<MediaSnap> SnapshotAsync()
     {
         try
         {
             var m = await Mgr();
-            var s = m?.GetCurrentSession();
-            if (s == null) return None;
+            var s = ResolveSession(m, out var all);
+            if (s == null)
+            {
+                lock (gate) { cachedArtTrackKey = ""; cachedArtId = ""; cachedArtB64 = ""; }
+                return None;
+            }
 
             var props = await WithTimeout(s.TryGetMediaPropertiesAsync().AsTask(), 2000);
             if (props == null)
             {
-                // WinRT SMTC sempat macet: reset manager agar pulih di siklus berikutnya tanpa memblokir server.
                 mgr = null;
                 return None;
             }
             var tl = s.GetTimelineProperties();
             var pb = s.GetPlaybackInfo();
+
+            string sid = s.SourceAppUserModelId ?? "";
+            string title = props.Title ?? "";
+            string artist = props.Artist ?? "";
+            string app = AppName(sid);
 
             bool playing = pb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             double start = tl.StartTime.TotalSeconds;
@@ -61,13 +140,129 @@ sealed class MediaController
             pos = dur > 0 ? Math.Clamp(pos, 0, dur) : Math.Max(0, pos);
             bool canSeek = dur > 0 && pb.Controls.IsPlaybackPositionEnabled;
 
-            return new MediaSnap(true, props.Title ?? "", props.Artist ?? "", AppName(s.SourceAppUserModelId),
-                playing, Math.Round(pos, 1), Math.Round(dur, 1), canSeek);
+            // Cover Album (diambil sekali per lagu + retry singkat bila browser/Spotify baru memuat thumbnail)
+            string trackKey = $"{sid}|{title}|{artist}";
+            string artId, artB64;
+            bool needArt;
+            lock (gate)
+            {
+                bool same = trackKey == cachedArtTrackKey;
+                bool retryMiss = same && cachedArtId.Length == 0 && Environment.TickCount64 - lastArtMissTick > 3000;
+                needArt = !same || retryMiss;
+                artId = same ? cachedArtId : "";
+                artB64 = same ? cachedArtB64 : "";
+            }
+
+            if (needArt)
+            {
+                var (newId, newB64) = await TryReadThumbnailAsync(props);
+                lock (gate)
+                {
+                    cachedArtTrackKey = trackKey;
+                    cachedArtId = newId;
+                    cachedArtB64 = newB64;
+                    if (newId.Length == 0) lastArtMissTick = Environment.TickCount64;
+                }
+                artId = newId;
+                artB64 = newB64;
+            }
+
+            // Daftar semua pemutar media terbuka di Windows (hanya perlu detail jika > 1 sesi)
+            var sessions = new List<MediaSessionItem>(all.Count);
+            if (all.Count > 1)
+            {
+                var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var sess in all)
+                {
+                    try
+                    {
+                        string xid = sess.SourceAppUserModelId ?? "";
+                        if (xid.Length == 0 || !seenIds.Add(xid)) continue;
+                        if (string.Equals(xid, sid, StringComparison.OrdinalIgnoreCase))
+                        {
+                            sessions.Add(new MediaSessionItem(xid, app, title, playing));
+                        }
+                        else
+                        {
+                            var xp = await WithTimeout(sess.TryGetMediaPropertiesAsync().AsTask(), 400);
+                            var xpb = sess.GetPlaybackInfo();
+                            bool xPlay = xpb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                            sessions.Add(new MediaSessionItem(xid, AppName(xid), xp?.Title ?? "", xPlay));
+                        }
+                    }
+                    catch { }
+                }
+            }
+            else if (sid.Length > 0)
+            {
+                sessions.Add(new MediaSessionItem(sid, app, title, playing));
+            }
+
+            return new MediaSnap(
+                true, title, artist, app, playing, Math.Round(pos, 1), Math.Round(dur, 1), canSeek,
+                sid, artId, artB64, sessions);
         }
         catch
         {
             mgr = null;
             return None;
+        }
+    }
+
+    static async Task<(string Id, string B64)> TryReadThumbnailAsync(GlobalSystemMediaTransportControlsSessionMediaProperties props)
+    {
+        try
+        {
+            var thumb = props.Thumbnail;
+            if (thumb == null) return ("", "");
+            using var winrtStream = await WithTimeout(thumb.OpenReadAsync().AsTask(), 1500);
+            if (winrtStream == null || winrtStream.Size == 0 || winrtStream.Size > 8 * 1024 * 1024)
+                return ("", "");
+
+            using var netStream = winrtStream.AsStreamForRead();
+            using var rawMs = new MemoryStream();
+            await netStream.CopyToAsync(rawMs);
+            if (rawMs.Length == 0) return ("", "");
+            rawMs.Position = 0;
+
+            using var img = Image.FromStream(rawMs, useEmbeddedColorManagement: false, validateImageData: false);
+            if (img.Width < 16 || img.Height < 16) return ("", "");
+
+            const int MaxDim = 320;
+            double scale = Math.Min(1.0, (double)MaxDim / Math.Max(img.Width, img.Height));
+            int tw = Math.Max(16, (int)Math.Round(img.Width * scale));
+            int th = Math.Max(16, (int)Math.Round(img.Height * scale));
+
+            using var bmp = new Bitmap(tw, th, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.Clear(Color.Black);
+                g.DrawImage(img, 0, 0, tw, th);
+            }
+
+            using var outMs = new MemoryStream();
+            if (JpegCodec != null)
+            {
+                using var ep = new EncoderParameters(1);
+                ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
+                bmp.Save(outMs, JpegCodec, ep);
+            }
+            else
+            {
+                bmp.Save(outMs, ImageFormat.Jpeg);
+            }
+
+            byte[] jpg = outMs.ToArray();
+            if (jpg.Length == 0 || jpg.Length > 120 * 1024) return ("", "");
+            string id = Convert.ToHexString(SHA256.HashData(jpg).AsSpan(0, 8)).ToLowerInvariant();
+            return (id, Convert.ToBase64String(jpg));
+        }
+        catch
+        {
+            return ("", "");
         }
     }
 
@@ -86,28 +281,30 @@ sealed class MediaController
     {
         try
         {
-            var s = (await Mgr())?.GetCurrentSession();
+            var m = await Mgr();
+            var s = ResolveSession(m, out _);
             if (s != null)
             {
                 bool ok = a switch
                 {
                     "next" => await WithTimeoutBool(s.TrySkipNextAsync().AsTask(), 2000),
                     "prev" => await WithTimeoutBool(s.TrySkipPreviousAsync().AsTask(), 2000),
+                    "stop" => await WithTimeoutBool(s.TryStopAsync().AsTask(), 2000),
                     _ => await WithTimeoutBool(s.TryTogglePlayPauseAsync().AsTask(), 2000),
                 };
                 if (ok) return;
             }
         }
         catch { mgr = null; }
-        // Tidak ada sesi media / aksi ditolak -> pakai tombol media global.
-        Input.Combo(null, a switch { "next" => "MediaNext", "prev" => "MediaPrev", _ => "MediaPlayPause" });
+        Input.Combo(null, a switch { "next" => "MediaNext", "prev" => "MediaPrev", "stop" => "MediaStop", _ => "MediaPlayPause" });
     }
 
     public async Task Seek(double sec)
     {
         try
         {
-            var s = (await Mgr())?.GetCurrentSession();
+            var m = await Mgr();
+            var s = ResolveSession(m, out _);
             if (s == null) return;
             var tl = s.GetTimelineProperties();
             long ticks = (long)((Math.Max(0, sec) + tl.StartTime.TotalSeconds) * TimeSpan.TicksPerSecond);

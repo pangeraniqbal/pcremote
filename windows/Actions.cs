@@ -2,7 +2,9 @@ using System.Collections;
 using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Management;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Windows.Devices.Radios;
 using static PCRemote.Native;
@@ -39,7 +41,7 @@ static class Power
     static readonly object Gate = new();
     static CancellationTokenSource? timerCts;
     static string timerAction = "";
-    static long timerEndTick;
+    static DateTimeOffset timerEndUtc = DateTimeOffset.MinValue;
 
     public static void Do(string action)
     {
@@ -56,10 +58,11 @@ static class Power
     {
         lock (Gate)
         {
-            if (timerCts == null || string.IsNullOrEmpty(timerAction)) return ("", 0);
-            long remMs = timerEndTick - Environment.TickCount64;
-            if (remMs <= 0) return ("", 0);
-            return (timerAction, (int)Math.Ceiling(remMs / 1000.0));
+            if (timerCts == null || string.IsNullOrEmpty(timerAction) || timerEndUtc == DateTimeOffset.MinValue)
+                return ("", 0);
+            double remSec = (timerEndUtc - DateTimeOffset.UtcNow).TotalSeconds;
+            if (remSec <= 0) return ("", 0);
+            return (timerAction, (int)Math.Ceiling(remSec));
         }
     }
 
@@ -67,6 +70,7 @@ static class Power
     {
         CancellationTokenSource? cts = null;
         CancellationTokenSource? prev = null;
+        DateTimeOffset targetUtc = DateTimeOffset.MinValue;
         lock (Gate)
         {
             prev = timerCts;
@@ -74,15 +78,16 @@ static class Power
             if (minutes <= 0 || action is not ("sleep" or "shutdown" or "restart" or "lock"))
             {
                 timerAction = "";
-                timerEndTick = 0;
+                timerEndUtc = DateTimeOffset.MinValue;
             }
             else
             {
                 minutes = Math.Clamp(minutes, 1, 720);
                 cts = new CancellationTokenSource();
+                targetUtc = DateTimeOffset.UtcNow.AddMinutes(minutes);
                 timerCts = cts;
                 timerAction = action;
-                timerEndTick = Environment.TickCount64 + minutes * 60_000L;
+                timerEndUtc = targetUtc;
             }
         }
         try { prev?.Cancel(); } catch { }
@@ -94,18 +99,31 @@ static class Power
         {
             try
             {
-                await Task.Delay(TimeSpan.FromMinutes(minutes), token);
+                // Gunakan jam dinding UTC (wall-clock) dengan polling 1 detik agar tidak meleset jika laptop sempat Sleep
+                while (!token.IsCancellationRequested)
+                {
+                    var rem = targetUtc - DateTimeOffset.UtcNow;
+                    if (rem <= TimeSpan.Zero) break;
+                    int sliceMs = (int)Math.Min(1000, Math.Max(50, rem.TotalMilliseconds));
+                    await Task.Delay(sliceMs, token);
+                }
+                token.ThrowIfCancellationRequested();
+                bool fire = false;
                 lock (Gate)
                 {
                     if (timerCts == cts)
                     {
                         timerCts = null;
                         timerAction = "";
-                        timerEndTick = 0;
+                        timerEndUtc = DateTimeOffset.MinValue;
+                        fire = true;
                     }
                 }
-                onChanged?.Invoke();
-                Do(action);
+                if (fire)
+                {
+                    onChanged?.Invoke();
+                    Do(action);
+                }
             }
             catch (OperationCanceledException) { }
             finally
@@ -249,31 +267,149 @@ static class Launcher
     }
     public static void Cmd(string cmd)
     {
-        if (string.IsNullOrWhiteSpace(cmd) || cmd.Length > 1024) return;
+        if (string.IsNullOrWhiteSpace(cmd) || cmd.Length > 2048) return;
         Process.Start(new ProcessStartInfo("cmd.exe", "/c " + cmd) { UseShellExecute = false, CreateNoWindow = true });
+    }
+
+    public static (bool Ok, string? Err) OpenFileOrScript(string opt, string target)
+    {
+        string v = (target ?? "").Trim();
+        if (v.Length == 0 || v.Length > 2048) return (false, "Path / perintah kosong");
+        try
+        {
+            switch (opt)
+            {
+                case "folder":
+                    if (!Directory.Exists(v)) return (false, $"Folder tidak ditemukan: {v}");
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"\"{v}\"") { UseShellExecute = false });
+                    return (true, null);
+                case "ps_hidden":
+                    Process.Start(new ProcessStartInfo("powershell.exe",
+                        $"-NoProfile -ExecutionPolicy Bypass -Command \"{v.Replace("\"", "\\\"")}\"")
+                    { UseShellExecute = false, CreateNoWindow = true });
+                    return (true, null);
+                case "ps_visible":
+                    Process.Start(new ProcessStartInfo("powershell.exe",
+                        $"-NoExit -NoProfile -ExecutionPolicy Bypass -Command \"{v.Replace("\"", "\\\"")}\"")
+                    { UseShellExecute = true });
+                    return (true, null);
+                default: // "open"
+                    if (!File.Exists(v) && !Directory.Exists(v))
+                        return (false, $"File / folder tidak ditemukan: {v}");
+                    Process.Start(new ProcessStartInfo(v) { UseShellExecute = true });
+                    return (true, null);
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, "Gagal membuka file/skrip: " + ex.Message);
+        }
+    }
+}
+
+/// <summary>Akses Clipboard Windows aman (thread STA + retry) & ekspansi variabel dinamis untuk Macro.</summary>
+static class ClipboardHelper
+{
+    static readonly string[] DaysId = { "Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu" };
+
+    public static string GetText()
+    {
+        string result = "";
+        var th = new Thread(() =>
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                try
+                {
+                    if (Clipboard.ContainsText()) result = Clipboard.GetText();
+                    return;
+                }
+                catch { Thread.Sleep(40); }
+            }
+        });
+        th.SetApartmentState(ApartmentState.STA);
+        th.IsBackground = true;
+        th.Start();
+        th.Join(1200);
+        return result;
+    }
+
+    public static bool SetText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        bool ok = false;
+        var th = new Thread(() =>
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                try
+                {
+                    Clipboard.SetText(text);
+                    ok = true;
+                    return;
+                }
+                catch { Thread.Sleep(40); }
+            }
+        });
+        th.SetApartmentState(ApartmentState.STA);
+        th.IsBackground = true;
+        th.Start();
+        th.Join(1200);
+        return ok;
+    }
+
+    /// <summary>Ganti variabel {date}, {time}, {datetime}, {day}, {clipboard}, {enter}, {tab}.</summary>
+    public static string ExpandVariables(string raw)
+    {
+        if (string.IsNullOrEmpty(raw) || !raw.Contains('{')) return raw;
+        var now = DateTime.Now;
+        string s = raw;
+        if (s.Contains("{date}", StringComparison.OrdinalIgnoreCase))
+            s = s.Replace("{date}", now.ToString("yyyy-MM-dd"), StringComparison.OrdinalIgnoreCase);
+        if (s.Contains("{time}", StringComparison.OrdinalIgnoreCase))
+            s = s.Replace("{time}", now.ToString("HH:mm"), StringComparison.OrdinalIgnoreCase);
+        if (s.Contains("{datetime}", StringComparison.OrdinalIgnoreCase))
+            s = s.Replace("{datetime}", now.ToString("yyyy-MM-dd HH:mm"), StringComparison.OrdinalIgnoreCase);
+        if (s.Contains("{day}", StringComparison.OrdinalIgnoreCase))
+            s = s.Replace("{day}", DaysId[(int)now.DayOfWeek], StringComparison.OrdinalIgnoreCase);
+        if (s.Contains("{clipboard}", StringComparison.OrdinalIgnoreCase))
+            s = s.Replace("{clipboard}", GetText(), StringComparison.OrdinalIgnoreCase);
+        if (s.Contains("{enter}", StringComparison.OrdinalIgnoreCase))
+            s = s.Replace("{enter}", "\n", StringComparison.OrdinalIgnoreCase);
+        if (s.Contains("{tab}", StringComparison.OrdinalIgnoreCase))
+            s = s.Replace("{tab}", "\t", StringComparison.OrdinalIgnoreCase);
+        return s;
     }
 }
 
 record MacroState(bool Running, string Id, string Name, int Step, int TotalSteps, int Loop, int TotalLoops, string Label);
 
-/// <summary>Menjalankan macro (rangkaian langkah + jeda + pengulangan) di sisi PC supaya tetap jalan walau HP terputus.</summary>
+/// <summary>Menjalankan macro (18 jenis langkah + jeda adaptif + pengulangan kustom/∞) di sisi PC agar tetap jalan walau HP terputus.</summary>
 sealed class MacroRunner
 {
+    static readonly HttpClient MacroHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
+
     CancellationTokenSource? cts;
+    long cancelGen;
+
+    public long CancelGen => Volatile.Read(ref cancelGen);
 
     public void Cancel()
     {
+        Interlocked.Increment(ref cancelGen);
         var prev = Interlocked.Exchange(ref cts, null);
         if (prev != null)
         {
             try { prev.Cancel(); } catch { }
         }
+        Input.ReleaseAllHeldKeys();
         Soundboard.StopAll();
     }
 
     static string StepDesc(JsonElement s)
     {
         var k = J.Str(s, "k") ?? "";
+        var opt = J.Str(s, "opt") ?? "";
         return k switch
         {
             "launch" => "Membuka " + (J.Str(s, "name") is { Length: > 0 } n ? n : "aplikasi"),
@@ -284,21 +420,67 @@ sealed class MacroRunner
             "sys" => "Kontrol sistem",
             "sound" => "Memutar " + (J.Str(s, "name") is { Length: > 0 } sn ? sn : "suara"),
             "delay" => $"Jeda {Math.Clamp(J.Int(s, "ms"), 0, 60000)} ms",
+            "mouse" => opt switch
+            {
+                "move" => "Pindah kursor",
+                "dclick" => "Klik ganda mouse",
+                "rclick" => "Klik kanan mouse",
+                "mclick" => "Klik tengah mouse",
+                "down" => "Tahan klik kiri",
+                "up" => "Lepas klik kiri",
+                "scroll" => "Scroll mouse",
+                _ => "Klik kiri mouse",
+            },
+            "window" => opt switch
+            {
+                "focus" => "Fokus jendela",
+                "maximize" => "Maksimalkan jendela",
+                "minimize" => "Minimalkan jendela",
+                "snap_left" => "Snap jendela ke kiri",
+                "snap_right" => "Snap jendela ke kanan",
+                "kill" => "Tutup paksa aplikasi",
+                _ => "Tutup jendela",
+            },
+            "wait" => opt switch
+            {
+                "win_close" => "Menunggu jendela tutup",
+                "sound_done" => "Menunggu suara selesai",
+                _ => "Menunggu aplikasi buka",
+            },
+            "audio" => opt switch
+            {
+                "output" => "Ganti output audio",
+                "app_vol" => "Atur volume aplikasi",
+                "app_mute" => "Mute aplikasi",
+                "app_unmute" => "Unmute aplikasi",
+                "vol_up" => "Naikkan volume PC",
+                "vol_down" => "Turunkan volume PC",
+                _ => "Kontrol audio",
+            },
+            "clipboard" => opt == "copy" ? "Salin ke clipboard" : "Tempel teks instan",
+            "template" => "Teks dinamis",
+            "key_hold" => $"Tahan tombol ({Math.Clamp(J.Int(s, "ms", 500), 50, 15000)} ms)",
+            "file" => opt.StartsWith("ps") ? "Menjalankan PowerShell" : "Membuka file / folder",
+            "http" => $"HTTP {(string.IsNullOrWhiteSpace(opt) ? "GET" : opt.ToUpperInvariant())}",
             _ => "Menjalankan langkah",
         };
     }
 
-    public void Run(string id, string name, JsonElement steps, int repeat, Action<MacroState> onProgress, Action<string> onError)
+    public void Run(string id, string name, JsonElement steps, int repeat, int stepDelayMs, Action<MacroState> onProgress, Action<string> onError)
     {
         if (steps.ValueKind != JsonValueKind.Array) return;
         var list = new List<JsonElement>();
         foreach (var e in steps.EnumerateArray())
         {
-            if (list.Count >= 50) break;
+            if (list.Count >= 200) break;
             list.Add(e.Clone());   // wajib Clone: JsonDocument asal akan di-dispose
         }
         if (list.Count == 0) return;
-        repeat = Math.Clamp(repeat, 1, 50);
+
+        // repeat == 0 berarti Loop terus (∞) sampai Stop; 1..99 untuk jumlah ulang spesifik
+        bool infinite = repeat == 0;
+        int totalLoops = infinite ? 0 : Math.Clamp(repeat, 1, 99);
+        int interDelay = Math.Clamp(stepDelayMs, 0, 2000);
 
         var local = new CancellationTokenSource();
         var prev = Interlocked.Exchange(ref cts, local);
@@ -312,47 +494,113 @@ sealed class MacroRunner
         {
             try
             {
-                for (int r = 0; r < repeat; r++)
+                int r = 0;
+                while (infinite || r < totalLoops)
                 {
+                    long loopStart = Environment.TickCount64;
                     for (int i = 0; i < list.Count; i++)
                     {
                         ct.ThrowIfCancellationRequested();
                         var s = list[i];
-                        onProgress(new MacroState(true, id, name, i + 1, list.Count, r + 1, repeat, StepDesc(s)));
-                        var k = J.Str(s, "k");
+                        onProgress(new MacroState(true, id, name, i + 1, list.Count, r + 1, totalLoops, StepDesc(s)));
+                        var k = J.Str(s, "k") ?? "";
+                        var opt = J.Str(s, "opt") ?? "";
                         switch (k)
                         {
-                            case "launch": Launcher.Launch(J.Str(s, "v") ?? ""); break;
-                            case "url": Launcher.Url(J.Str(s, "v") ?? ""); break;
-                            case "cmd": Launcher.Cmd(J.Str(s, "v") ?? ""); break;
-                            case "key": Input.Combo(J.StrList(s, "mods"), J.Str(s, "key")); break;
+                            case "launch":
+                                Launcher.Launch(J.Str(s, "v") ?? "");
+                                break;
+                            case "url":
+                                Launcher.Url(J.Str(s, "v") ?? "");
+                                break;
+                            case "cmd":
+                                Launcher.Cmd(ClipboardHelper.ExpandVariables(J.Str(s, "v") ?? ""));
+                                break;
+                            case "key":
+                                Input.Combo(J.StrList(s, "mods"), J.Str(s, "key"));
+                                break;
                             case "text":
-                                Input.Type(0, J.Str(s, "v"));
+                            {
+                                string txt = ClipboardHelper.ExpandVariables(J.Str(s, "v") ?? "");
+                                Input.Type(0, txt);
                                 if (J.Str(s, "key") == "enter")
                                 {
                                     await Task.Delay(60, ct);
                                     Input.Combo(null, "Enter");
                                 }
                                 break;
+                            }
                             case "sys":
-                                ExecSysStep(J.Str(s, "v") ?? "", J.Int(s, "ms", 50));
+                                await ExecSysStepAsync(J.Str(s, "v") ?? "", J.Int(s, "ms", 50));
                                 break;
                             case "sound":
                             {
-                                var (ok, err) = Soundboard.Play(J.Str(s, "v") ?? "", J.Int(s, "ms", 100), J.Str(s, "name"));
+                                var (ok, err) = Soundboard.Play(J.Str(s, "v") ?? "", J.Int(s, "ms", 100), J.Str(s, "name"), out var doneTask);
+                                if (!ok && err != null) onError(err);
+                                else if (opt == "wait" || J.Str(s, "key") == "wait")
+                                {
+                                    await Task.WhenAny(doneTask, Task.Delay(300_000, ct));
+                                    ct.ThrowIfCancellationRequested();
+                                }
+                                break;
+                            }
+                            case "delay":
+                                await Task.Delay(Math.Clamp(J.Int(s, "ms"), 0, 60000), ct);
+                                break;
+                            case "mouse":
+                                ExecMouseStep(opt, J.Int(s, "x", 500), J.Int(s, "y", 500), J.Int(s, "ms", 0));
+                                break;
+                            case "window":
+                            {
+                                var (ok, err) = WindowControl.ManageWindow(opt, J.Str(s, "v"));
                                 if (!ok && err != null) onError(err);
                                 break;
                             }
-                            case "delay": await Task.Delay(Math.Clamp(J.Int(s, "ms"), 0, 60000), ct); break;
+                            case "wait":
+                                await ExecWaitStepAsync(opt, J.Str(s, "v") ?? "", J.Int(s, "ms", 15000), ct);
+                                break;
+                            case "audio":
+                            {
+                                var (ok, err) = ExecAudioStep(opt, J.Str(s, "v") ?? "", J.Int(s, "ms", 50));
+                                if (!ok && err != null) onError(err);
+                                break;
+                            }
+                            case "clipboard":
+                                await ExecClipboardStepAsync(opt, J.Str(s, "v") ?? "", ct);
+                                break;
+                            case "template":
+                                await ExecTemplateStepAsync(opt, J.Str(s, "v") ?? "", J.Str(s, "key") == "enter", ct);
+                                break;
+                            case "key_hold":
+                                await ExecKeyHoldStepAsync(J.StrList(s, "mods"), J.Str(s, "key"), J.Int(s, "ms", 500), ct);
+                                break;
+                            case "file":
+                            {
+                                var (ok, err) = Launcher.OpenFileOrScript(opt, ClipboardHelper.ExpandVariables(J.Str(s, "v") ?? ""));
+                                if (!ok && err != null) onError(err);
+                                break;
+                            }
+                            case "http":
+                            {
+                                var (ok, err) = await ExecHttpStepAsync(opt, J.Str(s, "v") ?? "", J.Str(s, "key") ?? "", J.Str(s, "name") ?? "", ct);
+                                if (!ok && err != null) onError(err);
+                                break;
+                            }
                         }
-                        if (k != "delay") await Task.Delay(150, ct);
+                        if (k != "delay" && k != "wait" && interDelay > 0)
+                            await Task.Delay(interDelay, ct);
                     }
+                    r++;
+                    // Proteksi CPU untuk loop tak terbatas dengan jeda 0 ms
+                    if (infinite && Environment.TickCount64 - loopStart < 50)
+                        await Task.Delay(50, ct);
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { onError("Macro gagal: " + ex.Message); }
             finally
             {
+                Input.ReleaseAllHeldKeys();
                 if (Interlocked.CompareExchange(ref cts, null, local) == local)
                     onProgress(new MacroState(false, "", "", 0, 0, 0, 0, ""));
                 try { local.Dispose(); } catch { }
@@ -360,21 +608,206 @@ sealed class MacroRunner
         });
     }
 
-    static void ExecSysStep(string act, int val)
+    static void ExecMouseStep(string opt, int xPermille, int yPermille, int ms)
+    {
+        if (opt == "scroll")
+        {
+            if (xPermille >= 0 && yPermille >= 0)
+                Input.MoveAbs(xPermille / 1000.0, yPermille / 1000.0, "move");
+            int notches = Math.Clamp(ms, -25, 25);
+            if (notches != 0) Input.Scroll(0, notches * 120);
+            return;
+        }
+        string act = string.IsNullOrWhiteSpace(opt) ? "click" : opt;
+        if (xPermille < 0 || yPermille < 0)
+        {
+            // Aksi di posisi kursor saat ini tanpa memindahkan kursor
+            switch (act)
+            {
+                case "click": Input.Button("left", "click"); break;
+                case "dclick": Input.Button("left", "click"); Thread.Sleep(40); Input.Button("left", "click"); break;
+                case "rclick": Input.Button("right", "click"); break;
+                case "mclick": Input.Button("middle", "click"); break;
+                case "down": Input.Button("left", "down"); break;
+                case "up": Input.Button("left", "up"); break;
+            }
+            return;
+        }
+        Input.MoveAbs(Math.Clamp(xPermille, 0, 1000) / 1000.0, Math.Clamp(yPermille, 0, 1000) / 1000.0, act);
+    }
+
+    static async Task ExecWaitStepAsync(string opt, string target, int timeoutMs, CancellationToken ct)
+    {
+        int limit = Math.Clamp(timeoutMs, 500, 120_000);
+        if (opt == "sound_done")
+        {
+            await Soundboard.WaitCurrentAsync(limit, ct);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(target)) return;
+        bool waitClose = opt == "win_close";
+        long deadline = Environment.TickCount64 + limit;
+        while (!ct.IsCancellationRequested && Environment.TickCount64 < deadline)
+        {
+            bool open = WindowControl.IsWindowOpen(target);
+            if ((!waitClose && open) || (waitClose && !open)) return;
+            await Task.Delay(250, ct);
+        }
+    }
+
+    static (bool Ok, string? Err) ExecAudioStep(string opt, string target, int val)
+    {
+        switch (opt)
+        {
+            case "output":
+                return AudioController.SetDefaultOutput(target);
+            case "app_vol":
+                if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
+                AudioController.SetApp(0, target, null, Math.Clamp(val, 0, 100), null);
+                return (true, null);
+            case "app_mute":
+                if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
+                AudioController.SetApp(0, target, null, null, true);
+                return (true, null);
+            case "app_unmute":
+                if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
+                AudioController.SetApp(0, target, null, null, false);
+                return (true, null);
+            case "vol_up":
+                AudioController.Step(Math.Clamp(val <= 0 ? 10 : val, 1, 50));
+                return (true, null);
+            case "vol_down":
+                AudioController.Step(-Math.Clamp(val <= 0 ? 10 : val, 1, 50));
+                return (true, null);
+            default:
+                return (true, null);
+        }
+    }
+
+    static async Task ExecClipboardStepAsync(string opt, string rawText, CancellationToken ct)
+    {
+        string text = ClipboardHelper.ExpandVariables(rawText);
+        if (string.IsNullOrEmpty(text)) return;
+        string? prev = opt == "paste_keep" ? ClipboardHelper.GetText() : null;
+        if (!ClipboardHelper.SetText(text)) return;
+        if (opt == "paste" || opt == "paste_keep")
+        {
+            await Task.Delay(45, ct);
+            Input.Combo(new[] { "ctrl" }, "V");
+            if (opt == "paste_keep" && prev != null)
+            {
+                await Task.Delay(160, ct);
+                if (prev.Length > 0) ClipboardHelper.SetText(prev);
+            }
+        }
+    }
+
+    static async Task ExecTemplateStepAsync(string opt, string rawText, bool pressEnter, CancellationToken ct)
+    {
+        string text = ClipboardHelper.ExpandVariables(rawText);
+        if (string.IsNullOrEmpty(text)) return;
+        if (opt == "paste")
+        {
+            await ExecClipboardStepAsync("paste_keep", text, ct);
+        }
+        else
+        {
+            Input.Type(0, text);
+        }
+        if (pressEnter)
+        {
+            await Task.Delay(60, ct);
+            Input.Combo(null, "Enter");
+        }
+    }
+
+    static async Task ExecKeyHoldStepAsync(List<string> mods, string? key, int holdMs, CancellationToken ct)
+    {
+        int ms = Math.Clamp(holdMs, 50, 15000);
+        var held = Input.KeyDown(mods, key);
+        if (held.Count == 0) return;
+        try
+        {
+            await Task.Delay(ms, ct);
+        }
+        finally
+        {
+            Input.KeyUp(held);
+        }
+    }
+
+    static async Task<(bool Ok, string? Err)> ExecHttpStepAsync(string opt, string url, string body, string headerLine, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return (false, "URL HTTP harus diawali http:// atau https://");
+        }
+        try
+        {
+            var method = opt.ToUpperInvariant() switch
+            {
+                "POST" => HttpMethod.Post,
+                "PUT" => HttpMethod.Put,
+                _ => HttpMethod.Get,
+            };
+            using var req = new HttpRequestMessage(method, uri);
+            if (!string.IsNullOrWhiteSpace(headerLine))
+            {
+                int colon = headerLine.IndexOf(':');
+                if (colon > 0)
+                {
+                    string hName = headerLine[..colon].Trim();
+                    string hVal = headerLine[(colon + 1)..].Trim();
+                    if (hName.Length > 0 && !hName.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                        req.Headers.TryAddWithoutValidation(hName, hVal);
+                }
+            }
+            if ((method == HttpMethod.Post || method == HttpMethod.Put) && !string.IsNullOrEmpty(body))
+            {
+                string expanded = ClipboardHelper.ExpandVariables(body);
+                string trimmed = expanded.TrimStart();
+                string mediaType = (trimmed.StartsWith('{') || trimmed.StartsWith('[')) ? "application/json" : "text/plain";
+                req.Content = new StringContent(expanded, Encoding.UTF8, mediaType);
+            }
+            using var resp = await MacroHttp.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+                return (false, $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}");
+            return (true, null);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return (false, "HTTP gagal: " + ex.Message);
+        }
+    }
+
+    static async Task ExecSysStepAsync(string act, int val)
     {
         switch (act)
         {
             case "playpause": Input.Combo(null, "MediaPlayPause"); break;
             case "next": Input.Combo(null, "MediaNext"); break;
             case "prev": Input.Combo(null, "MediaPrev"); break;
+            case "media_stop": Input.Combo(null, "MediaStop"); break;
             case "mute": AudioController.ToggleMute(); break;
             case "mic_toggle": AudioController.ToggleMic(); break;
             case "vol_set": AudioController.SetVolume(val); break;
             case "bright_set": SystemControl.QueueBrightness(val); break;
             case "win_switch": WindowControl.Switch(false); break;
+            case "close_win": Input.Combo(new[] { "alt" }, "F4"); break;
             case "desktop": Input.Combo(new[] { "win" }, "D"); break;
+            case "screenshot": Input.Combo(new[] { "win" }, "PrintScreen"); break;
+            case "snip": Input.Combo(new[] { "win", "shift" }, "S"); break;
+            case "wifi_toggle": await SystemControl.ToggleWifiAsync(); break;
+            case "bt_toggle": await SystemControl.ToggleBluetoothAsync(); break;
+            case "power_saver": SystemControl.SetPowerPlan("saver"); break;
+            case "power_balanced": SystemControl.SetPowerPlan("balanced"); break;
+            case "power_high": SystemControl.SetPowerPlan("high"); break;
             case "lock": Power.Do("lock"); break;
             case "sleep": Power.Do("sleep"); break;
+            case "restart": Power.Do("restart"); break;
+            case "shutdown": Power.Do("shutdown"); break;
         }
     }
 }
@@ -388,8 +821,55 @@ static class WindowControl
     static List<IntPtr> cycle = new();
     static int cycleIdx;
     static long lastSwitch;
+    static IntPtr lastHwnd;
     static uint lastPid;
     static string lastProc = "";
+
+    static readonly HashSet<string> ProtectedProcs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "system", "idle", "smss", "csrss", "wininit", "winlogon", "services", "lsass",
+        "svchost", "dwm", "explorer", "taskmgr", "pcremote", "audiodg", "fontdrvhost",
+        "sihost", "ctfmon", "runtimebroker", "searchhost", "shellexperiencehost",
+    };
+
+    static string ResolveRealProcess(IntPtr hwnd, uint pid)
+    {
+        string proc = "";
+        try
+        {
+            using var p = Process.GetProcessById((int)pid);
+            proc = (p.ProcessName ?? "").ToLowerInvariant();
+        }
+        catch { return ""; }
+
+        // Aplikasi Microsoft Store / UWP (WhatsApp Store, Photos, Apple Music, Media Player, Netflix) berjalan di dalam ApplicationFrameHost.
+        // Cari child window untuk mendapatkan PID & nama proses aplikasi UWP yang asli!
+        if (proc == "applicationframehost")
+        {
+            uint realChildPid = 0;
+            EnumChildWindows(hwnd, (child, _) =>
+            {
+                GetWindowThreadProcessId(child, out uint cpid);
+                if (cpid != 0 && cpid != pid)
+                {
+                    realChildPid = cpid;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            if (realChildPid != 0)
+            {
+                try
+                {
+                    using var cp = Process.GetProcessById((int)realChildPid);
+                    string childProc = (cp.ProcessName ?? "").ToLowerInvariant();
+                    if (childProc.Length > 0) return childProc;
+                }
+                catch { }
+            }
+        }
+        return proc;
+    }
 
     static bool IsAltTabWindow(IntPtr h, IntPtr shell)
     {
@@ -504,7 +984,7 @@ static class WindowControl
             var hwnd = ActiveRoot();
             if (hwnd == IntPtr.Zero || hwnd == GetShellWindow()) return new ActiveApp("", "");
 
-            var sb = new System.Text.StringBuilder(256);
+            var sb = new StringBuilder(256);
             int len = GetWindowTextW(hwnd, sb, sb.Capacity);
             string title = len > 0 ? sb.ToString() : "";
 
@@ -514,18 +994,15 @@ static class WindowControl
             string proc;
             lock (Gate)
             {
-                if (pid == lastPid && lastProc.Length > 0)
+                // Kunci cache berdasarkan pasangan (hwnd, pid) agar 2 aplikasi UWP berbeda dalam ApplicationFrameHost tidak saling tertukar!
+                if (hwnd == lastHwnd && pid == lastPid && lastProc.Length > 0 && lastProc != "applicationframehost")
                 {
                     proc = lastProc;
                 }
                 else
                 {
-                    try
-                    {
-                        using var p = Process.GetProcessById((int)pid);
-                        proc = (p.ProcessName ?? "").ToLowerInvariant();
-                    }
-                    catch { proc = ""; }
+                    proc = ResolveRealProcess(hwnd, pid);
+                    lastHwnd = hwnd;
                     lastPid = pid;
                     lastProc = proc;
                 }
@@ -535,6 +1012,144 @@ static class WindowControl
             return new ActiveApp(proc, title);
         }
         catch { return new ActiveApp("", ""); }
+    }
+
+    public static List<ActiveApp> ListOpenWindows()
+    {
+        var res = new List<ActiveApp>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var h in ListWindows())
+            {
+                var sb = new StringBuilder(256);
+                int len = GetWindowTextW(h, sb, sb.Capacity);
+                string title = len > 0 ? sb.ToString().Trim() : "";
+                GetWindowThreadProcessId(h, out uint pid);
+                if (pid == 0) continue;
+                string proc = ResolveRealProcess(h, pid);
+                if (proc.Length == 0 || proc == "pcremote") continue;
+                if (seen.Add(proc)) res.Add(new ActiveApp(proc, title));
+            }
+        }
+        catch { }
+        return res.OrderBy(x => x.Proc, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    static IntPtr FindWindowByTarget(string target)
+    {
+        string q = target.Trim().ToLowerInvariant();
+        if (q.EndsWith(".exe")) q = q[..^4];
+        if (q.Length == 0) return IntPtr.Zero;
+
+        IntPtr titleMatch = IntPtr.Zero;
+        foreach (var h in ListWindows())
+        {
+            GetWindowThreadProcessId(h, out uint pid);
+            if (pid != 0)
+            {
+                string proc = ResolveRealProcess(h, pid);
+                if (proc == q || (q.Length >= 3 && proc.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                    return h;
+            }
+            if (titleMatch == IntPtr.Zero)
+            {
+                var sb = new StringBuilder(256);
+                int len = GetWindowTextW(h, sb, sb.Capacity);
+                if (len > 0 && sb.ToString().Contains(q, StringComparison.OrdinalIgnoreCase))
+                    titleMatch = h;
+            }
+        }
+        return titleMatch;
+    }
+
+    public static bool IsWindowOpen(string target)
+    {
+        string q = target.Trim().ToLowerInvariant();
+        if (q.EndsWith(".exe")) q = q[..^4];
+        if (q.Length == 0) return false;
+        if (FindWindowByTarget(q) != IntPtr.Zero) return true;
+        try
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (string.Equals(p.ProcessName, q, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public static (bool Ok, string? Err) ManageWindow(string action, string? target)
+    {
+        string act = (action ?? "focus").Trim().ToLowerInvariant();
+        string q = (target ?? "").Trim();
+        if (q.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) q = q[..^4];
+
+        if (act == "kill")
+        {
+            if (q.Length == 0) return (false, "Nama aplikasi yang ingin ditutup kosong");
+            if (ProtectedProcs.Contains(q)) return (false, $"Proses sistem \"{q}\" dilindungi dan tidak boleh ditutup paksa");
+            int killed = 0;
+            try
+            {
+                foreach (var p in Process.GetProcesses())
+                {
+                    try
+                    {
+                        if (string.Equals(p.ProcessName, q, StringComparison.OrdinalIgnoreCase) && !ProtectedProcs.Contains(p.ProcessName))
+                        {
+                            p.Kill(entireProcessTree: false);
+                            killed++;
+                        }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+            return killed > 0 ? (true, null) : (false, $"Aplikasi \"{q}\" tidak sedang berjalan");
+        }
+
+        IntPtr hwnd = q.Length > 0 ? FindWindowByTarget(q) : ActiveRoot();
+        if (hwnd == IntPtr.Zero)
+            return q.Length > 0 ? (false, $"Jendela \"{q}\" tidak ditemukan") : (false, "Tidak ada jendela aktif");
+
+        switch (act)
+        {
+            case "focus":
+                BringToFront(hwnd);
+                return (true, null);
+            case "maximize":
+                BringToFront(hwnd);
+                ShowWindow(hwnd, SW_MAXIMIZE);
+                return (true, null);
+            case "minimize":
+                ShowWindow(hwnd, SW_MINIMIZE);
+                return (true, null);
+            case "snap_left":
+                BringToFront(hwnd);
+                Thread.Sleep(60);
+                Input.Combo(new[] { "win" }, "Left");
+                return (true, null);
+            case "snap_right":
+                BringToFront(hwnd);
+                Thread.Sleep(60);
+                Input.Combo(new[] { "win" }, "Right");
+                return (true, null);
+            case "close":
+                PostMessageW(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                return (true, null);
+            default:
+                BringToFront(hwnd);
+                return (true, null);
+        }
     }
 }
 
@@ -549,6 +1164,23 @@ static class SystemControl
     static int wmiState;        // 0 = belum dicek, 1 = tersedia, -1 = tidak tersedia
     static long wmiCheckedAt;
     static volatile int softBrightness = 100;
+    public static event Action? BrightnessApplied;
+
+    public static void SetPowerPlan(string plan)
+    {
+        string guid = plan switch
+        {
+            "saver" => "a1841308-3541-4fab-bc81-f71556f20b4a",
+            "high" => "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+            _ => "381b4222-f694-41f0-9685-ff5bb260df2e", // Balanced
+        };
+        try
+        {
+            Process.Start(new ProcessStartInfo("powercfg.exe", "/setactive " + guid)
+            { UseShellExecute = false, CreateNoWindow = true });
+        }
+        catch { }
+    }
 
     public static async Task<SysSnap> SnapshotAsync()
     {
@@ -632,10 +1264,11 @@ static class SystemControl
                 {
                     target = pendingBrightness;
                     pendingBrightness = -1;
-                    if (target < 0) { brightRunning = false; return; }
+                    if (target < 0) { brightRunning = false; break; }
                 }
                 ApplyBrightness(target);
             }
+            try { BrightnessApplied?.Invoke(); } catch { }
         });
     }
 

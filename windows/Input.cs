@@ -85,6 +85,7 @@ static class Input
     }
 
     static readonly object KeyGate = new();
+    static readonly HashSet<ushort> HeldKeys = new();
     static readonly ConcurrentQueue<Action> KeyQueue = new();
     static readonly ManualResetEventSlim KeyWake = new(false);
     static int keyThreadStarted;
@@ -207,6 +208,66 @@ static class Input
         for (int i = down.Count - 1; i >= 0; i--) l.Add(K(down[i], true));
         Send(l);
         return true;
+    }
+
+    /// <summary>Menahan tombol keyboard + modifier untuk langkah Macro Key Hold (wajib dilepas lewat KeyUp).</summary>
+    public static List<ushort> KeyDown(IEnumerable<string>? mods, string? key)
+    {
+        var pressed = new List<ushort>();
+        lock (KeyGate)
+        {
+            if (mods != null)
+                foreach (var m in mods)
+                    if (Mods.TryGetValue(m, out var mv) && !pressed.Contains(mv)) pressed.Add(mv);
+
+            if (ResolveKey(key, out ushort vk, out byte extra))
+            {
+                if ((extra & 1) != 0 && !pressed.Contains(0xA0)) pressed.Add(0xA0);
+                if ((extra & 2) != 0 && !pressed.Contains(0xA2)) pressed.Add(0xA2);
+                if ((extra & 4) != 0 && !pressed.Contains(0xA4)) pressed.Add(0xA4);
+                if (!pressed.Contains(vk)) pressed.Add(vk);
+            }
+            if (pressed.Count == 0) return pressed;
+
+            var l = new List<INPUT>(pressed.Count);
+            foreach (var code in pressed)
+            {
+                HeldKeys.Add(code);
+                l.Add(K(code, false));
+            }
+            Send(l);
+        }
+        return pressed;
+    }
+
+    /// <summary>Melepas daftar virtual-key yang sedang ditahan oleh KeyDown.</summary>
+    public static void KeyUp(IReadOnlyList<ushort>? pressed)
+    {
+        if (pressed == null || pressed.Count == 0) return;
+        lock (KeyGate)
+        {
+            var l = new List<INPUT>(pressed.Count);
+            for (int i = pressed.Count - 1; i >= 0; i--)
+            {
+                ushort code = pressed[i];
+                HeldKeys.Remove(code);
+                l.Add(K(code, true));
+            }
+            Send(l);
+        }
+    }
+
+    /// <summary>Lepaskan semua tombol keyboard yang masih tertahan oleh Macro jika koneksi terputus / dibatalkan.</summary>
+    public static void ReleaseAllHeldKeys()
+    {
+        lock (KeyGate)
+        {
+            if (HeldKeys.Count == 0) return;
+            var l = new List<INPUT>(HeldKeys.Count);
+            foreach (var code in HeldKeys) l.Add(K(code, true));
+            HeldKeys.Clear();
+            Send(l);
+        }
     }
 
     /// <summary>
@@ -520,9 +581,10 @@ static class Input
 
     public static bool HasHeldButtons => Volatile.Read(ref heldButtons) != 0;
 
-    /// <summary>Lepaskan semua tombol mouse yang masih tertahan (dipanggil watchdog saat koneksi putus mendadak).</summary>
+    /// <summary>Lepaskan semua tombol mouse & keyboard yang masih tertahan (dipanggil watchdog saat koneksi putus mendadak).</summary>
     public static void ReleaseAllHeld()
     {
+        ReleaseAllHeldKeys();
         int mask = Interlocked.Exchange(ref heldButtons, 0);
         if (mask == 0) return;
         FlushMove();
@@ -572,7 +634,17 @@ static class Input
         Send(l);
     }
 
-    /// <summary>Pindahkan kursor ke koordinat absolut [0..1] pada monitor utama (Sentuh Langsung Fullscreen) + aksi klik/drag opsional.</summary>
+    /// <summary>Baca posisi kursor saat ini dalam skala 0..1000 terhadap monitor utama (untuk Macro Aksi Mouse).</summary>
+    public static (int X, int Y) GetCursorPermille()
+    {
+        var b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        if (!GetCursorPos(out var p)) return (500, 500);
+        int x = Math.Clamp((int)Math.Round((p.X - b.Left) * 1000.0 / Math.Max(1, b.Width - 1)), 0, 1000);
+        int y = Math.Clamp((int)Math.Round((p.Y - b.Top) * 1000.0 / Math.Max(1, b.Height - 1)), 0, 1000);
+        return (x, y);
+    }
+
+    /// <summary>Pindahkan kursor ke koordinat absolut [0..1] pada monitor utama (Sentuh Langsung Fullscreen / Macro) + aksi klik/drag opsional.</summary>
     public static void MoveAbs(double nx, double ny, string? action)
     {
         FlushMove();
@@ -595,7 +667,7 @@ static class Input
 
         if (string.IsNullOrEmpty(action) || action == "move") return;
 
-        var l = new List<INPUT>(2);
+        var l = new List<INPUT>(4);
         switch (action)
         {
             case "click":
@@ -603,10 +675,22 @@ static class Input
                 l.Add(M(MOUSEEVENTF_LEFTDOWN));
                 l.Add(M(MOUSEEVENTF_LEFTUP));
                 break;
+            case "dclick":
+                Interlocked.And(ref heldButtons, ~1);
+                l.Add(M(MOUSEEVENTF_LEFTDOWN));
+                l.Add(M(MOUSEEVENTF_LEFTUP));
+                l.Add(M(MOUSEEVENTF_LEFTDOWN));
+                l.Add(M(MOUSEEVENTF_LEFTUP));
+                break;
             case "rclick":
                 Interlocked.And(ref heldButtons, ~2);
                 l.Add(M(MOUSEEVENTF_RIGHTDOWN));
                 l.Add(M(MOUSEEVENTF_RIGHTUP));
+                break;
+            case "mclick":
+                Interlocked.And(ref heldButtons, ~4);
+                l.Add(M(MOUSEEVENTF_MIDDLEDOWN));
+                l.Add(M(MOUSEEVENTF_MIDDLEUP));
                 break;
             case "down":
                 Interlocked.Or(ref heldButtons, 1);

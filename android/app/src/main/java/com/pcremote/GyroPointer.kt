@@ -106,12 +106,14 @@ class GyroPointerEngine(
 
     @Volatile var sensitivity: Float = 1.2f
     @Volatile var holdToAim: Boolean = true
+    @Volatile var naturalScroll: Boolean = true
     @Volatile var displayRotation: Int = Surface.ROTATION_0
     @Volatile var movedSinceClutch: Boolean = false
         private set
     @Volatile private var clutchTouching: Boolean = false
     @Volatile private var clutchDownAtMs: Long = 0L
     @Volatile private var scrollPaused: Boolean = false
+    @Volatile private var gyroScrollHeld: Boolean = false
     @Volatile private var heldMask: Int = 0
     @Volatile private var freezeUntilMs: Long = 0L
     @Volatile private var pendingReset: Boolean = false
@@ -150,6 +152,7 @@ class GyroPointerEngine(
     private var wasAiming = false
     private var remX = 0f
     private var remY = 0f
+    private var remScrollY = 0f
     private var clutchTravelPx = 0f
 
     private val filterX = FastGyroFilter()
@@ -165,6 +168,14 @@ class GyroPointerEngine(
 
     fun setScrollPaused(paused: Boolean) {
         scrollPaused = paused
+    }
+
+    /** Mode Gyro Scroll: tahan tombol Scroll lalu miringkan pergelangan tangan naik/turun untuk menggulir halaman. */
+    fun setGyroScrollHeld(active: Boolean) {
+        if (!active && gyroScrollHeld) {
+            freezeForTap(90L)
+        }
+        gyroScrollHeld = active
     }
 
     private fun buttonBit(btn: String): Int = when (btn) {
@@ -229,11 +240,13 @@ class GyroPointerEngine(
             clutchTouching = false
             clutchDownAtMs = 0L
             scrollPaused = false
+            gyroScrollHeld = false
             heldMask = 0
             freezeUntilMs = 0L
             displayRotation = readDisplayRotation(appCtx)
             remX = 0f
             remY = 0f
+            remScrollY = 0f
             clutchTravelPx = 0f
             filterX.reset()
             filterY.reset()
@@ -263,10 +276,12 @@ class GyroPointerEngine(
             hasLastR = false
             remX = 0f
             remY = 0f
+            remScrollY = 0f
             clutchTravelPx = 0f
             wasAiming = false
             clutchTouching = false
             scrollPaused = false
+            gyroScrollHeld = false
             heldMask = 0
             freezeUntilMs = 0L
             filterX.reset()
@@ -413,6 +428,7 @@ class GyroPointerEngine(
             }
         }
 
+        val scrollingByGyro = gyroScrollHeld
         val anyBtnHeld = heldMask != 0
         val modeAllows = if (holdToAim) (clutchTouching || anyBtnHeld) else !clutchTouching
         val frozenByClick = if (nowMs < freezeUntilMs) {
@@ -431,12 +447,13 @@ class GyroPointerEngine(
         val inTapGrace = holdToAim && clutchTouching && !anyBtnHeld &&
             (nowMs - clutchDownAtMs < 55L) && mag < 0.35f
 
-        val shouldAim = modeAllows && !scrollPaused && !frozenByClick && !inTapGrace
-        if (!shouldAim) {
+        val shouldProcess = scrollingByGyro || (modeAllows && !scrollPaused && !frozenByClick && !inTapGrace)
+        if (!shouldProcess) {
             if (wasAiming) {
                 wasAiming = false
                 remX = 0f
                 remY = 0f
+                remScrollY = 0f
                 lastEmitNs = 0L
                 filterX.reset()
                 filterY.reset()
@@ -447,6 +464,7 @@ class GyroPointerEngine(
             wasAiming = true
             remX = 0f
             remY = 0f
+            remScrollY = 0f
             clutchTravelPx = 0f
             lastEmitNs = 0L
             filterX.reset()
@@ -576,6 +594,27 @@ class GyroPointerEngine(
 
         val fx = filterX.filter(rawWx, dt)
         val fy = filterY.filter(rawWy, dt)
+
+        // Mode Gyro Scroll: tahan tombol Scroll -> ayun pergelangan tangan atas/bawah menggulir halaman dengan halus!
+        if (scrollingByGyro) {
+            remX = 0f
+            remY = 0f
+            val scrollDz = 0.045f
+            if (abs(fy) <= scrollDz) return
+            val effectiveFy = if (fy > 0f) fy - scrollDz else fy + scrollDz
+            val sens = sensitivity.coerceIn(0.4f, 3.0f)
+            // rawWy < 0 saat ujung HP diangkat ke atas -> scroll ke atas (wheel > 0); mengikuti arah scroll natural
+            val dir = if (naturalScroll) -1f else 1f
+            remScrollY += dir * effectiveFy * dt * (460f * sens)
+            if (lastEmitNs != 0L && tsNs - lastEmitNs < 16_000_000L) return
+            lastEmitNs = tsNs
+            val dy = remScrollY.roundToInt()
+            if (dy != 0) {
+                remScrollY -= dy
+                conn.mouseScroll(0, dy)
+            }
+            return
+        }
 
         // Precision Tightening kontinu (nol lag & nol lonjakan di ambang deadzone):
         // - 0.006..0.090 rad/s (~0.3°–5.2°/s): getaran mikro tangan diredam mulus dari 0× ke 1× agar bidik ikon kecil mantap.
