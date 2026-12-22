@@ -114,7 +114,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "23.0";
+    public const string AppVersion = "23.1";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;

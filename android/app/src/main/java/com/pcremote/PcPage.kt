@@ -367,7 +367,7 @@ fun PcPage() {
             ) {
                 CleanSlider(
                     value = timerStepIdx.toFloat(),
-                    onValueChange = { timerStepIdx = it.toInt().coerceIn(0, timerSteps.lastIndex) },
+                    onValueChange = { timerStepIdx = kotlin.math.round(it).toInt().coerceIn(0, timerSteps.lastIndex) },
                     valueRange = 0f..timerSteps.lastIndex.toFloat(),
                     slim = tight && !narrow,
                     modifier = Modifier.weight(1f),

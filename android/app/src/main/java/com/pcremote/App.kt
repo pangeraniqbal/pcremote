@@ -79,7 +79,6 @@ import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SpeakerPhone
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
@@ -249,7 +248,6 @@ private fun ScreenMonitorView(
     var fsScaleMode by remember { mutableStateOf(FsScaleMode.FIT) }
     var directTouch by remember { mutableStateOf(false) }
     var fsGyro by Core.padGyro
-    var fsGyroScrollHeld by remember { mutableStateOf(false) }
     var showKb by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
     var hudTick by remember { mutableIntStateOf(0) }
@@ -258,7 +256,6 @@ private fun ScreenMonitorView(
     val cfg = LocalConfiguration.current
     fsGyroEngine.sensitivity = gyroSens
     fsGyroEngine.holdToAim = gyroHoldMode
-    fsGyroEngine.naturalScroll = natural
     fsGyroEngine.displayRotation = remember(cfg.orientation, ctx) { readDisplayRotation(ctx) }
 
     val runFsGyro = fullscreen && fsGyro && hasGyro && !showKb && connState is Conn.Online
@@ -269,13 +266,9 @@ private fun ScreenMonitorView(
                 Core.toasts.tryEmit("Sensor gyroscope tidak tersedia di HP ini")
             }
         } else {
-            fsGyroScrollHeld = false
-            fsGyroEngine.setGyroScrollHeld(false)
             fsGyroEngine.stop()
         }
         onDispose {
-            fsGyroScrollHeld = false
-            fsGyroEngine.setGyroScrollHeld(false)
             fsGyroEngine.stop()
         }
     }
@@ -1026,56 +1019,6 @@ private fun ScreenMonitorView(
                                 maxLines = 1,
                             )
                         }
-                    }
-                }
-
-                // Pil tahan Gyro Scroll mengambang di bawah layar penuh saat Gyro aktif & keyboard tertutup
-                if (fsGyro && hasGyro && !showKb) {
-                    val gScrollBg by animateColorAsState(
-                        targetValue = if (fsGyroScrollHeld) Accent else Surf.copy(alpha = 0.86f),
-                        animationSpec = tween(140),
-                        label = "fsGyroScrollBg",
-                    )
-                    Row(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(bottom = 14.dp)
-                            .height(34.dp)
-                            .clip(CircleShape)
-                            .background(gScrollBg)
-                            .pointerInput(fsGyroEngine) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    down.consume()
-                                    fsGyroScrollHeld = true
-                                    fsGyroEngine.setGyroScrollHeld(true)
-                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    try {
-                                        while (true) {
-                                            val ev = awaitPointerEvent()
-                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                            ch.consume()
-                                            if (!ch.pressed) break
-                                        }
-                                    } finally {
-                                        fsGyroScrollHeld = false
-                                        fsGyroEngine.setGyroScrollHeld(false)
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Icons.Default.SwapVert, "Gyro Scroll", tint = Ink, modifier = Modifier.size(16.dp))
-                        Text(
-                            if (fsGyroScrollHeld) "Ayun atas/bawah…" else "Tahan Scroll",
-                            color = Ink,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
                     }
                 }
 

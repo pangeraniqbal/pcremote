@@ -52,7 +52,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -315,7 +314,6 @@ fun PadPage() {
     val cfg = LocalConfiguration.current
     gyroEngine.sensitivity = gyroSens
     gyroEngine.holdToAim = gyroHoldMode
-    gyroEngine.naturalScroll = natural
     gyroEngine.displayRotation = remember(cfg.orientation, ctx) { readDisplayRotation(ctx) }
 
     var appResumed by remember(lifecycleOwner) {
@@ -603,15 +601,12 @@ private fun UnifiedTrackpadCard(
 ) {
     val hf = LocalHapticFeedback.current
     var clutchDown by remember { mutableStateOf(false) }
-    var gyroScrollDown by remember { mutableStateOf(false) }
 
     LaunchedEffect(gyroOn) {
         if (!gyroOn) {
             clutchDown = false
-            gyroScrollDown = false
             gyroEngine?.setClutchTouching(false)
             gyroEngine?.setScrollPaused(false)
-            gyroEngine?.setGyroScrollHeld(false)
         }
     }
 
@@ -904,48 +899,21 @@ private fun UnifiedTrackpadCard(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Column(
-                            Modifier.padding(
-                                top = if (compactBar) 38.dp else 44.dp,
-                                bottom = 10.dp,
-                                start = 14.dp,
-                                end = 14.dp,
-                            ),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(if (compactBar) 6.dp else 10.dp, Alignment.CenterVertically),
-                        ) {
-                            if (showCenterIcon) {
-                                Box(
-                                    Modifier
-                                        .size(if (compactBar) 40.dp else 52.dp)
-                                        .clip(CircleShape)
-                                        .background(badgeBg),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (!activeAim && !gyroCalibrating) Icons.Default.Pause else Icons.Default.ControlCamera,
-                                        contentDescription = null,
-                                        tint = badgeTint,
-                                        modifier = Modifier.size(if (compactBar) 20.dp else 26.dp),
-                                    )
-                                }
+                        if (showCenterIcon) {
+                            Box(
+                                Modifier
+                                    .size(if (compactBar) 40.dp else 52.dp)
+                                    .clip(CircleShape)
+                                    .background(badgeBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (!activeAim && !gyroCalibrating) Icons.Default.Pause else Icons.Default.ControlCamera,
+                                    contentDescription = null,
+                                    tint = badgeTint,
+                                    modifier = Modifier.size(if (compactBar) 20.dp else 26.dp),
+                                )
                             }
-                            val hintText = when {
-                                gyroCalibrating -> "Menyiapkan sensor…"
-                                gyroHoldMode && clutchDown -> "Membidik aktif"
-                                gyroHoldMode -> if (compactBar) "Tahan untuk bidik" else "Tahan untuk bidik · Ketuk = klik"
-                                clutchDown -> if (compactBar) "Dijeda" else "Dijeda · Lepas untuk lanjut"
-                                else -> if (compactBar) "Tahan untuk jeda" else "Arahkan HP · Tahan untuk jeda"
-                            }
-                            Text(
-                                text = hintText,
-                                color = if (activeAim && !gyroCalibrating) Ink.copy(alpha = 0.86f) else Muted,
-                                fontSize = if (compactBar) 11.5.sp else 13.sp,
-                                lineHeight = if (compactBar) 14.sp else 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                 }
@@ -1050,56 +1018,6 @@ private fun UnifiedTrackpadCard(
                             Text("Gyro", color = Ink, fontSize = pillFont, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
-                }
-            }
-
-            // Tombol tahan Gyro Scroll di bawah permukaan Gyro (tahan & ayun pergelangan tangan atas/bawah untuk scroll)
-            if (gyroOn && gyroEngine != null && maxHeight >= 115.dp) {
-                val scrollBg by animateColorAsState(
-                    targetValue = if (gyroScrollDown) Accent else Surf2.copy(alpha = 0.90f),
-                    animationSpec = tween(140),
-                    label = "gyroScrollBtnBg",
-                )
-                val scrollH = if (compactBar) 32.dp else 36.dp
-                Row(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = if (compactBar) 8.dp else 12.dp)
-                        .height(scrollH)
-                        .clip(CircleShape)
-                        .background(scrollBg)
-                        .pointerInput(gyroEngine) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                gyroScrollDown = true
-                                gyroEngine.setGyroScrollHeld(true)
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                try {
-                                    while (true) {
-                                        val ev = awaitPointerEvent()
-                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                        ch.consume()
-                                        if (!ch.pressed) break
-                                    }
-                                } finally {
-                                    gyroScrollDown = false
-                                    gyroEngine.setGyroScrollHeld(false)
-                                }
-                            }
-                        }
-                        .padding(horizontal = if (compactBar) 12.dp else 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(Icons.Default.SwapVert, "Tahan Gyro Scroll", tint = Ink, modifier = Modifier.size(16.dp))
-                    Text(
-                        if (gyroScrollDown) "Ayun atas/bawah…" else if (compactBar) "Tahan Scroll" else "Tahan untuk Gyro Scroll",
-                        color = Ink,
-                        fontSize = if (compactBar) 11.5.sp else 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
                 }
             }
         }

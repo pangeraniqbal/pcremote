@@ -36,7 +36,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -58,7 +57,6 @@ import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SpeakerGroup
 import androidx.compose.material.icons.filled.Stop
@@ -482,9 +480,20 @@ private fun MacroEditorScreen(
     val audioOutputs by Core.conn.audioOutputs.collectAsStateWithLifecycle()
     val openWindows by Core.conn.openWindows.collectAsStateWithLifecycle()
 
+    // Konversi slider Ulangi (0 = tidak diulang / 1× jalan, 1..50 = ulang 1..50×, 51 = Loop terus ∞)
+    fun repeatToSlider(r: Int): Int = when {
+        r == 0 -> 51
+        r <= 1 -> 0
+        else -> (r - 1).coerceIn(1, 50)
+    }
+    fun sliderToRepeat(s: Int): Int = when {
+        s >= 51 -> 0
+        s <= 0 -> 1
+        else -> (s + 1).coerceIn(2, 51)
+    }
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var folder by remember { mutableStateOf(initial?.folder ?: "") }
-    var repeat by remember { mutableIntStateOf(initial?.repeat ?: 1) }
+    var repeatSlider by remember { mutableIntStateOf(repeatToSlider(initial?.repeat ?: 1)) }
     var stepDelayMs by remember { mutableIntStateOf(initial?.stepDelayMs ?: 100) }
     val steps = remember {
         mutableStateListOf<EditStep>().also { l ->
@@ -560,7 +569,7 @@ private fun MacroEditorScreen(
         }
         if (clean.isEmpty()) return null
         val defaultName = clean.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: "Macro"
-        val cleanRep = if (repeat == 0) 0 else repeat.coerceIn(1, 99)
+        val cleanRep = sliderToRepeat(repeatSlider)
         return Macro(
             id = initial?.id ?: UUID.randomUUID().toString(),
             name = name.trim().ifBlank { defaultName },
@@ -631,61 +640,38 @@ private fun MacroEditorScreen(
                     }
                 }
                 InsetDivider(startInset = 14.dp)
-                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         V2SectionLabel("Ulangi", Modifier.weight(1f))
-                        // Stepper angka kustom 1..99 (nonaktif saat mode ∞)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Surf2)
-                                    .clickable {
-                                        repeat = if (repeat == 0) 1 else (repeat - 1).coerceAtLeast(1)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Default.Remove, "Kurangi", tint = Ink, modifier = Modifier.size(16.dp))
-                            }
-                            Text(
-                                if (repeat == 0) "∞" else "${repeat}×",
-                                color = if (repeat == 0) AccentTint else Ink,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Surf2)
-                                    .clickable {
-                                        repeat = if (repeat == 0) 2 else (repeat + 1).coerceAtMost(99)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Default.Add, "Tambah", tint = Ink, modifier = Modifier.size(16.dp))
-                            }
-                        }
+                        Text(
+                            when {
+                                repeatSlider >= 51 -> "Loop terus"
+                                repeatSlider <= 0 -> "0"
+                                else -> "${repeatSlider}×"
+                            },
+                            color = if (repeatSlider >= 51) AccentTint else if (repeatSlider > 0) Ink else Muted,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1, 2, 3, 5, 10).forEach { r ->
-                            Pill("${r}×", repeat == r, compact = true, unselectedBg = Surf2) { repeat = r }
-                        }
-                        Pill("∞ Loop terus", repeat == 0, compact = true, unselectedBg = Surf2) { repeat = 0 }
+                    CleanSlider(
+                        value = repeatSlider.toFloat(),
+                        onValueChange = { repeatSlider = kotlin.math.round(it).toInt().coerceIn(0, 51) },
+                        valueRange = 0f..51f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("0", color = Muted, fontSize = 11.sp)
+                        Text("Loop terus", color = Muted, fontSize = 11.sp)
                     }
                 }
                 InsetDivider(startInset = 14.dp)
-                Row(
+                Column(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     V2SectionLabel("Jeda langkah")
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0, 50, 100, 150, 300).forEach { d ->
                             Pill(if (d == 0) "0 ms" else "${d}ms", stepDelayMs == d, compact = true, unselectedBg = Surf2) { stepDelayMs = d }
                         }
@@ -851,7 +837,7 @@ private fun MacroEditorScreen(
                     if (steps.isEmpty()) {
                         item(key = "empty") {
                             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(16.dp)) {
-                                Text("Belum ada langkah. Pilih jenis langkah di kiri atau tekan Lainnya untuk 18 jenis aksi.", color = Muted, fontSize = 13.5.sp)
+                                Text("Belum ada langkah", color = Muted, fontSize = 13.5.sp)
                             }
                         }
                     }
@@ -871,7 +857,7 @@ private fun MacroEditorScreen(
                 } else {
                     item(key = "empty") {
                         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(16.dp)) {
-                            Text("Belum ada langkah. Pilih tombol cepat di atas atau tekan Lainnya untuk melihat 18 jenis langkah.", color = Muted, fontSize = 13.5.sp)
+                            Text("Belum ada langkah", color = Muted, fontSize = 13.5.sp)
                         }
                     }
                 }

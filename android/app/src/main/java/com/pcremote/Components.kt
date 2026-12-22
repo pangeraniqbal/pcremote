@@ -430,10 +430,10 @@ private fun HostOverlay(content: @Composable () -> Unit) {
 }
 
 /**
- * Bottom Sheet V2 (#242426, sudut atas 24dp, pegangan garis putih interaktif).
- * - Tahan & geser garis putih ke atas/bawah untuk mengatur ukuran popup secara mulus.
- * - Tarik ke bawah melewati batas minimum (atau usap cepat ke bawah) untuk menutup popup.
- * - Ketuk ganda garis putih untuk memperluas penuh / mengembalikan ukuran semula.
+ * Bottom Sheet V2 (#242426, sudut atas 24dp, pegangan garis putih snap-smooth).
+ * - Geser ke atas sedikit -> langsung meluas mulus hingga mentok atas.
+ * - Geser ke bawah sedikit -> langsung meluncur turun dan menutup.
+ * - Ketuk ganda garis putih -> toggle ukuran penuh / normal.
  * Aman 100% di atas navigation bar & keyboard IME pada portrait maupun landscape.
  */
 @Composable
@@ -450,17 +450,17 @@ fun V2BottomSheet(
 
         var entered by remember { mutableStateOf(false) }
         var closing by remember { mutableStateOf(false) }
+        var expanded by remember { mutableStateOf(false) }
         var dragging by remember { mutableStateOf(false) }
         var measuredNaturalPx by remember { mutableFloatStateOf(0f) }
-        var customHeightPx by remember { mutableFloatStateOf(-1f) }
-        var dismissOffsetPx by remember { mutableFloatStateOf(0f) }
+        var dragTotalPx by remember { mutableFloatStateOf(0f) }
         var lastDragDy by remember { mutableFloatStateOf(0f) }
 
         fun dismissSmooth() {
             if (closing) return
             closing = true
             scope.launch {
-                delay(160L)
+                delay(165L)
                 latestDismiss.value()
             }
         }
@@ -468,9 +468,21 @@ fun V2BottomSheet(
         BackHandler(onBack = { dismissSmooth() })
         LaunchedEffect(Unit) { entered = true }
 
-        val dimRangePx = with(density) { 260.dp.toPx() }.coerceAtLeast(1f)
+        val snapUpPx = with(density) { 28.dp.toPx() }
+        val snapDownPx = with(density) { 28.dp.toPx() }
+        val instantExpandPx = with(density) { 42.dp.toPx() }
+        val instantClosePx = with(density) { 78.dp.toPx() }
+        val maxPullUpPx = with(density) { 18.dp.toPx() }
+        val dimRangePx = with(density) { 240.dp.toPx() }.coerceAtLeast(1f)
+
+        val visualDragPx = when {
+            dragTotalPx >= 0f -> dragTotalPx
+            !expanded -> (dragTotalPx * 0.25f).coerceAtLeast(-maxPullUpPx)
+            else -> (dragTotalPx * 0.12f).coerceAtLeast(-maxPullUpPx * 0.5f)
+        }
+
         val backdropTarget = if (entered && !closing) {
-            (1f - (dismissOffsetPx / dimRangePx).coerceIn(0f, 0.72f))
+            (1f - (dragTotalPx.coerceAtLeast(0f) / dimRangePx).coerceIn(0f, 0.72f))
         } else {
             0f
         }
@@ -480,18 +492,18 @@ fun V2BottomSheet(
             label = "sheetBackdrop",
         )
         val enterOffsetPx by animateFloatAsState(
-            targetValue = if (entered && !closing) 0f else with(density) { 72.dp.toPx() },
-            animationSpec = tween(if (closing) 155 else 210, easing = FastOutSlowInEasing),
+            targetValue = if (entered && !closing) 0f else with(density) { 76.dp.toPx() },
+            animationSpec = tween(if (closing) 160 else 210, easing = FastOutSlowInEasing),
             label = "sheetEnterSlide",
         )
-        val animatedDismissPx by animateFloatAsState(
-            targetValue = if (closing) with(density) { 360.dp.toPx() } else dismissOffsetPx,
-            animationSpec = if (dragging) tween(0) else spring(dampingRatio = 0.85f, stiffness = 540f),
-            label = "sheetDismissOffset",
+        val animatedDragPx by animateFloatAsState(
+            targetValue = if (closing) with(density) { 420.dp.toPx() } else visualDragPx,
+            animationSpec = if (dragging) tween(0) else spring(dampingRatio = 0.86f, stiffness = 460f),
+            label = "sheetDragSlide",
         )
         val grabberWidth by animateDpAsState(
             targetValue = if (dragging) 52.dp else 40.dp,
-            animationSpec = spring(dampingRatio = 0.75f, stiffness = 560f),
+            animationSpec = spring(dampingRatio = 0.76f, stiffness = 540f),
             label = "grabberW",
         )
         val grabberColor by animateColorAsState(
@@ -517,36 +529,29 @@ fun V2BottomSheet(
                     .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                val maxSheetH = if (maxHeight > 12.dp) maxHeight - 12.dp else maxHeight
+                val maxSheetH = maxHeight
                 val initialMaxH = if (scrollable) {
-                    maxSheetH
+                    val pref = (maxHeight * 0.76f).coerceAtLeast(280.dp.coerceAtMost(maxSheetH))
+                    minOf(maxSheetH, pref)
                 } else {
                     val pref = (maxHeight * 0.72f).coerceAtLeast(240.dp.coerceAtMost(maxSheetH))
                     minOf(maxSheetH, pref)
                 }
                 LaunchedEffect(maxSheetH) {
                     if (!dragging) {
-                        customHeightPx = -1f
-                        dismissOffsetPx = 0f
+                        dragTotalPx = 0f
                     }
                 }
-                val maxSheetHpx = with(density) { maxSheetH.toPx() }.coerceAtLeast(1f)
-                val minResizePx = with(density) {
-                    (if (maxHeight < 420.dp) 168.dp else 210.dp).toPx()
-                }.let { floorPx ->
-                    if (measuredNaturalPx > 0f) minOf(floorPx, measuredNaturalPx) else floorPx
-                }.coerceAtMost(maxSheetHpx)
-                val dismissThreshPx = with(density) { 82.dp.toPx() }
-                val clampedCustomPx = if (customHeightPx > 0f) customHeightPx.coerceIn(minResizePx, maxSheetHpx) else -1f
-                val animatedCustomH by animateDpAsState(
-                    targetValue = with(density) {
-                        (if (clampedCustomPx > 0f) clampedCustomPx else if (measuredNaturalPx > 0f) measuredNaturalPx else maxSheetHpx).toDp()
-                    },
-                    animationSpec = if (dragging) tween(0) else spring(dampingRatio = 0.86f, stiffness = 520f),
-                    label = "sheetCustomH",
+                val naturalDp = with(density) {
+                    if (measuredNaturalPx > 0f) measuredNaturalPx.toDp().coerceAtMost(maxSheetH) else initialMaxH
+                }
+                val animatedExpandedH by animateDpAsState(
+                    targetValue = if (expanded) maxSheetH else naturalDp,
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 380f),
+                    label = "sheetExpandH",
                 )
-                val sheetSizeMod = if (clampedCustomPx > 0f) {
-                    Modifier.height(animatedCustomH)
+                val sheetSizeMod = if (expanded) {
+                    Modifier.height(animatedExpandedH)
                 } else {
                     Modifier.heightIn(max = initialMaxH)
                 }
@@ -557,12 +562,12 @@ fun V2BottomSheet(
                         .widthIn(max = 560.dp)
                         .then(sheetSizeMod)
                         .onSizeChanged { sz ->
-                            if (!dragging && customHeightPx < 0f && sz.height > 0) {
+                            if (!expanded && !dragging && sz.height > 0) {
                                 measuredNaturalPx = sz.height.toFloat()
                             }
                         }
                         .graphicsLayer {
-                            translationY = enterOffsetPx + animatedDismissPx
+                            translationY = enterOffsetPx + animatedDragPx
                             alpha = if (closing) backdropAlpha else (0.25f + 0.75f * backdropAlpha).coerceIn(0f, 1f)
                         }
                         .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
@@ -576,69 +581,72 @@ fun V2BottomSheet(
                         .padding(start = 16.dp, end = 16.dp, bottom = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Garis pegangan putih interaktif: tahan & geser naik/turun untuk atur ukuran atau tarik ke bawah untuk menutup
+                    // Garis pegangan putih snap-smooth: geser atas sedikit = mentok atas, geser bawah sedikit = tutup
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .pointerInput(maxSheetHpx, minResizePx) {
+                            .pointerInput(Unit) {
                                 detectTapGestures(
                                     onDoubleTap = {
                                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        customHeightPx = if (customHeightPx > 0f && customHeightPx >= maxSheetHpx * 0.9f) {
-                                            -1f
-                                        } else {
-                                            maxSheetHpx
-                                        }
+                                        expanded = !expanded
                                     },
                                 )
                             }
-                            .pointerInput(maxSheetHpx, minResizePx) {
+                            .pointerInput(snapUpPx, snapDownPx, instantExpandPx, instantClosePx) {
+                                var acted = false
                                 detectVerticalDragGestures(
                                     onDragStart = {
                                         dragging = true
+                                        acted = false
+                                        dragTotalPx = 0f
                                         lastDragDy = 0f
-                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (customHeightPx < 0f) {
-                                            customHeightPx = measuredNaturalPx.coerceIn(minResizePx, maxSheetHpx)
-                                        }
                                     },
                                     onVerticalDrag = { change, dragAmount ->
                                         change.consume()
+                                        if (acted || closing) return@detectVerticalDragGestures
                                         lastDragDy = dragAmount
-                                        if (dismissOffsetPx > 0f) {
-                                            val nextDismiss = dismissOffsetPx + dragAmount
-                                            if (nextDismiss >= 0f) {
-                                                dismissOffsetPx = nextDismiss
-                                            } else {
-                                                dismissOffsetPx = 0f
-                                                customHeightPx = (customHeightPx - nextDismiss).coerceIn(minResizePx, maxSheetHpx)
-                                            }
-                                        } else if (dragAmount < 0f) {
-                                            customHeightPx = (customHeightPx - dragAmount).coerceIn(minResizePx, maxSheetHpx)
-                                        } else if (dragAmount > 0f) {
-                                            val nextH = customHeightPx - dragAmount
-                                            if (nextH >= minResizePx) {
-                                                customHeightPx = nextH
-                                            } else {
-                                                val overflow = minResizePx - nextH
-                                                customHeightPx = minResizePx
-                                                dismissOffsetPx += overflow
-                                            }
+                                        dragTotalPx += dragAmount
+                                        if (!expanded && dragTotalPx <= -instantExpandPx) {
+                                            acted = true
+                                            dragging = false
+                                            dragTotalPx = 0f
+                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            expanded = true
+                                        } else if (dragTotalPx >= instantClosePx) {
+                                            acted = true
+                                            dragging = false
+                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            dismissSmooth()
                                         }
                                     },
                                     onDragEnd = {
                                         dragging = false
-                                        val fastFlickDown = lastDragDy > with(density) { 10.dp.toPx() }
-                                        if (dismissOffsetPx >= dismissThreshPx || (fastFlickDown && dismissOffsetPx > with(density) { 12.dp.toPx() })) {
-                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            dismissSmooth()
-                                        } else {
-                                            dismissOffsetPx = 0f
+                                        if (acted || closing) {
+                                            dragTotalPx = 0f
+                                            return@detectVerticalDragGestures
+                                        }
+                                        val flickUp = lastDragDy <= -with(density) { 8.dp.toPx() }
+                                        val flickDown = lastDragDy >= with(density) { 8.dp.toPx() }
+                                        when {
+                                            dragTotalPx >= snapDownPx || (flickDown && dragTotalPx > 0f) -> {
+                                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                dismissSmooth()
+                                            }
+                                            !expanded && (dragTotalPx <= -snapUpPx || (flickUp && dragTotalPx < 0f)) -> {
+                                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                dragTotalPx = 0f
+                                                expanded = true
+                                            }
+                                            else -> {
+                                                dragTotalPx = 0f
+                                            }
                                         }
                                     },
                                     onDragCancel = {
                                         dragging = false
-                                        dismissOffsetPx = 0f
+                                        acted = false
+                                        dragTotalPx = 0f
                                     },
                                 )
                             }

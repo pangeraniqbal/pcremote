@@ -1273,7 +1273,7 @@ private fun MacroGridTile(macro: Macro, running: Boolean, wide: Boolean, compact
         else -> buildString {
             append("${macro.steps.size} langkah")
             if (macro.repeat == 0) append(" · ∞")
-            else if (macro.repeat > 1) append(" · ${macro.repeat}×")
+            else if (macro.repeat > 1) append(" · ulang ${macro.repeat - 1}×")
         }
     }
     val tileShape = RoundedCornerShape(tileRadius)
