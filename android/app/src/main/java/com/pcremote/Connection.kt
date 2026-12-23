@@ -756,9 +756,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck di Windows masih versi lama — pasang AllDeck v25.0 di PC")
+                        errors.tryEmit("AllDeck di Windows masih versi lama — pasang AllDeck v25.1 di PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck di Windows masih v${r.ver} (mode JPEG aman) — update ke v25.0 untuk H.264 tajam")
+                        errors.tryEmit("AllDeck di Windows masih v${r.ver} (mode JPEG aman) — update ke v25.1 untuk H.264 tajam")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {

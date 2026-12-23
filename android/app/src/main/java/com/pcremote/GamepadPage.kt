@@ -239,7 +239,7 @@ private class GamepadStateHolder(private val conn: ConnectionManager) {
 }
 
 /**
- * Mode Gamepad Fullscreen Landscape (v25.0):
+ * Mode Gamepad Fullscreen Landscape (v25.1):
  * - Controller Xbox 360 (ViGEmBus + XInput) asli + umpan balik getar (Rumble) real-time, dengan opsi pindah cepat ke mode KB/Mouse.
  * - Tata letak asimetris ergonomis ala controller Xbox asli khusus HP: Analog Kiri & ABXY lebih atas, D-Pad lebih ke kiri bawah, Analog Kanan lebih ke kanan bawah.
  * - Multi-touch penuh independen (4-5 jari serentak), ukuran responsif proporsional, preferensi kamera/getar/preset tersimpan otomatis.
@@ -476,7 +476,7 @@ fun GamepadPage(onExit: () -> Unit) {
             val singleShoulderW = (126f * baseScale).dp.coerceIn(98.dp, 140.dp)
 
             val availH = (maxHeight - triggerH - 6.dp).coerceAtLeast(208.dp)
-            val scaleF = minOf(maxWidth.value / 780f, availH.value / 285f).coerceIn(0.70f, 1.08f)
+            val scaleF = minOf(maxWidth.value / 780f, availH.value / 304f).coerceIn(0.68f, 1.08f)
             val stickSize = (138f * scaleF).dp
             val rightStickSize = (134f * scaleF).dp
             val dpadSize = (112f * scaleF).dp
@@ -795,11 +795,11 @@ fun GamepadPage(onExit: () -> Unit) {
                             .padding(top = shoulderH + 4.dp)
                             .alpha(ctrlAlpha),
                     ) {
-                        // Sisi Kiri Atas: Floating Left Analog Stick
+                        // Sisi Kiri Atas: Floating Left Analog Stick (sedikit turun & sedikit ke kanan untuk ergonomi jempol HP)
                         Box(
                             Modifier
                                 .align(Alignment.TopStart)
-                                .padding(start = (6f * scaleF).dp, top = (2f * scaleF).dp),
+                                .padding(start = (28f * scaleF).dp, top = (18f * scaleF).dp),
                         ) {
                             GpAnalogStick(
                                 label = "L",
@@ -814,7 +814,7 @@ fun GamepadPage(onExit: () -> Unit) {
                         Box(
                             Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(start = (8f * scaleF).dp, bottom = (12f * scaleF).dp),
+                                .padding(start = (24f * scaleF).dp, bottom = (12f * scaleF).dp),
                         ) {
                             GpHoldButton("L3", width = clickStickW, height = clickStickH, fontSize = 11f, onStateChange = { d ->
                                 if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -822,11 +822,11 @@ fun GamepadPage(onExit: () -> Unit) {
                             })
                         }
 
-                        // Sisi Kiri Bawah-Dalam (lebih ke kiri agar mudah dijangkau ibu jari kiri, mirip Xbox asli): D-Pad 8-arah
+                        // Sisi Kiri Bawah-Dalam (selaras geser kanan sedikit mengikuti stick kiri, mirip Xbox asli): D-Pad 8-arah
                         Box(
                             Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(start = (74f * scaleF).dp, bottom = (4f * scaleF).dp),
+                                .padding(start = (96f * scaleF).dp, bottom = (4f * scaleF).dp),
                         ) {
                             GpDpad(size = dpadSize, onChange = { mask -> state.setDpadMask(mask) })
                         }
@@ -853,11 +853,11 @@ fun GamepadPage(onExit: () -> Unit) {
                             })
                         }
 
-                        // Sisi Kanan Atas: ABXY Diamond (tinggi ergonomis sejajar stick kiri seperti Xbox asli)
+                        // Sisi Kanan Atas: ABXY Diamond (sedikit turun & sedikit ke kiri sejajar ergonomi stick kiri)
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(end = (6f * scaleF).dp, top = (0f * scaleF).dp),
+                                .padding(end = (28f * scaleF).dp, top = (16f * scaleF).dp),
                         ) {
                             GpAbxyCluster(
                                 size = abxySize,
@@ -872,7 +872,7 @@ fun GamepadPage(onExit: () -> Unit) {
                         Box(
                             Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = (8f * scaleF).dp, bottom = (12f * scaleF).dp),
+                                .padding(end = (24f * scaleF).dp, bottom = (12f * scaleF).dp),
                         ) {
                             GpHoldButton("R3", width = clickStickW, height = clickStickH, fontSize = 11f, onStateChange = { d ->
                                 if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -880,11 +880,11 @@ fun GamepadPage(onExit: () -> Unit) {
                             })
                         }
 
-                        // Sisi Kanan Bawah (lebih ke kanan sehingga ibu jari kanan nyaman menggeser kamera): Right Analog Stick
+                        // Sisi Kanan Bawah (sedikit ke kiri selaras ABXY sehingga ibu jari kanan nyaman menggeser kamera): Right Analog Stick
                         Box(
                             Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = (72f * scaleF).dp, bottom = (2f * scaleF).dp),
+                                .padding(end = (94f * scaleF).dp, bottom = (2f * scaleF).dp),
                         ) {
                             GpAnalogStick(
                                 label = "R",
