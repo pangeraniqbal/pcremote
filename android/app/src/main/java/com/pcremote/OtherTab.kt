@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -469,20 +468,6 @@ fun MacroEditorHost() {
                 Core.toasts.tryEmit("Macro \"${m.name}\" tersimpan")
                 close()
             },
-            onDuplicate = if (cur != null) ({ m ->
-                val dup = m.copy(
-                    id = UUID.randomUUID().toString(),
-                    name = "${m.name} (Salinan)",
-                )
-                Core.scope.launch { Core.store.upsertMacro(dup) }
-                Core.toasts.tryEmit("Macro diduplikat: ${dup.name}")
-                close()
-            }) else null,
-            onDelete = if (cur != null) ({
-                Core.scope.launch { Core.store.deleteMacro(cur.id) }
-                Core.toasts.tryEmit("Macro dihapus")
-                close()
-            }) else null,
             onDismiss = ::close,
         )
     }
@@ -494,8 +479,6 @@ private data class EditStep(val uid: String = UUID.randomUUID().toString(), val 
 private fun MacroEditorScreen(
     initial: Macro?,
     onSave: (Macro) -> Unit,
-    onDuplicate: ((Macro) -> Unit)?,
-    onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
@@ -607,43 +590,6 @@ private fun MacroEditorScreen(
 
     val canSave = !importingSound && steps.isNotEmpty() && steps.all { validStep(it.step) }
 
-    val footerActions: @Composable () -> Unit = {
-        if (onDuplicate != null || onDelete != null) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (onDuplicate != null) {
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Surf)
-                            .clickable(enabled = canSave) {
-                                buildCleanMacro()?.let(onDuplicate)
-                            },
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.ContentCopy, null, tint = if (canSave) AccentTint else Muted, modifier = Modifier.size(18.dp))
-                        Text("Duplikat", color = if (canSave) Ink else Muted, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                if (onDelete != null) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Surf2)
-                            .clickable(onClick = onDelete),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Hapus macro", color = Danger, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-    }
-
     val formPanel: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(if (landscape) 10.dp else 12.dp)) {
             // Kartu Meta terkelompok V2 (Nama, Folder, Ulangi kustom + ∞, Jeda antar-langkah)
@@ -720,10 +666,6 @@ private fun MacroEditorScreen(
                     StepAddTile("Sistem", Icons.Default.Settings, Modifier.weight(1f).height(tileH)) { addStep(Step("sys", v = "playpause", ms = 50)) }
                     StepAddTile("Lainnya", Icons.Default.MoreHoriz, Modifier.weight(1f).height(tileH), accent = true) { showAllTypes = true }
                 }
-            }
-
-            if (landscape) {
-                footerActions()
             }
         }
     }
@@ -887,12 +829,6 @@ private fun MacroEditorScreen(
                     }
                 }
                 itemsIndexed(steps, key = { _, item -> item.uid }) { i, item -> renderStepRow(i, item) }
-                if (onDuplicate != null || onDelete != null) {
-                    item(key = "footer_actions") {
-                        Spacer(Modifier.height(4.dp))
-                        footerActions()
-                    }
-                }
             }
         }
     }

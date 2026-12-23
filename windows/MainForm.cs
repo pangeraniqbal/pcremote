@@ -349,7 +349,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v24.2", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v24.3", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -701,7 +701,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "PC Remote v24.2";
+        tray.Text = "PC Remote v24.3";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -918,7 +918,7 @@ sealed class MainForm : Form
             ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Siap, menunggu HP";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v24.2";
+        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v24.3";
         trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 

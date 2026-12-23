@@ -751,6 +751,15 @@ static class DxMf
         /*9*/ [PreserveSig] int SetValue(ref Guid Api, [MarshalAs(UnmanagedType.Struct)] ref object Value);
     }
 
+    /// <summary>
+    /// Mengembalikan pointer COM ID3D11Texture2D* (== ID3D11Resource*) yang tepat untuk D3D11 DeviceContext.CopyResource/Map/Unmap.
+    /// PENTING: Jangan pernah memakai Marshal.GetIUnknownForObject(tex) untuk D3D11 karena ID3D11Texture2D adalah objek teragregasi
+    /// di mana IUnknown* berbeda offset (+0x110) dari ID3D11Resource* sehingga CopyResource gagal diam-diam & menghasilkan layar hitam!
+    /// Pemanggil wajib memanggil Marshal.Release() pada pointer hasil.
+    /// </summary>
+    public static IntPtr GetTexPtr(ID3D11Texture2D tex) =>
+        Marshal.GetComInterfaceForObject(tex, typeof(ID3D11Texture2D));
+
     public static void SafeRelease<T>(ref T? comObj) where T : class
     {
         var o = comObj;

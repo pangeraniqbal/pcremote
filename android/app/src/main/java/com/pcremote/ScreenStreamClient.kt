@@ -98,7 +98,7 @@ class ScreenStreamClient(
     private val h264Queue = ArrayDeque<H264Pkt>(8)
     private val codecLock = Object()
     private var activeSurface: Surface? = null
-    private var mediaCodec: MediaCodec? = null
+    @Volatile private var mediaCodec: MediaCodec? = null
     private var codecW = 0
     private var codecH = 0
     private var cachedSps: ByteArray? = null
@@ -438,7 +438,7 @@ class ScreenStreamClient(
             return try {
                 mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 1024 * 1024))
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 1536 * 1024))
                     if (sps != null) setByteBuffer("csd-0", ByteBuffer.wrap(sps))
                     if (pps != null) setByteBuffer("csd-1", ByteBuffer.wrap(pps))
                     if (lowLatency) {
@@ -474,6 +474,8 @@ class ScreenStreamClient(
         var fpsWindowStart = SystemClock.elapsedRealtime()
         var lastBeatNs = 0L
         var motionStreak = 0
+        var waitFirstSince = 0L
+        var waitIdrRetries = 0
 
         fun drainOutputs(mc: MediaCodec, pktW: Int, pktH: Int, firstTimeoutUs: Long, presentNs: Long = 0L): Boolean {
             var latestOutIdx = -1
@@ -532,8 +534,8 @@ class ScreenStreamClient(
             while (decoding) {
                 var queuedAfter = 0
                 val pkt = synchronized(h264QueueLock) {
-                    while (decoding && h264Queue.isEmpty()) {
-                        h264QueueLock.wait(250)
+                    if (decoding && h264Queue.isEmpty()) {
+                        h264QueueLock.wait(if (!hasVideoFrame.value && mediaCodec != null) 40 else 250)
                     }
                     if (!decoding || h264Queue.isEmpty()) null
                     else {
@@ -541,7 +543,44 @@ class ScreenStreamClient(
                         queuedAfter = h264Queue.size
                         p
                     }
-                } ?: continue
+                }
+                if (pkt == null) {
+                    if (!decoding || h264SessionFailed || !isH264.value) continue
+                    // Kuras frame pertama yang mungkin baru selesai didekode MediaCodec saat layar statis!
+                    var askIdr = false
+                    var doFb = false
+                    synchronized(codecLock) {
+                        val mc = mediaCodec
+                        val surf = activeSurface
+                        if (mc != null && surf != null && surf.isValid && !hasVideoFrame.value) {
+                            if (runCatching { drainOutputs(mc, codecW, codecH, 0L, 0L) }.getOrDefault(false)) {
+                                consecErrors = 0
+                                waitFirstSince = 0L
+                                waitIdrRetries = 0
+                            }
+                        }
+                        if (connected.value && surf != null && surf.isValid && !hasVideoFrame.value) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (waitFirstSince == 0L) {
+                                waitFirstSince = now
+                            } else {
+                                val waited = now - waitFirstSince
+                                if (waited > 4200L) {
+                                    doFb = true
+                                } else if ((waited > 1200L && waitIdrRetries == 0) || (waited > 2500L && waitIdrRetries == 1)) {
+                                    waitIdrRetries++
+                                    askIdr = true
+                                }
+                            }
+                        } else {
+                            waitFirstSince = 0L
+                            waitIdrRetries = 0
+                        }
+                    }
+                    if (doFb) triggerJpegFallback()
+                    else if (askIdr) requestIdrNow(force = true)
+                    continue
+                }
                 val moreQueued = queuedAfter > 0
 
                 if (h264SessionFailed) continue
@@ -643,11 +682,22 @@ class ScreenStreamClient(
                             }
                         }
 
-                        // Di mode pacing atau antrean kosong, beri 2 ms agar frame hasil decode langsung tampil tepat irama!
-                        val postTimeoutUs = if (decodedOk) 0L else if (targetF > 0 || !moreQueued) 2_000L else 0L
-                        if (drainOutputs(mc, pkt.w, pkt.h, postTimeoutUs, renderNs)) {
-                            consecErrors = 0
-                            decodedOk = true
+                        // Untuk frame pertama (belum ada gambar tampil), tunggu lebih sabar (maks ~35 ms) agar langsung muncul
+                        // walau layar PC / Monitor #2 benar-benar diam; untuk frame rutin cukup 2 ms agar bebas stall!
+                        if (!decodedOk) {
+                            val postTimeoutUs = when {
+                                !hasVideoFrame.value -> 35_000L
+                                targetF > 0 || !moreQueued -> 2_000L
+                                else -> 0L
+                            }
+                            if (drainOutputs(mc, pkt.w, pkt.h, postTimeoutUs, renderNs)) {
+                                consecErrors = 0
+                                decodedOk = true
+                            }
+                        }
+                        if (decodedOk) {
+                            waitFirstSince = 0L
+                            waitIdrRetries = 0
                         }
                     } catch (_: Throwable) {
                         releaseCodecLocked()

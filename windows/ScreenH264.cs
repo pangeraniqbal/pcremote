@@ -64,6 +64,7 @@ sealed class H264ScreenEngine : IDisposable
     long lastDupRetryTick;
     long sampleTime100Ns;
     bool hasValidClean;
+    bool hasValidBgra;
     bool resolutionChanged;
     int lastCurX = int.MinValue, lastCurY = int.MinValue;
     bool lastCurVis;
@@ -405,6 +406,7 @@ sealed class H264ScreenEngine : IDisposable
         DxMf.SafeFinalRelease(ref xvpInTex);
         DxMf.SafeFinalRelease(ref stagingTex);
         hasValidClean = false;
+        hasValidBgra = false;
 
         var cleanDesc = new DxMf.D3D11_TEXTURE2D_DESC
         {
@@ -856,7 +858,10 @@ sealed class H264ScreenEngine : IDisposable
             var kInd = DxMf.MF_MT_ALL_SAMPLES_INDEPENDENT;
 
             inMt.SetGUID(ref kMaj, ref vVid);
-            inMt.SetGUID(ref kSub, ref vArgb);
+            // Gunakan RGB32 (XRGB, mengabaikan kanal alpha) lebih dulu agar tekstur DXGI/GDI/MttVDD
+            // dengan byte alpha=0 tidak pernah diblend menjadi hitam oleh VideoProcessorMFT!
+            var vRgb = DxMf.MFVideoFormat_RGB32;
+            inMt.SetGUID(ref kSub, ref vRgb);
             inMt.SetUINT32(ref kInt, DxMf.MFVideoInterlace_Progressive);
             inMt.SetUINT64(ref kSz, DxMf.PackU64((uint)srcW, (uint)srcH));
             inMt.SetUINT64(ref kFps, DxMf.PackU64(60, 1));
@@ -864,8 +869,7 @@ sealed class H264ScreenEngine : IDisposable
             inMt.SetUINT32(ref kInd, 1);
             if (xvp.SetInputType(0, inMt, 0) < 0)
             {
-                var vRgb = DxMf.MFVideoFormat_RGB32;
-                inMt.SetGUID(ref kSub, ref vRgb);
+                inMt.SetGUID(ref kSub, ref vArgb);
                 if (xvp.SetInputType(0, inMt, 0) < 0) return false;
             }
 
@@ -1016,6 +1020,11 @@ sealed class H264ScreenEngine : IDisposable
         }
         if (!dirty && !forceIdr) return false;
         if (!hasValidClean) return false;
+        if (!hasValidBgra)
+        {
+            // Pastikan bgraTex selalu terisi dari cleanTex sebelum encode IDR (anti frame awal hitam)
+            CopyCleanToBgraWithCursor();
+        }
 
         // 2. Paksa IDR Keyframe seketika bila diminta klien baru / rotasi / fullscreen / recovery
         if (forceIdr)
@@ -1080,12 +1089,13 @@ sealed class H264ScreenEngine : IDisposable
                         var iidTex = DxMf.IID_ID3D11Texture2D;
                         if (Marshal.QueryInterface(desktopRes, ref iidTex, out IntPtr texPtr) >= 0 && texPtr != IntPtr.Zero)
                         {
-                            IntPtr cleanPtr = Marshal.GetIUnknownForObject(cleanTex);
+                            IntPtr cleanPtr = DxMf.GetTexPtr(cleanTex);
                             try
                             {
                                 d3dCtx.CopyResource(cleanPtr, texPtr);
+                                bool firstFrame = !hasValidClean;
                                 hasValidClean = true;
-                                desktopChanged = info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
+                                desktopChanged = firstFrame || info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
                             }
                             finally
                             {
@@ -1119,6 +1129,7 @@ sealed class H264ScreenEngine : IDisposable
             if (CaptureGdiToCleanAndBgra())
             {
                 hasValidClean = true;
+                hasValidBgra = true;
                 CheckCursorMoved(); // sinkronkan posisi kursor awal
                 return true;
             }
@@ -1127,15 +1138,23 @@ sealed class H264ScreenEngine : IDisposable
 
         // Cek pergerakan kursor walaupun desktop statis (agar gerak trackpad tetap 60 FPS halus!)
         bool cursorMoved = CheckCursorMoved();
-        if (!desktopChanged && !cursorMoved)
+        if (!desktopChanged && !cursorMoved && hasValidBgra)
             return false;
 
         // Salin cleanTex -> bgraTex (GPU blit < 0.05 ms) lalu gambar kursor asli Windows tanpa jejak ganda!
-        IntPtr dstPtr = Marshal.GetIUnknownForObject(bgraTex);
-        IntPtr srcPtr = Marshal.GetIUnknownForObject(cleanTex);
+        CopyCleanToBgraWithCursor();
+        return true;
+    }
+
+    void CopyCleanToBgraWithCursor()
+    {
+        if (d3dCtx == null || bgraTex == null || cleanTex == null) return;
+        IntPtr dstPtr = DxMf.GetTexPtr(bgraTex);
+        IntPtr srcPtr = DxMf.GetTexPtr(cleanTex);
         try
         {
             d3dCtx.CopyResource(dstPtr, srcPtr);
+            hasValidBgra = true;
         }
         finally
         {
@@ -1145,8 +1164,6 @@ sealed class H264ScreenEngine : IDisposable
 
         if (canGdiCursor)
             DrawCursorOnBgraTex();
-
-        return true;
     }
 
     bool CheckCursorMoved()
@@ -1204,14 +1221,15 @@ sealed class H264ScreenEngine : IDisposable
             if (!ok) return false;
 
             // Simpan salinan bersih tanpa kursor ke cleanTex, lalu gambar kursor di bgraTex
-            IntPtr cPtr = Marshal.GetIUnknownForObject(cleanTex);
-            IntPtr bPtr = Marshal.GetIUnknownForObject(bgraTex);
+            IntPtr cPtr = DxMf.GetTexPtr(cleanTex);
+            IntPtr bPtr = DxMf.GetTexPtr(bgraTex);
             try { d3dCtx.CopyResource(cPtr, bPtr); }
             finally
             {
                 Marshal.Release(bPtr);
                 Marshal.Release(cPtr);
             }
+            hasValidBgra = true;
             DrawCursorOnBgraTex();
             return true;
         }
@@ -1268,9 +1286,9 @@ sealed class H264ScreenEngine : IDisposable
         outSampleRaw = IntPtr.Zero;
         if (xvpMft == null || d3dCtx == null || bgraTex == null || xvpInTex == null) return false;
 
-        // GPU-to-GPU blit (< 0.04 ms) ke xvpInTex (MiscFlags = 0) agar VideoProcessorMFT 100% bebas E_INVALIDARG!
-        IntPtr xvpDstPtr = Marshal.GetIUnknownForObject(xvpInTex);
-        IntPtr bgraSrcPtr = Marshal.GetIUnknownForObject(bgraTex);
+        // GPU-to-GPU blit (< 0.04 ms) ke xvpInTex (MiscFlags = 0) memakai pointer ID3D11Resource* yang benar!
+        IntPtr xvpDstPtr = DxMf.GetTexPtr(xvpInTex);
+        IntPtr bgraSrcPtr = DxMf.GetTexPtr(bgraTex);
         try { d3dCtx.CopyResource(xvpDstPtr, bgraSrcPtr); }
         finally
         {
@@ -1288,7 +1306,7 @@ sealed class H264ScreenEngine : IDisposable
 
         try
         {
-            bgraPtr = Marshal.GetIUnknownForObject(xvpInTex);
+            bgraPtr = DxMf.GetTexPtr(xvpInTex);
             var iidTex = DxMf.IID_ID3D11Texture2D;
             if (DxMf.MFCreateDXGISurfaceBuffer(ref iidTex, bgraPtr, 0, false, out inBuf) < 0 || inBuf == null)
                 return false;
@@ -1306,7 +1324,7 @@ sealed class H264ScreenEngine : IDisposable
             if (!xvpProvidesSamples)
             {
                 if (xvpNv12Tex == null) return false;
-                nv12Ptr = Marshal.GetIUnknownForObject(xvpNv12Tex);
+                nv12Ptr = DxMf.GetTexPtr(xvpNv12Tex);
                 if (DxMf.MFCreateDXGISurfaceBuffer(ref iidTex, nv12Ptr, 0, false, out preOutBuf) < 0 || preOutBuf == null)
                     return false;
                 var ob2d = (DxMf.IMF2DBuffer)preOutBuf;
@@ -1372,8 +1390,8 @@ sealed class H264ScreenEngine : IDisposable
     {
         if (d3dCtx == null || bgraTex == null || stagingTex == null) return null;
 
-        IntPtr stPtr = Marshal.GetIUnknownForObject(stagingTex);
-        IntPtr srcPtr = Marshal.GetIUnknownForObject(bgraTex);
+        IntPtr stPtr = DxMf.GetTexPtr(stagingTex);
+        IntPtr srcPtr = DxMf.GetTexPtr(bgraTex);
         try
         {
             d3dCtx.CopyResource(stPtr, srcPtr);
@@ -1384,7 +1402,7 @@ sealed class H264ScreenEngine : IDisposable
             Marshal.Release(stPtr);
         }
 
-        IntPtr mapPtr = Marshal.GetIUnknownForObject(stagingTex);
+        IntPtr mapPtr = DxMf.GetTexPtr(stagingTex);
         try
         {
             if (d3dCtx.Map(mapPtr, 0, DxMf.D3D11_MAP_READ, 0, out var mapped) < 0 || mapped.pData == IntPtr.Zero)

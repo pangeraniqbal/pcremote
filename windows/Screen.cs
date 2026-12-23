@@ -606,6 +606,7 @@ sealed class ScreenStreamer : IDisposable
                 nextDueTs = Stopwatch.GetTimestamp();
                 long lastIdrTick = 0;
                 long lastMotionTick = 0;
+                long startupKickAt = 0;
                 bool staticRefinePending = false;
                 int idrFlushLeft = 0;
 
@@ -635,11 +636,19 @@ sealed class ScreenStreamer : IDisposable
 
                     long nowTick = Environment.TickCount64;
                     bool freshIdrReq = Interlocked.Exchange(ref idrRequested, 0) != 0;
-                    if (freshIdrReq) idrFlushLeft = 3;
+                    if (freshIdrReq)
+                    {
+                        idrFlushLeft = 3;
+                        startupKickAt = nowTick + 75;
+                    }
+                    // Startup flush: 75 ms setelah IDR pertama pada layar diam, kirim 1 frame pendorong agar MediaCodec
+                    // (MediaTek/Snapdragon) langsung mengeluarkan frame pertama walau desktop/Monitor #2 100% statis!
+                    bool doStartupKick = startupKickAt > 0 && nowTick >= startupKickAt;
+                    if (doStartupKick) startupKickAt = 0;
                     // Static Sharp Refine: 240 ms setelah layar berhenti bergerak, kirim 1 IDR tajam agar teks langsung kristal!
                     bool doStaticRefine = staticRefinePending && lastMotionTick > 0 && (nowTick - lastMotionTick >= 240);
                     if (doStaticRefine) staticRefinePending = false;
-                    bool wantIdr = freshIdrReq || lastIdrTick == 0 || idrFlushLeft > 0 || doStaticRefine;
+                    bool wantIdr = freshIdrReq || lastIdrTick == 0 || idrFlushLeft > 0 || doStaticRefine || doStartupKick;
                     bool gotIdrThisCall = false;
 
                     bool gotFrame = engine.CaptureAndEncode(
@@ -659,7 +668,7 @@ sealed class ScreenStreamer : IDisposable
                         out bool fatalErr,
                         out bool needRebuild);
 
-                    if (gotFrame && !doStaticRefine)
+                    if (gotFrame && !doStaticRefine && !doStartupKick)
                     {
                         lastMotionTick = Environment.TickCount64;
                         staticRefinePending = !gotIdrThisCall;
