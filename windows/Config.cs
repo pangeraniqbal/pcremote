@@ -22,14 +22,51 @@ sealed class Config
 
     readonly object gate = new();
 
+    static int migrated;
+
     public static string Dir
     {
         get
         {
-            var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PCRemote");
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            var d = Path.Combine(appData, "AllDeck");
             Directory.CreateDirectory(d);
+            if (Interlocked.Exchange(ref migrated, 1) == 0)
+                MigrateLegacyDir(Path.Combine(appData, "PCRemote"), d);
             return d;
         }
+    }
+
+    static void MigrateLegacyDir(string oldDir, string newDir)
+    {
+        try
+        {
+            if (!Directory.Exists(oldDir)) return;
+            foreach (var name in new[] { "config.json", "server.pfx", "installed_drivers.json" })
+            {
+                var src = Path.Combine(oldDir, name);
+                var dst = Path.Combine(newDir, name);
+                if (File.Exists(src) && !File.Exists(dst))
+                {
+                    try { File.Copy(src, dst, overwrite: false); } catch { }
+                }
+            }
+            var oldSounds = Path.Combine(oldDir, "sounds");
+            var newSounds = Path.Combine(newDir, "sounds");
+            if (Directory.Exists(oldSounds))
+            {
+                Directory.CreateDirectory(newSounds);
+                foreach (var src in Directory.EnumerateFiles(oldSounds))
+                {
+                    var dst = Path.Combine(newSounds, Path.GetFileName(src));
+                    if (!File.Exists(dst))
+                    {
+                        try { File.Copy(src, dst, overwrite: false); } catch { }
+                    }
+                }
+            }
+        }
+        catch { }
     }
 
     static string FilePath => Path.Combine(Dir, "config.json");
@@ -193,7 +230,7 @@ static class Tls
         catch { }
 
         using var rsa = RSA.Create(2048);
-        var req = new CertificateRequest("CN=PCRemote", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var req = new CertificateRequest("CN=AllDeck", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         req.CertificateExtensions.Add(new X509KeyUsageExtension(
             X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
         req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(

@@ -2,7 +2,7 @@ namespace PCRemote;
 
 static class Program
 {
-    const string MutexName = @"Local\PCRemote.SingleInstance";
+    const string MutexName = @"Local\AllDeck.SingleInstance";
     static Mutex? singleMutex;
 
     public static void ReleaseMutexForRestart()
@@ -33,6 +33,11 @@ static class Program
             var (ok, _) = DriverManager.UninstallDrivers(onlyOwnedByUs: false, cleanupSystem: false);
             return ok ? 0 : 1;
         }
+        if (args.Contains("--migrate-autostart"))
+        {
+            MainForm.MigrateLegacyAutoStartSilent();
+            return 0;
+        }
 
         bool waitRestart = args.Contains("--wait-mutex");
         int maxTries = waitRestart ? 30 : 1;
@@ -59,7 +64,7 @@ static class Program
 
         if (acquired == null)
         {
-            MessageBox.Show("PC Remote sudah berjalan. Cari ikonnya di system tray.", "PC Remote");
+            MessageBox.Show("AllDeck sudah berjalan. Cari ikonnya di system tray.", "AllDeck");
             return 0;
         }
 

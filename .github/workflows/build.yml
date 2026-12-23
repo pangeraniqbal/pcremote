@@ -1,8 +1,11 @@
-name: Build PC Remote
+name: Build AllDeck
 
 on:
   push:
   workflow_dispatch:
+
+env:
+  APP_VERSION: '25.0'
 
 jobs:
   windows-exe:
@@ -12,10 +15,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - name: Publish PCRemote.exe (mandiri, tanpa perlu install runtime)
+      - name: Publish AllDeck.exe (mandiri, tanpa perlu install runtime)
         working-directory: windows
         run: dotnet publish PCRemote.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o ../out
-      - name: Bangun Installer Resmi PCRemote-Setup.exe (Inno Setup 6)
+      - name: Bangun Installer Resmi all deck_${{ env.APP_VERSION }}.exe (Inno Setup 6)
         shell: pwsh
         run: |
           $iscc = @(
@@ -32,13 +35,14 @@ jobs:
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
           Write-Host "Using ISCC: $iscc"
-          & $iscc "/DMyAppVersion=24.3" "windows/installer.iss"
+          $ver = $env:APP_VERSION
+          & $iscc "/DMyAppVersion=$ver" "windows/installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item "out/PCRemote-Setup.exe" | Select-Object Name, Length
+          Get-Item "out/all deck_$ver.exe" | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
-          name: PCRemote-Windows-EXE
-          path: out/PCRemote-Setup.exe
+          name: AllDeck-Windows-EXE
+          path: out/all deck_${{ env.APP_VERSION }}.exe
 
   android-apk:
     runs-on: ubuntu-latest
@@ -81,8 +85,11 @@ jobs:
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
-        run: gradle assembleRelease --no-daemon
+        run: |
+          gradle assembleRelease --no-daemon
+          cp "app/build/outputs/apk/release/app-release.apk" "app/build/outputs/apk/release/all deck_${APP_VERSION}.apk"
+          ls -la "app/build/outputs/apk/release/all deck_${APP_VERSION}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: PCRemote-Android-APK
-          path: android/app/build/outputs/apk/release/app-release.apk
+          name: AllDeck-Android-APK
+          path: android/app/build/outputs/apk/release/all deck_${{ env.APP_VERSION }}.apk

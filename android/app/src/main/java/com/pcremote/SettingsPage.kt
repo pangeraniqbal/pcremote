@@ -80,6 +80,7 @@ fun SettingsPage(onBack: () -> Unit) {
     val scrFps by Core.conn.screenFps.collectAsStateWithLifecycle()
     val userMode by Core.conn.userStreamMode.collectAsStateWithLifecycle()
     val effMode by Core.conn.effectiveStreamMode.collectAsStateWithLifecycle()
+    val screenCodec by Core.conn.screenCodecPref.collectAsStateWithLifecycle()
     val jitterMs by Core.conn.measuredJitterMs.collectAsStateWithLifecycle()
     val link by Core.conn.linkType.collectAsStateWithLifecycle()
     val apps by Core.store.apps.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -270,7 +271,7 @@ fun SettingsPage(onBack: () -> Unit) {
             !online -> "Perlu terhubung ke PC"
             drivers.vdd -> "Layar virtual siap ✓"
             drivers.monitors >= 2 -> "Monitor ke-2 terdeteksi ✓"
-            drivers.loaded -> "Pasang driver di PC Remote Windows"
+            drivers.loaded -> "Pasang driver di AllDeck Windows"
             else -> "Monitor ke-2 60 FPS di HP"
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -362,6 +363,28 @@ fun SettingsPage(onBack: () -> Unit) {
             }
             Text(
                 desc,
+                color = Muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            Spacer(Modifier.height(4.dp))
+            V2SectionLabel("Codec layar", Modifier.padding(horizontal = 4.dp))
+            V2SegmentedControl(
+                options = listOf("Otomatis (H.264)", "Kompatibel (JPEG)"),
+                selectedIndex = if (screenCodec == "jpeg") 1 else 0,
+                onSelect = { idx ->
+                    val next = if (idx == 1) "jpeg" else "auto"
+                    scope.launch { Core.store.setScreenCodec(next) }
+                },
+                height = 40.dp,
+                fontSize = 12.5.sp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                if (screenCodec == "jpeg") "Mode kompatibel JPEG — bebas kendala decoder hardware"
+                else "H.264 1080p 60 FPS GPU (fallback JPEG otomatis bila perlu)",
                 color = Muted,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -508,7 +531,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         label = "Backup",
                         icon = Icons.Default.Save,
                     ) {
-                        backupLauncher.launch("pcremote-backup.json")
+                        backupLauncher.launch("alldeck-backup.json")
                     }
                     InsetDivider(startInset = 16.dp)
                     SettingsListRow(
@@ -523,7 +546,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Versi", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("PC Remote v24.3", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("AllDeck v25.0", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

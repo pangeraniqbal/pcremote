@@ -7,7 +7,7 @@ using Nefarius.ViGEm.Client.Targets.Xbox360;
 namespace PCRemote;
 
 /// <summary>
-/// Mesin Mode Gamepad hybrid otomatis (v24.3):
+/// Mesin Mode Gamepad hybrid otomatis (v25.0):
 /// 1. Jika driver ViGEmBus terpasang -> memunculkan controller Xbox 360 (XInput) asli + umpan balik getar (Rumble) real-time.
 ///    Menggunakan ViGEmClient singleton tahan-reopen (anti gagal di .NET 8 single-file), mendaftarkan Rumble aman pasca-Connect,
 ///    dan memverifikasi slot XInput secara langsung agar langsung terdeteksi oleh Roblox, Steam, dan semua game PC.
@@ -233,7 +233,7 @@ sealed class GamepadManager : IDisposable
             active = true;
             StartKbLookLoopLocked();
             string warn = preferXbox
-                ? "Driver ViGEmBus belum terpasang — memakai mode KB/Mouse. Pasang driver di PC Remote Windows untuk Xbox 360 asli + getar."
+                ? "Driver ViGEmBus belum terpasang — memakai mode KB/Mouse. Pasang driver di AllDeck Windows untuk Xbox 360 asli + getar."
                 : "";
             return (true, "kb", -1, warn);
         }

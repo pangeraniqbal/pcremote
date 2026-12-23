@@ -1130,8 +1130,7 @@ sealed class AudioStreamer : IDisposable
 /// </summary>
 static class Soundboard
 {
-    static readonly string Dir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PCRemote", "sounds");
+    static readonly string Dir = Path.Combine(Config.Dir, "sounds");
     static readonly HashSet<string> AllowedExt = new(StringComparer.OrdinalIgnoreCase)
     {
         ".mp3", ".wav", ".m4a", ".aac", ".wma", ".aiff", ".flac", ".ogg",

@@ -7,15 +7,23 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <AssemblyName>PCRemote</AssemblyName>
+    <AssemblyName>AllDeck</AssemblyName>
     <RootNamespace>PCRemote</RootNamespace>
+    <Product>AllDeck</Product>
+    <AssemblyTitle>AllDeck</AssemblyTitle>
+    <Company>AllDeck</Company>
+    <ApplicationIcon>alldeck.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
-    <Version>24.3.0</Version>
+    <Version>25.0.0</Version>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="alldeck.ico" LogicalName="AllDeck.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Concentus" Version="1.1.7" />

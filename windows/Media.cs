@@ -35,10 +35,12 @@ sealed class MediaController
     GlobalSystemMediaTransportControlsSessionManager? mgr;
     string preferredSessionId = "";
 
-    // Cache cover album per lagu agar tidak membaca/encode ulang Thumbnail WinRT tiap 1 detik
+    // Cache cover album per lagu + pengambilan asinkron di background agar tidak menahan StateLoop saat lagu berganti
+    public event Action? ArtUpdated;
     string cachedArtTrackKey = "";
     string cachedArtId = "";
     string cachedArtB64 = "";
+    string artFetchingKey = "";
     long lastArtMissTick;
     readonly Dictionary<string, string> secondaryTitles = new(StringComparer.OrdinalIgnoreCase);
 
@@ -48,6 +50,7 @@ sealed class MediaController
         {
             preferredSessionId = (sessionId ?? "").Trim();
             cachedArtTrackKey = "";
+            artFetchingKey = "";
         }
     }
 
@@ -141,31 +144,34 @@ sealed class MediaController
             pos = dur > 0 ? Math.Clamp(pos, 0, dur) : Math.Max(0, pos);
             bool canSeek = dur > 0 && pb.Controls.IsPlaybackPositionEnabled;
 
-            // Cover Album (diambil sekali per lagu + retry singkat bila browser/Spotify baru memuat thumbnail)
+            // Cover Album (metadata dikirim instan 0 ms; pembacaan + resize JPEG thumbnail berjalan asinkron di background!)
             string trackKey = $"{sid}|{title}|{artist}";
             string artId, artB64;
-            bool needArt;
+            bool launchArtFetch = false;
             lock (gate)
             {
                 bool same = trackKey == cachedArtTrackKey;
                 bool retryMiss = same && cachedArtId.Length == 0 && Environment.TickCount64 - lastArtMissTick > 3000;
-                needArt = !same || retryMiss;
-                artId = same ? cachedArtId : "";
-                artB64 = same ? cachedArtB64 : "";
-            }
-
-            if (needArt)
-            {
-                var (newId, newB64) = await TryReadThumbnailAsync(props);
-                lock (gate)
+                if (!same)
                 {
                     cachedArtTrackKey = trackKey;
-                    cachedArtId = newId;
-                    cachedArtB64 = newB64;
-                    if (newId.Length == 0) lastArtMissTick = Environment.TickCount64;
+                    cachedArtId = "";
+                    cachedArtB64 = "";
+                    lastArtMissTick = 0;
                 }
-                artId = newId;
-                artB64 = newB64;
+                artId = cachedArtId;
+                artB64 = cachedArtB64;
+                if ((!same || retryMiss) && artFetchingKey != trackKey)
+                {
+                    artFetchingKey = trackKey;
+                    launchArtFetch = true;
+                }
+            }
+
+            if (launchArtFetch)
+            {
+                var thumbRef = props.Thumbnail;
+                _ = FetchThumbnailAsync(trackKey, thumbRef);
             }
 
             // Daftar semua pemutar media terbuka di Windows (paralel timeout ketat 150 ms agar sesi macet tidak menahan StateLoop)
@@ -254,11 +260,37 @@ sealed class MediaController
         }
     }
 
-    static async Task<(string Id, string B64)> TryReadThumbnailAsync(GlobalSystemMediaTransportControlsSessionMediaProperties props)
+    async Task FetchThumbnailAsync(string trackKey, Windows.Storage.Streams.IRandomAccessStreamReference? thumb)
+    {
+        var (newId, newB64) = await TryReadThumbnailAsync(thumb);
+        bool notify = false;
+        lock (gate)
+        {
+            if (artFetchingKey == trackKey) artFetchingKey = "";
+            if (cachedArtTrackKey == trackKey)
+            {
+                if (newId.Length > 0 && newId != cachedArtId)
+                {
+                    cachedArtId = newId;
+                    cachedArtB64 = newB64;
+                    notify = true;
+                }
+                else if (newId.Length == 0)
+                {
+                    lastArtMissTick = Environment.TickCount64;
+                }
+            }
+        }
+        if (notify)
+        {
+            try { ArtUpdated?.Invoke(); } catch { }
+        }
+    }
+
+    static async Task<(string Id, string B64)> TryReadThumbnailAsync(Windows.Storage.Streams.IRandomAccessStreamReference? thumb)
     {
         try
         {
-            var thumb = props.Thumbnail;
             if (thumb == null) return ("", "");
             using var winrtStream = await WithTimeout(thumb.OpenReadAsync().AsTask(), 1500);
             if (winrtStream == null || winrtStream.Size == 0 || winrtStream.Size > 8 * 1024 * 1024)

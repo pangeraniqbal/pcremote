@@ -87,6 +87,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 private data class ExtResPreset(val label: String, val w: Int, val h: Int)
@@ -134,6 +136,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
     pad.natural = natural
     pad.density = localDensity.density
 
+    var prefsReady by remember { mutableStateOf(false) }
     var resIdx by remember { mutableIntStateOf(0) } // default 20:9 Tajam (2400x1080)
     var side by remember { mutableStateOf("right") }
     var portrait by remember { mutableStateOf(false) }
@@ -144,6 +147,26 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
     var hudTick by remember { mutableIntStateOf(0) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var lastCfgAt by remember { mutableStateOf(0L) }
+
+    fun saveExtPrefs(r: Int = resIdx, s: String = side, dt: Boolean = directTouch) {
+        Core.scope.launch { Core.store.setExtDisplayPrefs(r, s, dt) }
+    }
+
+    fun applyConfigDebounced(w: Int, h: Int, s: String, p: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastCfgAt < 350L) return
+        lastCfgAt = now
+        Core.conn.configExtDisplay(w, h, s, p)
+    }
+
+    LaunchedEffect(Unit) {
+        val saved = Core.store.extDisplayPrefs.first()
+        resIdx = saved.resIdx.coerceIn(0, EXT_RES_PRESETS.lastIndex)
+        side = saved.side
+        directTouch = saved.directTouch
+        prefsReady = true
+    }
 
     val landscape = isLandscape()
     val hasContent = if (isH264) hasVideoFrame else frame != null
@@ -177,9 +200,9 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
         offset = Offset.Zero
     }
 
-    // Aktifkan monitor eksternal di Windows saat masuk / saat koneksi pulih
-    LaunchedEffect(connState) {
-        if (connState is Conn.Online) {
+    // Aktifkan monitor eksternal di Windows saat masuk / saat koneksi pulih (tunggu preferensi tersimpan dimuat)
+    LaunchedEffect(connState, prefsReady) {
+        if (prefsReady && connState is Conn.Online) {
             val r = EXT_RES_PRESETS[resIdx]
             Core.conn.startExtDisplay(r.w, r.h, side, portrait)
         }
@@ -623,9 +646,11 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                 .background(if (directTouch) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    directTouch = !directTouch
+                                    val next = !directTouch
+                                    directTouch = next
                                     hudPanel = 0
                                     hudTick++
+                                    saveExtPrefs(dt = next)
                                 }
                                 .padding(horizontal = pillPad),
                             verticalAlignment = Alignment.CenterVertically,
@@ -706,12 +731,15 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                 .clip(RoundedCornerShape(pillRad))
                                 .background(if (portrait) Accent else Surf2)
                                 .clickable {
+                                    val now = SystemClock.uptimeMillis()
+                                    if (now - lastCfgAt < 350L) return@clickable
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    portrait = !portrait
+                                    val nextPort = !portrait
+                                    portrait = nextPort
                                     hudPanel = 0
                                     hudTick++
                                     val r = EXT_RES_PRESETS[resIdx]
-                                    Core.conn.configExtDisplay(r.w, r.h, side, portrait)
+                                    applyConfigDebounced(r.w, r.h, side, nextPort)
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -774,8 +802,9 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                             side = key
                                             hudPanel = 0
                                             hudTick++
+                                            saveExtPrefs(s = key)
                                             val r = EXT_RES_PRESETS[resIdx]
-                                            Core.conn.configExtDisplay(r.w, r.h, side, portrait)
+                                            applyConfigDebounced(r.w, r.h, key, portrait)
                                         }
                                         .padding(horizontal = 11.dp),
                                     contentAlignment = Alignment.Center,
@@ -807,9 +836,12 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                         .clickable {
                                             hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             resIdx = idx
+                                            scale = 1f
+                                            offset = Offset.Zero
                                             hudPanel = 0
                                             hudTick++
-                                            Core.conn.configExtDisplay(preset.w, preset.h, side, portrait)
+                                            saveExtPrefs(r = idx)
+                                            applyConfigDebounced(preset.w, preset.h, side, portrait)
                                         }
                                         .padding(horizontal = 11.dp),
                                     contentAlignment = Alignment.Center,

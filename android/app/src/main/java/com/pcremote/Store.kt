@@ -7,6 +7,7 @@ import android.util.Base64
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,18 @@ private fun JSONObject.toStep() = Step(
 
 data class ImportedSound(val id: String, val name: String, val ext: String)
 data class RestoreSummary(val apps: Int, val macros: Int, val hotkeys: Int, val sounds: Int)
+data class ExtDisplayPrefs(
+    val resIdx: Int = 0,
+    val side: String = "right",
+    val directTouch: Boolean = true,
+)
+data class GamepadPrefs(
+    val preset: Int = 0,
+    val camSens: Int = 1,
+    val invertY: Boolean = false,
+    val rumble: Boolean = true,
+    val kbRmb: Boolean = true,
+)
 
 /** Semua yang harus bertahan: sesi pairing (token), daftar aplikasi, macro, hotkey, pengaturan pad, & klip soundboard. */
 class Store(private val ctx: Context) {
@@ -63,7 +76,16 @@ class Store(private val ctx: Context) {
         val GYRO_SENS = floatPreferencesKey("gyro_sens")
         val GYRO_HOLD = booleanPreferencesKey("gyro_hold")
         val STREAM_MODE = stringPreferencesKey("stream_mode")
+        val SCREEN_CODEC = stringPreferencesKey("screen_codec")
         val VOICE_LANG = stringPreferencesKey("voice_lang")
+        val EXT_RES_IDX = intPreferencesKey("ext_res_idx")
+        val EXT_SIDE = stringPreferencesKey("ext_side")
+        val EXT_DIRECT = booleanPreferencesKey("ext_direct_touch")
+        val GP_PRESET = intPreferencesKey("gp_preset")
+        val GP_CAM_SENS = intPreferencesKey("gp_cam_sens")
+        val GP_INVERT_Y = booleanPreferencesKey("gp_invert_y")
+        val GP_RUMBLE = booleanPreferencesKey("gp_rumble")
+        val GP_KB_RMB = booleanPreferencesKey("gp_kb_rmb")
     }
 
     private fun soundsDir(): File = File(ctx.filesDir, "sounds").apply { mkdirs() }
@@ -237,6 +259,57 @@ class Store(private val ctx: Context) {
         ctx.ds.edit { it[K.STREAM_MODE] = mode.key }
     }
 
+    /** Codec layar pilihan user: "auto" (H.264 GPU + fallback JPEG otomatis) atau "jpeg" (kompatibel klasik). */
+    val screenCodec: Flow<String> = ctx.ds.data.map { raw ->
+        if (raw[K.SCREEN_CODEC] == "jpeg") "jpeg" else "auto"
+    }
+    suspend fun setScreenCodec(codec: String) {
+        val clean = if (codec == "jpeg") "jpeg" else "auto"
+        ctx.ds.edit { it[K.SCREEN_CODEC] = clean }
+    }
+
+    val extDisplayPrefs: Flow<ExtDisplayPrefs> = ctx.ds.data.map { p ->
+        val side = when (p[K.EXT_SIDE]) {
+            "left", "top", "bottom" -> p[K.EXT_SIDE]!!
+            else -> "right"
+        }
+        ExtDisplayPrefs(
+            resIdx = (p[K.EXT_RES_IDX] ?: 0).coerceIn(0, 4),
+            side = side,
+            directTouch = p[K.EXT_DIRECT] ?: true,
+        )
+    }
+    suspend fun setExtDisplayPrefs(resIdx: Int, side: String, directTouch: Boolean) {
+        val cleanSide = when (side) {
+            "left", "top", "bottom" -> side
+            else -> "right"
+        }
+        ctx.ds.edit {
+            it[K.EXT_RES_IDX] = resIdx.coerceIn(0, 4)
+            it[K.EXT_SIDE] = cleanSide
+            it[K.EXT_DIRECT] = directTouch
+        }
+    }
+
+    val gamepadPrefs: Flow<GamepadPrefs> = ctx.ds.data.map { p ->
+        GamepadPrefs(
+            preset = (p[K.GP_PRESET] ?: 0).coerceIn(0, 2),
+            camSens = (p[K.GP_CAM_SENS] ?: 1).coerceIn(0, 2),
+            invertY = p[K.GP_INVERT_Y] ?: false,
+            rumble = p[K.GP_RUMBLE] ?: true,
+            kbRmb = p[K.GP_KB_RMB] ?: true,
+        )
+    }
+    suspend fun setGamepadPrefs(preset: Int, camSens: Int, invertY: Boolean, rumble: Boolean, kbRmb: Boolean) {
+        ctx.ds.edit {
+            it[K.GP_PRESET] = preset.coerceIn(0, 2)
+            it[K.GP_CAM_SENS] = camSens.coerceIn(0, 2)
+            it[K.GP_INVERT_Y] = invertY
+            it[K.GP_RUMBLE] = rumble
+            it[K.GP_KB_RMB] = kbRmb
+        }
+    }
+
     val voiceLang: Flow<String> = ctx.ds.data.map { raw ->
         when (raw[K.VOICE_LANG]) {
             "auto", "en-US", "id-ID" -> raw[K.VOICE_LANG]!!
@@ -319,7 +392,16 @@ class Store(private val ctx: Context) {
         val gyroSens = (prefs[K.GYRO_SENS] ?: 1.2f).coerceIn(0.4f, 3.0f)
         val gyroHold = prefs[K.GYRO_HOLD] ?: true
         val mode = StreamMode.fromKey(prefs[K.STREAM_MODE])
+        val scrCodec = if (prefs[K.SCREEN_CODEC] == "jpeg") "jpeg" else "auto"
         val vLang = prefs[K.VOICE_LANG] ?: "id-ID"
+        val extRes = (prefs[K.EXT_RES_IDX] ?: 0).coerceIn(0, 4)
+        val extSide = prefs[K.EXT_SIDE] ?: "right"
+        val extDirect = prefs[K.EXT_DIRECT] ?: true
+        val gpPreset = (prefs[K.GP_PRESET] ?: 0).coerceIn(0, 2)
+        val gpCamSens = (prefs[K.GP_CAM_SENS] ?: 1).coerceIn(0, 2)
+        val gpInvertY = prefs[K.GP_INVERT_Y] ?: false
+        val gpRumble = prefs[K.GP_RUMBLE] ?: true
+        val gpKbRmb = prefs[K.GP_KB_RMB] ?: true
 
         val soundIds = LinkedHashSet<String>()
         for (m in macroList) {
@@ -339,8 +421,8 @@ class Store(private val ctx: Context) {
         }
 
         JSONObject()
-            .put("format", "pcremote-backup")
-            .put("version", 23)
+            .put("format", "alldeck-backup")
+            .put("version", 25)
             .put("exportedAt", System.currentTimeMillis())
             .put("apps", JSONArray(appList))
             .put("hotkeys", JSONArray(hotkeyList))
@@ -355,6 +437,23 @@ class Store(private val ctx: Context) {
                     .put("voiceLang", vLang),
             )
             .put("streamMode", mode.key)
+            .put("screenCodec", scrCodec)
+            .put(
+                "extDisplay",
+                JSONObject()
+                    .put("resIdx", extRes)
+                    .put("side", extSide)
+                    .put("directTouch", extDirect),
+            )
+            .put(
+                "gamepad",
+                JSONObject()
+                    .put("preset", gpPreset)
+                    .put("camSens", gpCamSens)
+                    .put("invertY", gpInvertY)
+                    .put("rumble", gpRumble)
+                    .put("kbRmb", gpKbRmb),
+            )
             .put("sounds", soundsArr)
             .toString(2)
     }
@@ -362,7 +461,8 @@ class Store(private val ctx: Context) {
     suspend fun importBackupJson(raw: String): Result<RestoreSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val o = JSONObject(raw)
-            val validFmt = o.optString("format") == "pcremote-backup" ||
+            val fmt = o.optString("format")
+            val validFmt = fmt == "alldeck-backup" || fmt == "pcremote-backup" ||
                 o.has("apps") || o.has("macros") || o.has("hotkeys")
             if (!validFmt) error("Format file backup tidak dikenal")
 
@@ -436,6 +536,25 @@ class Store(private val ctx: Context) {
             }
             if (o.has("streamMode")) {
                 setStreamMode(StreamMode.fromKey(o.optString("streamMode")))
+            }
+            if (o.has("screenCodec")) {
+                setScreenCodec(o.optString("screenCodec", "auto"))
+            }
+            o.optJSONObject("extDisplay")?.let { ed ->
+                setExtDisplayPrefs(
+                    resIdx = ed.optInt("resIdx", 0),
+                    side = ed.optString("side", "right"),
+                    directTouch = ed.optBoolean("directTouch", true),
+                )
+            }
+            o.optJSONObject("gamepad")?.let { gp ->
+                setGamepadPrefs(
+                    preset = gp.optInt("preset", 0),
+                    camSens = gp.optInt("camSens", 1),
+                    invertY = gp.optBoolean("invertY", false),
+                    rumble = gp.optBoolean("rumble", true),
+                    kbRmb = gp.optBoolean("kbRmb", true),
+                )
             }
 
             RestoreSummary(

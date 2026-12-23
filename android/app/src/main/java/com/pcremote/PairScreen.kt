@@ -241,7 +241,7 @@ fun PairScreen(reason: String?) {
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            if (scanning) "Buka PC Remote di Windows" else "Pindai QR atau masukkan IP & PIN manual",
+                            if (scanning) "Buka AllDeck di Windows" else "Pindai QR atau masukkan IP & PIN manual",
                             color = Muted,
                             fontSize = 12.5.sp,
                         )

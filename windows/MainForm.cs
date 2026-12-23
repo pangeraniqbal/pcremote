@@ -261,7 +261,7 @@ static class UiShape
     }
 }
 
-/// <summary>Jendela utama PC Remote UI V2 — iOS-Inspired OLED Dark (#000000) + System Blue (#0A6CDB) + Dark Tray Menu.</summary>
+/// <summary>Jendela utama AllDeck UI V2 — iOS-Inspired OLED Dark (#000000) + System Blue (#0A6CDB) + Dark Tray Menu.</summary>
 sealed class MainForm : Form
 {
     static readonly Color Bg = Color.Black;
@@ -276,7 +276,10 @@ sealed class MainForm : Form
     static readonly Color Good = Color.FromArgb(48, 209, 88);
     static readonly Color Danger = Color.FromArgb(255, 105, 97);
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string AdminTaskName = "PCRemoteAutoStart";
+    const string RunValName = "AllDeck";
+    const string LegacyRunValName = "PCRemote";
+    const string AdminTaskName = "AllDeckAutoStart";
+    const string LegacyAdminTaskName = "PCRemoteAutoStart";
 
     readonly Config cfg = Config.Load();
     readonly PinGuard pin = new();
@@ -313,7 +316,7 @@ sealed class MainForm : Form
     {
         hiddenStart = startHidden;
         SuspendLayout();
-        Text = "PC Remote";
+        Text = "AllDeck";
         Icon = MakeIcon();
         BackColor = Bg;
         ForeColor = Ink;
@@ -344,12 +347,12 @@ sealed class MainForm : Form
         var head = new Panel { Size = new Size(376, 60), BackColor = Bg };
         var titleLbl = new Label
         {
-            Text = "PC Remote", AutoSize = true, Location = new Point(0, 0),
+            Text = "AllDeck", AutoSize = true, Location = new Point(0, 0),
             Font = new Font("Segoe UI", 17f, FontStyle.Bold), ForeColor = Ink, BackColor = Bg,
         };
         var verLbl = new Label
         {
-            Text = "v24.3", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v25.0", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -393,7 +396,7 @@ sealed class MainForm : Form
             Size = new Size(167, 38), Location = new Point(16, 104),
             FillColor = Accent, HoverColor = AccentHover, TextColor = Ink, Radius = 12,
         };
-        tip.SetToolTip(qrBtn, "Tampilkan kode QR untuk dipindai dari PC Remote di HP");
+        tip.SetToolTip(qrBtn, "Tampilkan kode QR untuk dipindai dari AllDeck di HP");
         qrBtn.Click += (_, _) => ShowQrDialog();
 
         var newPinBtn = new PillButton("PIN baru")
@@ -701,7 +704,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "PC Remote v24.3";
+        tray.Text = "AllDeck v25.0";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -715,7 +718,7 @@ sealed class MainForm : Form
         trayStatusItem.Font = new Font("Segoe UI Semibold", 9.2f);
         menu.Items.Add(trayStatusItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Buka PC Remote", null, (_, _) => ShowWindow());
+        menu.Items.Add("Buka AllDeck", null, (_, _) => ShowWindow());
         menu.Items.Add("Tampilkan QR", null, (_, _) => { ShowWindow(); ShowQrDialog(); });
         menu.Items.Add("PIN baru", null, (_, _) => pin.Regenerate());
         menu.Items.Add("Refresh jaringan", null, (_, _) => RefreshNetwork());
@@ -746,7 +749,7 @@ sealed class MainForm : Form
         try { server.Start(); }
         catch (Exception ex)
         {
-            MessageBox.Show($"Server gagal dijalankan di port {RemoteServer.Port}:\n{ex.Message}", "PC Remote");
+            MessageBox.Show($"Server gagal dijalankan di port {RemoteServer.Port}:\n{ex.Message}", "AllDeck");
         }
 
         timer.Tick += (_, _) => { pin.RegenerateIfOld(TimeSpan.FromMinutes(10)); UpdateAddr(); };
@@ -918,7 +921,7 @@ sealed class MainForm : Form
             ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Siap, menunggu HP";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v24.3";
+        tray.Text = hasConn ? "AllDeck — Terhubung" : "AllDeck v25.0";
         trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 
@@ -989,7 +992,7 @@ sealed class MainForm : Form
     void RemoveSelected()
     {
         if (list.SelectedItem is not Item it) return;
-        if (MessageBox.Show($"Hapus \"{it.D.Name}\"?", "PC Remote",
+        if (MessageBox.Show($"Hapus \"{it.D.Name}\"?", "AllDeck",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         cfg.Remove(it.D.Id);
         server.Revoke(it.D.Id);
@@ -998,7 +1001,11 @@ sealed class MainForm : Form
 
     static bool IsAutoStart()
     {
-        try { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue("PCRemote") != null; }
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(RunKey);
+            return k?.GetValue(RunValName) != null || k?.GetValue(LegacyRunValName) != null;
+        }
         catch { return false; }
     }
 
@@ -1008,17 +1015,18 @@ sealed class MainForm : Form
         {
             using var k = Registry.CurrentUser.OpenSubKey(RunKey, true);
             if (k == null) return;
-            if (on) k.SetValue("PCRemote", $"\"{Environment.ProcessPath}\" --tray");
-            else k.DeleteValue("PCRemote", false);
+            k.DeleteValue(LegacyRunValName, false);
+            if (on) k.SetValue(RunValName, $"\"{Environment.ProcessPath}\" --tray");
+            else k.DeleteValue(RunValName, false);
         }
         catch { }
     }
 
-    static bool IsAdminAutoStart()
+    static bool QueryTaskExists(string taskName)
     {
         try
         {
-            using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Query /TN \"{AdminTaskName}\"")
+            using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Query /TN \"{taskName}\"")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -1030,6 +1038,47 @@ sealed class MainForm : Form
             return p.ExitCode == 0;
         }
         catch { return false; }
+    }
+
+    static bool IsAdminAutoStart() => QueryTaskExists(AdminTaskName) || QueryTaskExists(LegacyAdminTaskName);
+
+    /// <summary>Dipanggil installer AllDeck (elevated) untuk memigrasikan task/registry auto-start lama PC Remote secara senyap.</summary>
+    public static void MigrateLegacyAutoStartSilent()
+    {
+        try
+        {
+            if (QueryTaskExists(LegacyAdminTaskName))
+            {
+                if (TrySetAdminAutoStart(true, silent: true))
+                    DeleteTaskQuiet(LegacyAdminTaskName);
+            }
+            else if (QueryTaskExists(AdminTaskName))
+            {
+                TrySetAdminAutoStart(true, silent: true);
+            }
+            using var k = Registry.CurrentUser.OpenSubKey(RunKey, true);
+            if (k?.GetValue(LegacyRunValName) != null)
+            {
+                k.DeleteValue(LegacyRunValName, false);
+                if (!QueryTaskExists(AdminTaskName) && !string.IsNullOrEmpty(Environment.ProcessPath))
+                    k.SetValue(RunValName, $"\"{Environment.ProcessPath}\" --tray");
+            }
+        }
+        catch { }
+    }
+
+    static void DeleteTaskQuiet(string taskName)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Delete /TN \"{taskName}\" /F")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            p?.WaitForExit(10_000);
+        }
+        catch { }
     }
 
     static bool TrySetAdminAutoStart(bool on, bool silent = false)
@@ -1047,7 +1096,7 @@ sealed class MainForm : Form
                 string xml =
                     "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
                     "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
-                    "  <RegistrationInfo><Description>PC Remote Auto-Start (Administrator)</Description></RegistrationInfo>\r\n" +
+                    "  <RegistrationInfo><Description>AllDeck Auto-Start (Administrator)</Description></RegistrationInfo>\r\n" +
                     "  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + userId + "</UserId></LogonTrigger></Triggers>\r\n" +
                     "  <Principals><Principal id=\"Author\"><UserId>" + userId + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n" +
                     "  <Settings>\r\n" +
@@ -1061,7 +1110,7 @@ sealed class MainForm : Form
                     "  </Settings>\r\n" +
                     "  <Actions Context=\"Author\"><Exec><Command>" + escExe + "</Command><Arguments>--tray</Arguments></Exec></Actions>\r\n" +
                     "</Task>";
-                tmpXml = Path.Combine(Path.GetTempPath(), $"pcremote_task_{Environment.ProcessId}.xml");
+                tmpXml = Path.Combine(Path.GetTempPath(), $"alldeck_task_{Environment.ProcessId}.xml");
                 File.WriteAllText(tmpXml, xml, System.Text.Encoding.Unicode);
                 args = $"/Create /TN \"{AdminTaskName}\" /XML \"{tmpXml}\" /F";
             }
@@ -1086,7 +1135,21 @@ sealed class MainForm : Form
             using var p = Process.Start(psi);
             if (p == null) return false;
             p.WaitForExit(15_000);
-            return p.ExitCode == 0;
+            if (p.ExitCode == 0)
+            {
+                if (IsElevated() && QueryTaskExists(LegacyAdminTaskName))
+                    DeleteTaskQuiet(LegacyAdminTaskName);
+                return true;
+            }
+            if (!on && QueryTaskExists(LegacyAdminTaskName))
+            {
+                var psiOld = new ProcessStartInfo("schtasks.exe", $"/Delete /TN \"{LegacyAdminTaskName}\" /F");
+                if (IsElevated()) { psiOld.UseShellExecute = false; psiOld.CreateNoWindow = true; }
+                else { psiOld.UseShellExecute = true; psiOld.Verb = "runas"; psiOld.WindowStyle = ProcessWindowStyle.Hidden; }
+                using var pOld = Process.Start(psiOld);
+                if (pOld != null) { pOld.WaitForExit(15_000); return pOld.ExitCode == 0; }
+            }
+            return false;
         }
         catch
         {
@@ -1172,8 +1235,8 @@ sealed class MainForm : Form
                     "Pasang otomatis driver Mode Gamepad (ViGEmBus) dan Mode Layar Eksternal (Virtual Display)?\n\n" +
                     "• Memerlukan koneksi internet & 1× konfirmasi Administrator (UAC).\n" +
                     "• Saat tidak dipakai, beban CPU/GPU = 0%.\n" +
-                    "• Akan terhapus otomatis saat PC Remote di-uninstall.",
-                    "PC Remote — Pasang Driver",
+                    "• Akan terhapus otomatis saat AllDeck di-uninstall.",
+                    "AllDeck — Pasang Driver",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
@@ -1190,9 +1253,9 @@ sealed class MainForm : Form
                     ApplyDriverStatusUi(after);
                     server.NotifyDriversChanged();
                     if (after.AllInstalled)
-                        MessageBox.Show("Driver Gamepad & Layar Eksternal berhasil dipasang dan siap dipakai!", "PC Remote");
+                        MessageBox.Show("Driver Gamepad & Layar Eksternal berhasil dipasang dan siap dipakai!", "AllDeck");
                     else if (!ok)
-                        MessageBox.Show("Pemasangan dibatalkan atau gagal. Pastikan internet aktif dan izinkan prompt Administrator.", "PC Remote");
+                        MessageBox.Show("Pemasangan dibatalkan atau gagal. Pastikan internet aktif dan izinkan prompt Administrator.", "AllDeck");
                 });
             });
         }
@@ -1200,7 +1263,7 @@ sealed class MainForm : Form
         {
             if (MessageBox.Show(
                     "Driver Gamepad (ViGEmBus) & Layar Eksternal (Virtual Display) sudah aktif.\n\nIngin menghapus kedua driver tersebut sekarang?",
-                    "PC Remote — Driver Terpasang",
+                    "AllDeck — Driver Terpasang",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
@@ -1216,7 +1279,7 @@ sealed class MainForm : Form
                     driverBusy = false;
                     ApplyDriverStatusUi(after);
                     server.NotifyDriversChanged();
-                    MessageBox.Show("Pembersihan driver selesai.", "PC Remote");
+                    MessageBox.Show("Pembersihan driver selesai.", "AllDeck");
                 });
             });
         }
@@ -1227,8 +1290,9 @@ sealed class MainForm : Form
         int p = RemoteServer.Port;
         string n = "netsh advfirewall firewall";
         string cmd = $"/c {n} delete rule name=\"PCRemote TCP\" & {n} delete rule name=\"PCRemote UDP\" & " +
-                     $"{n} add rule name=\"PCRemote TCP\" dir=in action=allow protocol=TCP localport={p} profile=any & " +
-                     $"{n} add rule name=\"PCRemote UDP\" dir=in action=allow protocol=UDP localport={p} profile=any";
+                     $"{n} delete rule name=\"AllDeck TCP\" & {n} delete rule name=\"AllDeck UDP\" & " +
+                     $"{n} add rule name=\"AllDeck TCP\" dir=in action=allow protocol=TCP localport={p} profile=any & " +
+                     $"{n} add rule name=\"AllDeck UDP\" dir=in action=allow protocol=UDP localport={p} profile=any";
         try
         {
             var psi = new ProcessStartInfo("cmd.exe", cmd)
@@ -1238,29 +1302,41 @@ sealed class MainForm : Form
             };
             if (!IsElevated()) psi.Verb = "runas";
             Process.Start(psi);
-            MessageBox.Show($"Firewall diizinkan (port {p}).", "PC Remote");
+            MessageBox.Show($"Firewall diizinkan (port {p}).", "AllDeck");
         }
         catch { /* UAC dibatalkan */ }
     }
 
     static Icon MakeIcon()
     {
+        try
+        {
+            using var s = typeof(MainForm).Assembly.GetManifestResourceStream("AllDeck.ico");
+            if (s != null) return new Icon(s);
+        }
+        catch { }
+
+        // Fallback GDI+ identik dengan logo 3-module Bento Control Deck AllDeck
         using var bmp = new Bitmap(64, 64);
         using (var g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.Transparent);
-            using var path = new GraphicsPath();
-            var r = new Rectangle(2, 2, 60, 60); int d = 24;
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            using var blue = new SolidBrush(Accent);
-            g.FillPath(blue, path);
-            using var white = new SolidBrush(Ink);
-            g.FillPolygon(white, new[] { new Point(25, 16), new Point(25, 48), new Point(50, 32) });
+            using var bgPath = UiShape.RoundRect(new RectangleF(2.5f, 2.5f, 59f, 59f), 14f);
+            using var bgBrush = new LinearGradientBrush(
+                new PointF(32f, 2.5f), new PointF(32f, 61.5f),
+                Color.FromArgb(30, 35, 46), Color.FromArgb(12, 14, 20));
+            g.FillPath(bgBrush, bgPath);
+            using var rim = new Pen(Color.FromArgb(85, 255, 255, 255), 1.3f);
+            g.DrawPath(rim, bgPath);
+            using var pTL = UiShape.RoundRect(new RectangleF(13.5f, 13.5f, 16.5f, 16.5f), 4.6f);
+            using var pTR = UiShape.RoundRect(new RectangleF(34f, 13.5f, 16.5f, 16.5f), 4.6f);
+            using var pBot = UiShape.RoundRect(new RectangleF(13.5f, 34f, 37f, 16.5f), 4.6f);
+            using var bWhite = new SolidBrush(Ink);
+            using var bBlue = new SolidBrush(Accent);
+            g.FillPath(bWhite, pTL);
+            g.FillPath(bBlue, pTR);
+            g.FillPath(bWhite, pBot);
         }
         return Icon.FromHandle(bmp.GetHicon());
     }
@@ -1394,7 +1470,7 @@ sealed class QrPairForm : Form
         pinLbl.Text = formattedPin;
         infoLbl.Text = string.IsNullOrEmpty(ipText)
             ? "Tidak ada jaringan lokal"
-            : $"Pindai dari PC Remote di HP · {ipText}";
+            : $"Pindai dari AllDeck di HP · {ipText}";
 
         if (payload == lastPayload) return;
         lastPayload = payload;

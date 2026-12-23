@@ -146,6 +146,7 @@ class ConnectionManager(
     val udpMouseReady = MutableStateFlow(false)
     val userStreamMode = MutableStateFlow(StreamMode.AUTO)
     val effectiveStreamMode = MutableStateFlow(StreamMode.BALANCED)
+    val screenCodecPref = MutableStateFlow("auto")
     val measuredJitterMs = MutableStateFlow(0)
     val linkType = MutableStateFlow("Wi-Fi")
     fun attachScreenSurface(surface: Surface) = screenClient.attachSurface(surface)
@@ -211,6 +212,40 @@ class ConnectionManager(
             store.streamMode.collect { mode ->
                 userStreamMode.value = mode
                 recomputeStreamMode(force = true)
+            }
+        }
+        scope.launch {
+            store.screenCodec.collect { codec ->
+                val changed = screenCodecPref.value != codec
+                screenCodecPref.value = codec
+                applyScreenCodecPreference(restartIfNeeded = changed)
+            }
+        }
+    }
+
+    /** Versi Windows 24.1 & 24.2 memiliki bug pointer COM H.264 (layar hitam) -> paksa JPEG otomatis agar selalu aman. */
+    private fun isBlackScreenLegacyServer(ver: String): Boolean {
+        val v = ver.trim()
+        return v == "24.1" || v == "24.2" || v.startsWith("24.1.") || v.startsWith("24.2.")
+    }
+
+    private fun applyScreenCodecPreference(restartIfNeeded: Boolean) {
+        val wantJpeg = screenCodecPref.value == "jpeg" || isBlackScreenLegacyServer(serverVer.value)
+        screenClient.setForceJpeg(wantJpeg)
+        if (restartIfNeeded && !wantJpeg && (screenStream.value || extScreenActive.value) && screenClient.isRunning()) {
+            val host = curHost
+            val port = curPort
+            val fp = curFp
+            val devId = curDeviceId
+            val token = curToken
+            val wifiBind = lastGoodWifiBind
+            val mon = if (extScreenActive.value) 1 else 0
+            if (state.value is Conn.Online && ws != null && host.isNotBlank() && devId.isNotBlank() && token.isNotBlank()) {
+                streamExec.execute {
+                    if (screenStream.value || extScreenActive.value) {
+                        screenClient.start(host, port, fp, devId, token, preferWifiBind = wifiBind, mon = mon)
+                    }
+                }
             }
         }
     }
@@ -712,6 +747,7 @@ class ConnectionManager(
                     curUdpSid = r.udpSid
                     curUdpKey = r.udpKey
                     serverVer.value = r.ver
+                    applyScreenCodecPreference(restartIfNeeded = false)
                     linkType.value = Net.detectLinkType(ctx, cur.host)
                     synchronized(jitterLock) {
                         jitterCount = 0; jitterIdx = 0; lastJitterPublishAt = 0L
@@ -720,7 +756,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v24.3")
+                        errors.tryEmit("AllDeck di Windows masih versi lama — pasang AllDeck v25.0 di PC")
+                    } else if (isBlackScreenLegacyServer(r.ver)) {
+                        errors.tryEmit("AllDeck di Windows masih v${r.ver} (mode JPEG aman) — update ke v25.0 untuk H.264 tajam")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1267,7 +1305,7 @@ class ConnectionManager(
             PairResult.Err("Sidik jari sertifikat PC tidak cocok dengan kode QR. Tampilkan ulang QR di PC.")
         } else {
             PairResult.Err(
-                "Tidak bisa terhubung ke ${candidates.first()}. Pastikan HP & PC satu Wi-Fi/USB, PC Remote berjalan di Windows, dan firewall sudah diizinkan."
+                "Tidak bisa terhubung ke ${candidates.first()}. Pastikan HP & PC satu Wi-Fi/USB, AllDeck berjalan di Windows, dan firewall sudah diizinkan."
             )
         }
     }

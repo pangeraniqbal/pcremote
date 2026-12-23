@@ -1086,21 +1086,24 @@ sealed class H264ScreenEngine : IDisposable
                 {
                     if (desktopRes != IntPtr.Zero)
                     {
-                        var iidTex = DxMf.IID_ID3D11Texture2D;
-                        if (Marshal.QueryInterface(desktopRes, ref iidTex, out IntPtr texPtr) >= 0 && texPtr != IntPtr.Zero)
+                        bool hasDesktopUpdate = info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
+                        if (hasDesktopUpdate)
                         {
-                            IntPtr cleanPtr = DxMf.GetTexPtr(cleanTex);
-                            try
+                            var iidTex = DxMf.IID_ID3D11Texture2D;
+                            if (Marshal.QueryInterface(desktopRes, ref iidTex, out IntPtr texPtr) >= 0 && texPtr != IntPtr.Zero)
                             {
-                                d3dCtx.CopyResource(cleanPtr, texPtr);
-                                bool firstFrame = !hasValidClean;
-                                hasValidClean = true;
-                                desktopChanged = firstFrame || info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
-                            }
-                            finally
-                            {
-                                Marshal.Release(cleanPtr);
-                                Marshal.Release(texPtr);
+                                IntPtr cleanPtr = DxMf.GetTexPtr(cleanTex);
+                                try
+                                {
+                                    d3dCtx.CopyResource(cleanPtr, texPtr);
+                                    hasValidClean = true;
+                                    desktopChanged = true;
+                                }
+                                finally
+                                {
+                                    Marshal.Release(cleanPtr);
+                                    Marshal.Release(texPtr);
+                                }
                             }
                         }
                     }

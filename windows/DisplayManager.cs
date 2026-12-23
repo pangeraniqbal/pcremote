@@ -177,7 +177,7 @@ static class DisplayManager
                         false, 0, 0, side, portrait, false, vddOk, Screen.AllScreens.Length,
                         vddOk
                             ? "Gagal mengaktifkan layar eksternal di Windows."
-                            : "Driver Layar Virtual belum terpasang. Klik 'Pasang driver' di aplikasi PC Remote Windows.");
+                            : "Driver Layar Virtual belum terpasang. Klik 'Pasang driver' di aplikasi AllDeck Windows.");
                 }
                 // Tunggu Windows menyelesaikan transisi topologi Extend (maks ~2.8 detik)
                 for (int i = 0; i < 24; i++)
@@ -191,8 +191,8 @@ static class DisplayManager
                     return new ExtDisplaySnap(
                         false, 0, 0, side, portrait, false, vddOk, Screen.AllScreens.Length,
                         vddOk
-                            ? "Layar virtual belum merespons. Coba pasang ulang driver di PC Remote Windows."
-                            : "Tidak ada monitor ke-2. Pasang Driver Layar Virtual di aplikasi PC Remote Windows.");
+                            ? "Layar virtual belum merespons. Coba pasang ulang driver di AllDeck Windows."
+                            : "Tidak ada monitor ke-2. Pasang Driver Layar Virtual di aplikasi AllDeck Windows.");
                 }
                 extendedByUs = true;
             }

@@ -1,15 +1,20 @@
-# PC Remote — Android ⇄ Windows lewat Wi-Fi
+# AllDeck — Android ⇄ Windows lewat Wi-Fi & USB
 
-Kontrol PC Windows dari HP Android: musik, aplikasi, tombol pintas, trackpad + keyboard realtime, kontrol daya,
-mixer volume per-aplikasi, macro, dan hotkey kustom. Pairing PIN **sekali saja**; setelah itu tersambung otomatis.
+Kontrol PC Windows terpadu dari HP Android: musik & lirik, launcher & macro, shortcut & deck otomatis, trackpad + keyboard + gyro pointer, kontrol daya & mixer volume, speaker HP, tampil layar 60 FPS, mode gamepad Xbox 360, dan mode layar eksternal. Pairing PIN/QR **sekali saja**; setelah itu tersambung otomatis.
 
 ```
 PCRemote/
-├─ windows/   C# .NET 8 (WinForms minimal + tray) — server
-└─ android/   Kotlin + Jetpack Compose — aplikasi HP
+├─ windows/   C# .NET 8 (WinForms minimal + tray) — AllDeck server
+└─ android/   Kotlin + Jetpack Compose — aplikasi AllDeck Android
 ```
 
 ## Log Update
+
+- **v25.0** — **Rebrand Resmi ke AllDeck + Logo Baru + Ergonomi Gamepad Xbox + Pengaman Layar & Audit Menyeluruh:**
+  - **Rebrand penuh ke AllDeck + Logo 3-Module Bento Control Deck:** mengganti identitas aplikasi Android & Windows (nama, jendela, tray, installer, shortcut, notifikasi, backup, & README) menjadi **AllDeck** dengan ikon baru multi-resolusi (`alldeck.ico` 16–256 px untuk Windows + Adaptive Icon, Monochrome Android 13–16, dan ikon notifikasi `ic_notif_alldeck` untuk Android) serta penamaan rilis resmi **`all deck_25.0.exe`** & **`all deck_25.0.apk`**. Update langsung menimpa versi PC Remote lama tanpa uninstall, dengan migrasi otomatis konfigurasi, sertifikat TLS, soundboard, aturan Firewall, dan Task Scheduler Admin agar tidak perlu pairing ulang.
+  - **Perbaikan & Pengaman Tampil Layar / Layar Eksternal:** memperbaiki celah Frame 0 DXGI kosong (`AccumulatedFrames == 0 && LastPresentTime == 0`) di `ScreenH264.cs` agar selalu mengisi frame awal desktop nyata via GDI sebelum encode; menambahkan pilihan **Codec layar (`Otomatis (H.264)` / `Kompatibel (JPEG)`)** di Pengaturan Android; otomatis fallback aman ke JPEG bila server Windows terdeteksi masih versi lama (`24.1`/`24.2`); dan memperkuat `PrepareToInstall` installer Windows agar selalu menutup proses lama bersih sebelum menimpa `.exe`.
+  - **Tata Letak Mode Gamepad ala Xbox Asli khusus HP:** merombak posisi kontrol preset Xbox sehingga **Analog Kiri (`L`)** & **ABXY** berada lebih atas (sejajar zona alami ibu jari), **D-Pad (Arrow)** bergeser lebih ke kiri bawah, **Analog Kanan (`R`)** bergeser lebih ke kanan bawah agar kamera jauh lebih nyaman digeser, serta `L3`/`R3` tertata simetris rapi di sudut bawah tanpa tabrakan di semua ukuran layar.
+  - **Audit & Optimasi Fitur Eksisting:** memindahkan pembacaan + resize Cover Album (`Media.cs`) ke background asinkron agar pergantian lagu instan (0 ms, tidak menahan `StateLoop`); menyimpan permanen preferensi **Mode Gamepad** (preset, sensitivitas kamera, Invert Y, getar, Kamera RMB) dan **Mode Layar Eksternal** (resolusi, posisi monitor, mode Sentuh/Pad) di `Store` + Backup/Restore; serta menambahkan reset zoom & debounce 350 ms saat ganti resolusi/rotasi Layar Eksternal.
 
 - **v24.3** — **Perbaikan Kritis Layar Hitam H.264 GPU + Penyederhanaan UI Gamepad & Editor Macro:**
   - **Perbaikan bug akar layar hitam penuh di Tampil Layar & Layar Eksternal:** di Direct3D 11 (`ID3D11Texture2D`), pointer `IUnknown*` (`Marshal.GetIUnknownForObject`) berbeda offset `+0x110` dari `ID3D11Resource*`, menyebabkan semua panggilan `CopyResource`/`Map` di `ScreenH264.cs` gagal diam-diam sehingga encoder Intel QuickSync terus mengenkode tekstur kosong hitam. Kini memakai `DxMf.GetTexPtr` (`ID3D11Texture2D*` / `ID3D11Resource*` sejati), memprioritaskan format `RGB32` (kebal kanal alpha=0 di DXGI/GDI/MttVDD), melacak pengisian `hasValidBgra` sejak Frame 0, menambahkan *startup flush* 75 ms + pengurasan frame pertama agresif di `ScreenStreamClient.kt`, serta watchdog anti-layar-hitam otomatis (terverifikasi live di Intel Iris Xe pada 1080p & 2400×1080 dengan output H.264 High Profile tajam).

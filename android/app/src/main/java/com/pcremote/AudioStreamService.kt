@@ -175,7 +175,7 @@ class AudioStreamService : Service() {
         ).build()
 
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+            .setSmallIcon(R.drawable.ic_notif_alldeck)
             .setContentTitle(title)
             .setContentText(sub)
             .setOngoing(true)

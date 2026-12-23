@@ -87,8 +87,7 @@ static class DriverManager
         public bool VddByUs { get; set; }
     }
 
-    static string MarkerPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PCRemote", "installed_drivers.json");
+    static string MarkerPath => Path.Combine(Config.Dir, "installed_drivers.json");
 
     static MarkerState LoadMarker()
     {
@@ -199,7 +198,7 @@ static class DriverManager
         bool hadSingleMonitor = Screen.AllScreens.Length <= 1;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("PCRemote/24.3 (Windows)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/25.0 (Windows)");
 
         if (installVigem && !IsViGEmInstalled())
         {
@@ -472,10 +471,14 @@ static class DriverManager
         {
             try
             {
+                RunQuiet("schtasks.exe", "/Delete /TN \"AllDeckAutoStart\" /F", 15_000);
                 RunQuiet("schtasks.exe", "/Delete /TN \"PCRemoteAutoStart\" /F", 15_000);
+                RunQuiet("netsh.exe", "advfirewall firewall delete rule name=\"AllDeck TCP\"", 15_000);
+                RunQuiet("netsh.exe", "advfirewall firewall delete rule name=\"AllDeck UDP\"", 15_000);
                 RunQuiet("netsh.exe", "advfirewall firewall delete rule name=\"PCRemote TCP\"", 15_000);
                 RunQuiet("netsh.exe", "advfirewall firewall delete rule name=\"PCRemote UDP\"", 15_000);
                 using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+                k?.DeleteValue("AllDeck", false);
                 k?.DeleteValue("PCRemote", false);
             }
             catch { }

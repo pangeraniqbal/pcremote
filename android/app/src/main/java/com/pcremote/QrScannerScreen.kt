@@ -163,7 +163,7 @@ fun QrScannerScreen(
                 Text("Izin Kamera Diperlukan", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (permAsked) "Aktifkan izin kamera untuk memindai kode QR dari PC Remote Windows."
+                    if (permAsked) "Aktifkan izin kamera untuk memindai kode QR dari AllDeck Windows."
                     else "Meminta izin kamera…",
                     color = Muted,
                     fontSize = 14.sp,

@@ -105,7 +105,18 @@ class ScreenStreamClient(
     private var cachedPps: ByteArray? = null
     @Volatile private var h264NeedIdr = true
     @Volatile private var h264SessionFailed = false
+    @Volatile private var forceJpegMode = false
     @Volatile private var lastIdrReqAt = 0L
+
+    fun setForceJpeg(force: Boolean) {
+        val prev = forceJpegMode
+        forceJpegMode = force
+        if (force && isH264.value) {
+            triggerJpegFallback()
+        } else if (!force && prev) {
+            h264SessionFailed = false
+        }
+    }
 
     @Volatile private var decoding = false
     private var jpegThread: Thread? = null
@@ -310,7 +321,7 @@ class ScreenStreamClient(
 
         // ---- Paket H.264 (PSH1, header 16 byte) ----
         if (b0 == 'P'.code && b1 == 'S'.code && b2 == 'H'.code && b3 == '1'.code && bytes.size > 16) {
-            if (h264SessionFailed) return
+            if (h264SessionFailed || forceJpegMode) return
             val w = (bytes[4].toInt() and 0xFF) or ((bytes[5].toInt() and 0xFF) shl 8)
             val h = (bytes[6].toInt() and 0xFF) or ((bytes[7].toInt() and 0xFF) shl 8)
             val seq = ((bytes[8].toLong() and 0xFFL)) or
@@ -808,7 +819,7 @@ class ScreenStreamClient(
                 continue
             }
 
-            val codecsArr = if (h264SessionFailed) JSONArray(listOf("jpeg")) else JSONArray(listOf("h264", "jpeg"))
+            val codecsArr = if (h264SessionFailed || forceJpegMode) JSONArray(listOf("jpeg")) else JSONArray(listOf("h264", "jpeg"))
             val subMsg = JSONObject()
                 .put("t", "screen.sub")
                 .put("id", deviceId)
@@ -832,7 +843,7 @@ class ScreenStreamClient(
                             val c = o.optString("codec", "jpeg")
                             val m = o.optString("mode", "")
                             if (m.isNotBlank()) serverMode.value = m
-                            val useH = c == "h264" && !h264SessionFailed
+                            val useH = c == "h264" && !h264SessionFailed && !forceJpegMode
                             isH264.value = useH
                             webSocket.send("{\"t\":\"stream.mode\",\"mode\":\"${streamMode.key}\"}")
                             if (useH) {
