@@ -82,6 +82,9 @@ class ScreenStreamClient(
     val videoSize = MutableStateFlow(Pair(1920, 1080))
     val fps = MutableStateFlow(0)
     val serverMode = MutableStateFlow("")
+    val activeMonitor = MutableStateFlow(0)
+    @Volatile private var targetMon = 0
+    fun currentMonitor(): Int = targetMon
 
     private class JpegPkt(val w: Int, val h: Int, val seq: Long, val data: ByteArray)
     private class H264Pkt(val w: Int, val h: Int, val seq: Long, val isIdr: Boolean, val data: ByteArray)
@@ -222,10 +225,20 @@ class ScreenStreamClient(
     }
 
     @Synchronized
-    fun start(host: String, port: Int, fp: String, deviceId: String, token: String, preferWifiBind: Boolean = true) {
-        stop(clearFrame = false)
+    fun start(
+        host: String,
+        port: Int,
+        fp: String,
+        deviceId: String,
+        token: String,
+        preferWifiBind: Boolean = true,
+        mon: Int = 0,
+    ) {
+        stop(clearFrame = targetMon != mon)
         if (host.isBlank() || deviceId.isBlank() || token.isBlank()) return
 
+        targetMon = mon
+        activeMonitor.value = mon
         val myGen = gen.incrementAndGet()
         h264SessionFailed = false
         h264NeedIdr = true
@@ -245,7 +258,7 @@ class ScreenStreamClient(
         h264Thread = ht
 
         job = scope.launch {
-            runLoop(myGen, host, port, fp, deviceId, token, preferWifiBind)
+            runLoop(myGen, host, port, fp, deviceId, token, preferWifiBind, mon)
         }
     }
 
@@ -721,7 +734,16 @@ class ScreenStreamClient(
         }
     }
 
-    private suspend fun runLoop(myGen: Int, host: String, port: Int, fp: String, deviceId: String, token: String, preferWifiBind: Boolean) {
+    private suspend fun runLoop(
+        myGen: Int,
+        host: String,
+        port: Int,
+        fp: String,
+        deviceId: String,
+        token: String,
+        preferWifiBind: Boolean,
+        mon: Int,
+    ) {
         var fails = 0
         while (gen.get() == myGen) {
             currentCoroutineContext().ensureActive()
@@ -741,6 +763,7 @@ class ScreenStreamClient(
                 .put("id", deviceId)
                 .put("token", token)
                 .put("codecs", codecsArr)
+                .put("mon", mon)
                 .toString()
 
             val req = Request.Builder().url("https://$host:$port/").build()

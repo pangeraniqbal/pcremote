@@ -152,6 +152,8 @@ fun App() {
             Core.padKb.value = false
             Core.padGyro.value = false
             Core.screenFullscreen.value = false
+            Core.gamepadMode.value = false
+            Core.extDisplayMode.value = false
         }
     }
     CompositionLocalProvider(LocalOverlayHost provides overlayHost) {
@@ -1133,14 +1135,17 @@ private fun MainScreen() {
 
     val landscape = isLandscape()
     val screenOn = isScreenActive()
-    val fullscreen = screenOn && Core.screenFullscreen.value
-    val hideNav = Core.tab.intValue == 3 && Core.padKb.value
-    val landscapeKb = !fullscreen && landscape && hideNav
-    val immersive = fullscreen || landscapeKb
-    val overlayOpen = Core.showSettings.value || Core.macroEditorOpen.value
+    val gamepadOn = Core.gamepadMode.value
+    val extOn = Core.extDisplayMode.value
+    val specialMode = gamepadOn || extOn
+    val fullscreen = !specialMode && screenOn && Core.screenFullscreen.value
+    val hideNav = !specialMode && Core.tab.intValue == 3 && Core.padKb.value
+    val landscapeKb = !specialMode && !fullscreen && landscape && hideNav
+    val immersive = specialMode || fullscreen || landscapeKb
+    val overlayOpen = !specialMode && (Core.showSettings.value || Core.macroEditorOpen.value)
     val view = LocalView.current
     val context = LocalContext.current
-    val keepScreenOn = screenOn || Core.tab.intValue == 3
+    val keepScreenOn = screenOn || Core.tab.intValue == 3 || specialMode
     var fsPortrait by remember { mutableStateOf(false) }
 
     LaunchedEffect(fullscreen) {
@@ -1214,7 +1219,25 @@ private fun MainScreen() {
     }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
-        if (fullscreen) {
+        if (gamepadOn) {
+            GamepadPage(onExit = { Core.gamepadMode.value = false })
+            SnackbarHost(
+                snack,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(bottom = 12.dp),
+            )
+        } else if (extOn) {
+            ExternalDisplayPage(onExit = { Core.extDisplayMode.value = false })
+            SnackbarHost(
+                snack,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(bottom = 12.dp),
+            )
+        } else if (fullscreen) {
             ScreenMonitorView(
                 fillPane = true,
                 fullscreen = true,
@@ -1399,20 +1422,20 @@ private fun MainScreen() {
         }
 
         AnimatedVisibility(
-            visible = !fullscreen && !landscapeKb && Core.showSettings.value,
+            visible = !specialMode && !fullscreen && !landscapeKb && Core.showSettings.value,
             enter = fadeIn(tween(180)) + slideInVertically(tween(210, easing = FastOutSlowInEasing)) { it / 14 },
             exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 14 },
         ) {
             SettingsPage(onBack = { Core.showSettings.value = false })
         }
         AnimatedVisibility(
-            visible = !fullscreen && !landscapeKb && Core.macroEditorOpen.value,
+            visible = !specialMode && !fullscreen && !landscapeKb && Core.macroEditorOpen.value,
             enter = fadeIn(tween(180)) + slideInVertically(tween(210, easing = FastOutSlowInEasing)) { it / 14 },
             exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 14 },
         ) {
             MacroEditorHost()
         }
-        if (!fullscreen && !landscapeKb && overlayOpen) {
+        if (!specialMode && !fullscreen && !landscapeKb && overlayOpen) {
             SnackbarHost(
                 snack,
                 modifier = Modifier

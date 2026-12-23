@@ -125,6 +125,11 @@ class ConnectionManager(
     val audioStream = MutableStateFlow(false)
     val audioStreamMode = MutableStateFlow("")
     val screenStream = MutableStateFlow(false)
+    val extScreenActive = MutableStateFlow(false)
+    val drivers = MutableStateFlow(DriversStatus())
+    val gamepadStatus = MutableStateFlow(GamepadStatus())
+    val gamepadRumble = MutableSharedFlow<Pair<Int, Int>>(extraBufferCapacity = 8)
+    val extDisplay = MutableStateFlow(ExtDisplayInfo())
     val macroProg = MutableStateFlow(MacroProgress())
     val soundProg = MutableStateFlow(SoundProgress())
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -341,8 +346,11 @@ class ConnectionManager(
     @Volatile private var udpSid = 0
     private var udpMac: Mac? = null
     private val udpSeq = AtomicInteger(0)
+    private val gpUdpSeq = AtomicInteger(0)
     private val udpBuf = ByteArray(28)
     private val udpBb = ByteBuffer.wrap(udpBuf).order(ByteOrder.LITTLE_ENDIAN)
+    private val gpUdpBuf = ByteArray(32)
+    private val gpUdpBb = ByteBuffer.wrap(gpUdpBuf).order(ByteOrder.LITTLE_ENDIAN)
 
     private fun startUdp(host: String, port: Int, sid: Int, keyB64: String, preferWifiBind: Boolean = true) {
         stopUdp()
@@ -369,6 +377,7 @@ class ConnectionManager(
                 udpSid = sid
                 udpMac = mac
                 udpSeq.set(0)
+                gpUdpSeq.set(0)
                 udpReady = false
                 udpMouseReady.value = false
                 sendUdpRaw(0, 0, 0)
@@ -423,6 +432,34 @@ class ConnectionManager(
         val tag = mac.doFinal()
         System.arraycopy(tag, 0, udpBuf, 20, 8)
         runCatching { s.send(DatagramPacket(udpBuf, 28, addr, udpPort)) }
+    }
+
+    private fun sendGamepadUdpRaw(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) {
+        val s = udpSock ?: return
+        val addr = udpAddr ?: return
+        val mac = udpMac ?: return
+        val sid = udpSid
+        if (sid == 0) return
+        val seq = gpUdpSeq.incrementAndGet()
+        gpUdpBb.clear()
+        gpUdpBuf[0] = 'P'.code.toByte()
+        gpUdpBuf[1] = 'M'.code.toByte()
+        gpUdpBuf[2] = 'G'.code.toByte()
+        gpUdpBuf[3] = '1'.code.toByte()
+        gpUdpBb.putInt(4, sid)
+        gpUdpBb.putInt(8, seq)
+        gpUdpBb.putShort(12, (buttons and 0xFFFF).toShort())
+        gpUdpBb.putShort(14, lx.coerceIn(-32768, 32767).toShort())
+        gpUdpBb.putShort(16, ly.coerceIn(-32768, 32767).toShort())
+        gpUdpBb.putShort(18, rx.coerceIn(-32768, 32767).toShort())
+        gpUdpBb.putShort(20, ry.coerceIn(-32768, 32767).toShort())
+        gpUdpBuf[22] = lt.coerceIn(0, 255).toByte()
+        gpUdpBuf[23] = rt.coerceIn(0, 255).toByte()
+        mac.reset()
+        mac.update(gpUdpBuf, 0, 24)
+        val tag = mac.doFinal()
+        System.arraycopy(tag, 0, gpUdpBuf, 24, 8)
+        runCatching { s.send(DatagramPacket(gpUdpBuf, 32, addr, udpPort)) }
     }
 
     @Volatile private var lastNetKickAt = 0L
@@ -499,7 +536,7 @@ class ConnectionManager(
         if (state.value is Conn.Online) state.value = Conn.Connecting
         audioToggleGen.incrementAndGet()
         audioStreamMode.value = ""
-        val clearScreen = !screenStream.value
+        val clearScreen = !screenStream.value && !extScreenActive.value
         streamExec.execute {
             audioPlayer.stop()
             screenClient.stop(clearFrame = clearScreen)
@@ -543,6 +580,9 @@ class ConnectionManager(
             audioStream.value = false
             audioStreamMode.value = ""
             screenStream.value = false
+            extScreenActive.value = false
+            gamepadStatus.value = GamepadStatus()
+            extDisplay.value = ExtDisplayInfo()
             AudioStreamService.stop(ctx)
             stop()
             store.clearSaved()
@@ -604,6 +644,9 @@ class ConnectionManager(
             serverVer.value = ""
             audioStream.value = false
             screenStream.value = false
+            extScreenActive.value = false
+            gamepadStatus.value = GamepadStatus()
+            extDisplay.value = ExtDisplayInfo()
             AudioStreamService.stop(ctx)
             send("unpair")
             delay(200)
@@ -674,7 +717,7 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v23.3")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v24.0")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -700,14 +743,15 @@ class ConnectionManager(
                         }
                         send("audio.stream") { put("on", true); put("codec", "opus") }
                     }
-                    if (screenStream.value) {
+                    if (extScreenActive.value || screenStream.value) {
                         val hostSnap = cur.host
                         val portSnap = cur.port
                         val fpSnap = cur.fp
                         val tokSnap = cur.token
+                        val monSnap = if (extScreenActive.value) 1 else 0
                         streamExec.execute {
-                            if (sessionGen.get() == myGen && screenStream.value) {
-                                screenClient.start(hostSnap, portSnap, fpSnap, id, tokSnap, preferWifiBind = useWifiBind)
+                            if (sessionGen.get() == myGen && (extScreenActive.value || screenStream.value)) {
+                                screenClient.start(hostSnap, portSnap, fpSnap, id, tokSnap, preferWifiBind = useWifiBind, mon = monSnap)
                             }
                         }
                     }
@@ -786,13 +830,14 @@ class ConnectionManager(
                                         audioRestarts = 0
                                     }
                                     // Watchdog Layar PC: restart stream layar bila macet tanpa mengganggu tombol kontrol; eskalasi hanya jika gagal > 32 dtk
-                                    if (screenStream.value && !screenClient.connected.value) {
+                                    if ((extScreenActive.value || screenStream.value) && !screenClient.connected.value) {
                                         stuckScreenTicks++
+                                        val monSnap = if (extScreenActive.value) 1 else 0
                                         if (stuckScreenTicks == 2 || stuckScreenTicks == 5 || !screenClient.isRunning()) {
                                             val hSnap = cur.host; val pSnap = cur.port; val fSnap = cur.fp; val tSnap = cur.token
                                             streamExec.execute {
-                                                if (sessionGen.get() == myGen && screenStream.value) {
-                                                    screenClient.start(hSnap, pSnap, fSnap, id, tSnap, preferWifiBind = lastGoodWifiBind)
+                                                if (sessionGen.get() == myGen && (extScreenActive.value || screenStream.value)) {
+                                                    screenClient.start(hSnap, pSnap, fSnap, id, tSnap, preferWifiBind = lastGoodWifiBind, mon = monSnap)
                                                 }
                                             }
                                         } else if (stuckScreenTicks >= 8) {
@@ -1125,6 +1170,42 @@ class ConnectionManager(
                     SoundProgress()
                 }
             }
+            "drivers.status" -> drivers.value = DriversStatus(
+                vigem = o.optBoolean("vigem"),
+                vdd = o.optBoolean("vdd"),
+                extActive = o.optBoolean("extActive"),
+                monitors = o.optInt("monitors", 1),
+                loaded = true,
+            )
+            "gamepad.ok" -> {
+                val warn = o.optString("warn")
+                gamepadStatus.value = GamepadStatus(
+                    active = o.optBoolean("active"),
+                    mode = o.optString("mode"),
+                    warn = warn,
+                )
+                if (warn.isNotBlank()) errors.tryEmit(warn)
+            }
+            "gamepad.rumble" -> {
+                gamepadRumble.tryEmit(o.optInt("lo", 0).coerceIn(0, 255) to o.optInt("hi", 0).coerceIn(0, 255))
+            }
+            "ext.state" -> {
+                val info = ExtDisplayInfo(
+                    active = o.optBoolean("active"),
+                    width = o.optInt("w", 0),
+                    height = o.optInt("h", 0),
+                    side = o.optString("side", "right"),
+                    portrait = o.optBoolean("portrait"),
+                    byUs = o.optBoolean("byUs"),
+                    vdd = o.optBoolean("vdd"),
+                    monitors = o.optInt("monitors", 1),
+                    err = o.optString("err"),
+                )
+                extDisplay.value = info
+                if (info.active && extScreenActive.value) {
+                    ensureMonitorStream(1)
+                }
+            }
             "err" -> errors.tryEmit(o.optString("msg"))
         }
     }
@@ -1278,12 +1359,102 @@ class ConnectionManager(
         }
     }
 
-    /** Kirim koordinat absolut [0..1] pada monitor PC (khusus mode Sentuh Langsung di Layar Penuh). */
-    fun mouseAbs(nx: Float, ny: Float, action: String = "move") {
+    /** Kirim koordinat absolut [0..1] pada monitor PC (0 = utama, 1 = layar eksternal). */
+    fun mouseAbs(nx: Float, ny: Float, action: String = "move", monitor: Int = 0) {
         send("mouse.abs") {
             put("x", nx.coerceIn(0f, 1f).toDouble())
             put("y", ny.coerceIn(0f, 1f).toDouble())
             put("a", action)
+            if (monitor > 0) put("mon", monitor)
+        }
+    }
+
+    // ---- Mode Gamepad & Mode Layar Eksternal (v24.0) ----
+    fun requestDriversStatus() = send("drivers.status")
+
+    fun openGamepad(preferXbox: Boolean = true) {
+        send("gamepad.open") { put("xbox", preferXbox) }
+    }
+
+    fun closeGamepad() {
+        gamepadStatus.value = GamepadStatus()
+        send("gamepad.close")
+    }
+
+    fun sendGamepadState(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) {
+        if (udpReady) {
+            udpExec.execute { sendGamepadUdpRaw(buttons, lx, ly, rx, ry, lt, rt) }
+        } else {
+            udpExec.execute {
+                send("gamepad.state") {
+                    put("b", buttons and 0xFFFF)
+                    put("lx", lx.coerceIn(-32768, 32767))
+                    put("ly", ly.coerceIn(-32768, 32767))
+                    put("rx", rx.coerceIn(-32768, 32767))
+                    put("ry", ry.coerceIn(-32768, 32767))
+                    put("lt", lt.coerceIn(0, 255))
+                    put("rt", rt.coerceIn(0, 255))
+                }
+            }
+        }
+    }
+
+    private fun ensureMonitorStream(mon: Int) {
+        val host = curHost
+        val port = curPort
+        val fp = curFp
+        val devId = curDeviceId
+        val token = curToken
+        val wifiBind = lastGoodWifiBind
+        if (state.value is Conn.Online && ws != null && host.isNotBlank() && devId.isNotBlank() && token.isNotBlank()) {
+            streamExec.execute {
+                val want = if (mon >= 1) extScreenActive.value else (!extScreenActive.value && screenStream.value)
+                if (want && (!screenClient.isRunning() || screenClient.currentMonitor() != mon)) {
+                    screenClient.start(host, port, fp, devId, token, preferWifiBind = wifiBind, mon = mon)
+                }
+            }
+        }
+    }
+
+    fun startExtDisplay(w: Int, h: Int, side: String, portrait: Boolean) {
+        extScreenActive.value = true
+        extDisplay.value = extDisplay.value.copy(err = "", side = side, portrait = portrait)
+        screenClient.frame.value = null
+        screenClient.hasVideoFrame.value = false
+        send("ext.start") {
+            put("w", w)
+            put("h", h)
+            put("side", side)
+            put("portrait", portrait)
+        }
+        if (extDisplay.value.active) ensureMonitorStream(1)
+    }
+
+    fun configExtDisplay(w: Int, h: Int, side: String, portrait: Boolean) {
+        extDisplay.value = extDisplay.value.copy(side = side, portrait = portrait)
+        send("ext.config") {
+            put("w", w)
+            put("h", h)
+            put("side", side)
+            put("portrait", portrait)
+        }
+    }
+
+    fun stopExtDisplay() {
+        val wasActive = extScreenActive.value || extDisplay.value.active
+        extScreenActive.value = false
+        extDisplay.value = extDisplay.value.copy(active = false, err = "")
+        if (wasActive) send("ext.stop")
+        if (screenStream.value) {
+            ensureMonitorStream(0)
+        } else {
+            screenClient.frame.value = null
+            screenClient.hasVideoFrame.value = false
+            screenClient.isH264.value = false
+            screenClient.connected.value = false
+            streamExec.execute {
+                if (!screenStream.value && !extScreenActive.value) screenClient.stop(clearFrame = true)
+            }
         }
     }
 
@@ -1419,17 +1590,24 @@ class ConnectionManager(
     }
 
     fun resumeScreenIfWanted() {
+        val wantMon = when {
+            extScreenActive.value -> 1
+            screenStream.value -> 0
+            else -> -1
+        }
+        if (wantMon < 0) return
         val host = curHost
         val port = curPort
         val fp = curFp
         val devId = curDeviceId
         val token = curToken
         val wifiBind = lastGoodWifiBind
-        if (screenStream.value && state.value is Conn.Online && ws != null && host.isNotBlank() && devId.isNotBlank() && token.isNotBlank()) {
-            if (!screenClient.isRunning()) {
+        if (state.value is Conn.Online && ws != null && host.isNotBlank() && devId.isNotBlank() && token.isNotBlank()) {
+            if (!screenClient.isRunning() || screenClient.currentMonitor() != wantMon) {
                 streamExec.execute {
-                    if (screenStream.value && !screenClient.isRunning()) {
-                        screenClient.start(host, port, fp, devId, token, preferWifiBind = wifiBind)
+                    val curWant = if (extScreenActive.value) 1 else if (screenStream.value) 0 else -1
+                    if (curWant == wantMon && (!screenClient.isRunning() || screenClient.currentMonitor() != wantMon)) {
+                        screenClient.start(host, port, fp, devId, token, preferWifiBind = wifiBind, mon = wantMon)
                     }
                 }
             }

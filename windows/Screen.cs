@@ -366,6 +366,7 @@ sealed class ScreenStreamer : IDisposable
         }
     }
 
+    readonly int monitorIndex;
     readonly object gate = new();
     readonly ConcurrentDictionary<int, ScreenSink> sinks = new();
     CancellationTokenSource? h264Cts;
@@ -374,6 +375,7 @@ sealed class ScreenStreamer : IDisposable
     Thread? jpegWorker;
     long h264BackoffUntil;
     int idrRequested;
+    int rebuildRequested;
     long smoothedRttMs = 14;
     long lastRttAt;
     uint jpegFrameSeq;
@@ -382,6 +384,17 @@ sealed class ScreenStreamer : IDisposable
     volatile string activeMode = "";
     public string ActiveMode => sinks.IsEmpty ? "" : activeMode;
     public event Action? ModeChanged;
+
+    public ScreenStreamer(int monitorIndex = 0)
+    {
+        this.monitorIndex = monitorIndex;
+    }
+
+    public void RequestRebuild()
+    {
+        Volatile.Write(ref rebuildRequested, 1);
+        Volatile.Write(ref idrRequested, 1);
+    }
 
     public void SetStreamMode(string? mode)
     {
@@ -567,9 +580,23 @@ sealed class ScreenStreamer : IDisposable
             {
                 if (!sinks.Values.Any(s => s.UseH264)) break;
 
-                using var engine = new H264ScreenEngine();
+                if (monitorIndex > 0 && !DisplayManager.TryGetMonitor(monitorIndex, out _, out _))
+                {
+                    // Monitor eksternal sedang diinisialisasi oleh Windows — tunggu sebentar tanpa mematikan H.264
+                    try { ct.WaitHandle.WaitOne(220); } catch { break; }
+                    continue;
+                }
+
+                Interlocked.Exchange(ref rebuildRequested, 0);
+                using var engine = new H264ScreenEngine(monitorIndex);
                 if (!engine.Init())
                 {
+                    if (monitorIndex > 0 && rebuildCount < 3)
+                    {
+                        rebuildCount++;
+                        try { ct.WaitHandle.WaitOne(280); } catch { break; }
+                        continue;
+                    }
                     FallbackAllH264ToJpeg();
                     break;
                 }
@@ -583,6 +610,12 @@ sealed class ScreenStreamer : IDisposable
 
                 while (!ct.IsCancellationRequested && sinks.Values.Any(s => s.UseH264))
                 {
+                    if (Interlocked.Exchange(ref rebuildRequested, 0) != 0)
+                    {
+                        foreach (var s in sinks.Values)
+                            if (s.UseH264) s.MarkAwaitingIdr();
+                        break;
+                    }
                     // Upstream backpressure adaptif sesuai mode (Realtime=2, Seimbang=3, Mulus=5):
                     // menjaga pacing 60fps mulus tanpa memicu badai IDR.
                     int lvl = smoothLevel;
@@ -902,7 +935,15 @@ sealed class ScreenStreamer : IDisposable
 
                 try
                 {
-                    var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                    if (!DisplayManager.TryGetMonitor(monitorIndex, out var bounds, out _))
+                    {
+                        if (monitorIndex > 0)
+                        {
+                            try { ct.WaitHandle.WaitOne(200); } catch { break; }
+                            continue;
+                        }
+                        bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                    }
                     int srcX = bounds.X, srcY = bounds.Y;
                     int srcW = Math.Max(320, bounds.Width);
                     int srcH = Math.Max(200, bounds.Height);

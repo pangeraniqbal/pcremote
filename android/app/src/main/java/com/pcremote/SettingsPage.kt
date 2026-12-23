@@ -27,11 +27,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -88,6 +90,7 @@ fun SettingsPage(onBack: () -> Unit) {
     val gyroSens by Core.store.gyroSens.collectAsStateWithLifecycle(initialValue = 1.2f)
     val gyroHold by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = true)
     val voiceLang by Core.store.voiceLang.collectAsStateWithLifecycle(initialValue = "id-ID")
+    val drivers by Core.conn.drivers.collectAsStateWithLifecycle()
     val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
 
     var savedHost by remember { mutableStateOf("") }
@@ -98,6 +101,7 @@ fun SettingsPage(onBack: () -> Unit) {
 
     LaunchedEffect(st) {
         savedHost = Core.store.lastHost().orEmpty()
+        if (st is Conn.Online) Core.conn.requestDriversStatus()
     }
     LaunchedEffect(editIp) {
         if (editIp) ipText = Core.store.lastHost().orEmpty()
@@ -243,6 +247,61 @@ fun SettingsPage(onBack: () -> Unit) {
                     showChevron = false,
                 ) {
                     confirmForget = true
+                }
+            }
+        }
+    }
+
+    val extraModesSection: @Composable () -> Unit = {
+        val online = st is Conn.Online
+        val gpSub = when {
+            !online -> "Perlu terhubung ke PC"
+            drivers.vigem -> "Xbox 360 + Getar siap ✓"
+            drivers.loaded -> "Mode Keyboard/Mouse · pasang ViGEm di PC untuk Xbox"
+            else -> "Controller layar penuh"
+        }
+        val extSub = when {
+            !online -> "Perlu terhubung ke PC"
+            drivers.vdd -> "Layar virtual siap ✓"
+            drivers.monitors >= 2 -> "Monitor ke-2 terdeteksi ✓"
+            drivers.loaded -> "Pasang driver di PC Remote Windows"
+            else -> "Monitor ke-2 60 FPS di HP"
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            V2SectionLabel("Mode tambahan", Modifier.padding(horizontal = 4.dp))
+            GroupedCard(radius = 16.dp) {
+                SettingsListRow(
+                    label = "Mode Gamepad",
+                    subtitle = gpSub,
+                    subtitleColor = if (online && drivers.vigem) Good else Muted,
+                    icon = Icons.Default.SportsEsports,
+                ) {
+                    if (!online) {
+                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                    } else {
+                        Core.padKb.value = false
+                        Core.padGyro.value = false
+                        Core.screenFullscreen.value = false
+                        Core.showSettings.value = false
+                        Core.gamepadMode.value = true
+                    }
+                }
+                InsetDivider(startInset = 16.dp)
+                SettingsListRow(
+                    label = "Mode Layar Eksternal",
+                    subtitle = extSub,
+                    subtitleColor = if (online && (drivers.vdd || drivers.monitors >= 2)) Good else Muted,
+                    icon = Icons.Default.DesktopWindows,
+                ) {
+                    if (!online) {
+                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                    } else {
+                        Core.padKb.value = false
+                        Core.padGyro.value = false
+                        Core.screenFullscreen.value = false
+                        Core.showSettings.value = false
+                        Core.extDisplayMode.value = true
+                    }
                 }
             }
         }
@@ -434,7 +493,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Versi", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("PC Remote v23.3", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("PC Remote v24.0", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -488,6 +547,7 @@ fun SettingsPage(onBack: () -> Unit) {
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     deviceSection()
+                    extraModesSection()
                     streamSection()
                     Spacer(Modifier.height(12.dp))
                 }
@@ -507,6 +567,7 @@ fun SettingsPage(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 deviceSection()
+                extraModesSection()
                 streamSection()
                 trackpadSection()
                 backupSection()
@@ -604,6 +665,8 @@ fun SettingsPage(onBack: () -> Unit) {
 private fun SettingsListRow(
     label: String,
     icon: ImageVector,
+    subtitle: String? = null,
+    subtitleColor: androidx.compose.ui.graphics.Color = Muted,
     danger: Boolean = false,
     showChevron: Boolean = true,
     onClick: () -> Unit,
@@ -612,22 +675,32 @@ private fun SettingsListRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .then(if (subtitle != null) Modifier.padding(vertical = 10.dp) else Modifier.height(48.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Icon(icon, null, tint = fg, modifier = Modifier.size(19.dp))
-        Text(
-            label,
-            color = fg,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                label,
+                color = fg,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    color = subtitleColor,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (showChevron) {
             Icon(Icons.Default.KeyboardArrowRight, null, tint = Muted, modifier = Modifier.size(20.dp))
         }

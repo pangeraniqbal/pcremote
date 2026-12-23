@@ -14,8 +14,26 @@ static class Program
     }
 
     [STAThread]
-    static void Main(string[] args)
+    static int Main(string[] args)
     {
+        // Mode helper CLI elevated untuk installer resmi (Inno Setup) dan tombol 1-klik di MainForm:
+        // tidak memulai GUI/tray dan langsung keluar dengan exit code 0 (berhasil) / 1 (gagal).
+        if (args.Contains("--install-drivers"))
+        {
+            var (ok, _) = DriverManager.InstallMissingDrivers(installVigem: true, installVdd: true);
+            return ok ? 0 : 1;
+        }
+        if (args.Contains("--uninstall-drivers-owned"))
+        {
+            var (ok, _) = DriverManager.UninstallDrivers(onlyOwnedByUs: true, cleanupSystem: true);
+            return ok ? 0 : 1;
+        }
+        if (args.Contains("--uninstall-drivers-all"))
+        {
+            var (ok, _) = DriverManager.UninstallDrivers(onlyOwnedByUs: false, cleanupSystem: false);
+            return ok ? 0 : 1;
+        }
+
         bool waitRestart = args.Contains("--wait-mutex");
         int maxTries = waitRestart ? 30 : 1;
         Mutex? acquired = null;
@@ -42,7 +60,7 @@ static class Program
         if (acquired == null)
         {
             MessageBox.Show("PC Remote sudah berjalan. Cari ikonnya di system tray.", "PC Remote");
-            return;
+            return 0;
         }
 
         singleMutex = acquired;
@@ -50,6 +68,7 @@ static class Program
         {
             ApplicationConfiguration.Initialize();
             Application.Run(new MainForm(args.Contains("--tray")));
+            return 0;
         }
         finally
         {

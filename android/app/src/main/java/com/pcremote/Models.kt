@@ -99,6 +99,29 @@ data class SoundProgress(
     val durMs: Int = 0,
     val startedAt: Long = 0L,
 )
+data class DriversStatus(
+    val vigem: Boolean = false,
+    val vdd: Boolean = false,
+    val extActive: Boolean = false,
+    val monitors: Int = 1,
+    val loaded: Boolean = false,
+)
+data class GamepadStatus(
+    val active: Boolean = false,
+    val mode: String = "",        // "xbox" | "kb" | ""
+    val warn: String = "",
+)
+data class ExtDisplayInfo(
+    val active: Boolean = false,
+    val width: Int = 0,
+    val height: Int = 0,
+    val side: String = "right",
+    val portrait: Boolean = false,
+    val byUs: Boolean = false,
+    val vdd: Boolean = false,
+    val monitors: Int = 1,
+    val err: String = "",
+)
 data class Saved(
     val serverId: String,
     val name: String,

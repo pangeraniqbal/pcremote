@@ -290,7 +290,10 @@ sealed class MainForm : Form
     readonly ToggleSwitch autoAdmin = new();
     bool syncingAuto;
     readonly GroupedRowButton removeRow = new("Hapus perangkat") { CenterText = true, RightText = "" };
+    readonly GroupedRowButton driverRow = new("Driver Gamepad & Layar") { RightText = "Memeriksa…" };
     readonly GroupedRowButton refreshNetRow = new("Refresh IP");
+    bool driverBusy;
+    DriverStatus lastDriverStatus = new(false, false, false, false);
     readonly Font devNameFont = new("Segoe UI Semibold", 9.5f);
     readonly Font devTimeFont = new("Segoe UI", 8.6f);
     readonly ToolTip tip = new();
@@ -319,7 +322,7 @@ sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(412, 712);
+        ClientSize = new Size(412, 754);
         Font = new Font("Segoe UI", 9.5f);
         DoubleBuffered = true;
 
@@ -346,7 +349,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v23.3", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v24.0", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -487,7 +490,7 @@ sealed class MainForm : Form
         });
         AddRow(setHdr, 12);
 
-        var setCard = new RoundedPanel { Size = new Size(376, 214), FillColor = Panel, Radius = 16 };
+        var setCard = new RoundedPanel { Size = new Size(376, 254), FillColor = Panel, Radius = 16 };
 
         var autoRow = new Panel
         {
@@ -648,12 +651,18 @@ sealed class MainForm : Form
         };
         fwRow.Click += (_, _) => AllowFirewall();
 
-        refreshNetRow.Location = new Point(6, 166);
+        driverRow.Location = new Point(6, 166);
+        driverRow.Size = new Size(364, 40);
+        driverRow.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        driverRow.Click += (_, _) => ManageDrivers();
+        Load += (_, _) => RefreshDriverStatusAsync();
+
+        refreshNetRow.Location = new Point(6, 206);
         refreshNetRow.Size = new Size(364, 40);
         refreshNetRow.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         refreshNetRow.Click += (_, _) => RefreshNetwork();
 
-        setCard.Controls.AddRange(new Control[] { autoRow, autoAdminRow, adminRow, fwRow, refreshNetRow });
+        setCard.Controls.AddRange(new Control[] { autoRow, autoAdminRow, adminRow, fwRow, driverRow, refreshNetRow });
         AddRow(setCard, 6);
 
         Controls.Add(root);
@@ -692,7 +701,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "PC Remote v23.3";
+        tray.Text = "PC Remote v24.0";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -909,7 +918,7 @@ sealed class MainForm : Form
             ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Siap, menunggu HP";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v23.3";
+        tray.Text = hasConn ? "PC Remote — Terhubung" : "PC Remote v24.0";
         trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 
@@ -1117,6 +1126,100 @@ sealed class MainForm : Form
             Close();
         }
         catch { /* UAC dibatalkan: tetap berjalan normal */ }
+    }
+
+    void RefreshDriverStatusAsync()
+    {
+        _ = Task.Run(() =>
+        {
+            var st = DriverManager.GetStatus();
+            Post(() => ApplyDriverStatusUi(st));
+        });
+    }
+
+    void ApplyDriverStatusUi(DriverStatus st)
+    {
+        lastDriverStatus = st;
+        if (driverBusy) return;
+        if (st.AllInstalled)
+        {
+            driverRow.RightText = "Siap ✓";
+            driverRow.RightTextColor = Good;
+            tip.SetToolTip(driverRow, "ViGEmBus (Gamepad Xbox 360) & Virtual Display (Layar Eksternal) terpasang. Klik untuk opsi hapus.");
+        }
+        else if (st.ViGEmInstalled || st.VddInstalled)
+        {
+            string missing = !st.ViGEmInstalled ? "Gamepad" : "Layar";
+            driverRow.RightText = $"Pasang {missing} ›";
+            driverRow.RightTextColor = AccentTint;
+            tip.SetToolTip(driverRow, "Klik untuk memasang driver yang belum lengkap secara otomatis (butuh internet & UAC).");
+        }
+        else
+        {
+            driverRow.RightText = "Pasang ›";
+            driverRow.RightTextColor = AccentTint;
+            tip.SetToolTip(driverRow, "Pasang otomatis ViGEmBus (Gamepad Xbox 360) & Virtual Display Driver (Layar Eksternal).");
+        }
+    }
+
+    void ManageDrivers()
+    {
+        if (driverBusy) return;
+        var cur = lastDriverStatus;
+        if (!cur.AllInstalled)
+        {
+            if (MessageBox.Show(
+                    "Pasang otomatis driver Mode Gamepad (ViGEmBus) dan Mode Layar Eksternal (Virtual Display)?\n\n" +
+                    "• Memerlukan koneksi internet & 1× konfirmasi Administrator (UAC).\n" +
+                    "• Saat tidak dipakai, beban CPU/GPU = 0%.\n" +
+                    "• Akan terhapus otomatis saat PC Remote di-uninstall.",
+                    "PC Remote — Pasang Driver",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            driverBusy = true;
+            driverRow.RightText = "Memasang…";
+            driverRow.RightTextColor = Muted;
+            _ = Task.Run(() =>
+            {
+                bool ok = DriverManager.RunElevatedAction("--install-drivers");
+                var after = DriverManager.GetStatus();
+                Post(() =>
+                {
+                    driverBusy = false;
+                    ApplyDriverStatusUi(after);
+                    server.NotifyDriversChanged();
+                    if (after.AllInstalled)
+                        MessageBox.Show("Driver Gamepad & Layar Eksternal berhasil dipasang dan siap dipakai!", "PC Remote");
+                    else if (!ok)
+                        MessageBox.Show("Pemasangan dibatalkan atau gagal. Pastikan internet aktif dan izinkan prompt Administrator.", "PC Remote");
+                });
+            });
+        }
+        else
+        {
+            if (MessageBox.Show(
+                    "Driver Gamepad (ViGEmBus) & Layar Eksternal (Virtual Display) sudah aktif.\n\nIngin menghapus kedua driver tersebut sekarang?",
+                    "PC Remote — Driver Terpasang",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            driverBusy = true;
+            driverRow.RightText = "Menghapus…";
+            driverRow.RightTextColor = Muted;
+            _ = Task.Run(() =>
+            {
+                DriverManager.RunElevatedAction("--uninstall-drivers-all");
+                var after = DriverManager.GetStatus();
+                Post(() =>
+                {
+                    driverBusy = false;
+                    ApplyDriverStatusUi(after);
+                    server.NotifyDriversChanged();
+                    MessageBox.Show("Pembersihan driver selesai.", "PC Remote");
+                });
+            });
+        }
     }
 
     static void AllowFirewall()

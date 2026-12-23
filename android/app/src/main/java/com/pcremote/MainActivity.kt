@@ -59,6 +59,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (isFinishing) {
+            if (Core.gamepadMode.value) Core.conn.closeGamepad()
+            if (Core.extDisplayMode.value) Core.conn.stopExtDisplay()
             Core.conn.setScreenStream(false)
             Core.conn.setPhoneSpeaker(false)
             Core.conn.stop()
@@ -74,6 +76,8 @@ class MainActivity : ComponentActivity() {
             !Core.showSettings.value &&
             !Core.macroEditorOpen.value &&
             !Core.screenFullscreen.value &&
+            !Core.gamepadMode.value &&
+            !Core.extDisplayMode.value &&
             Core.conn.state.value is Conn.Online &&
             !Core.conn.audioStream.value
 

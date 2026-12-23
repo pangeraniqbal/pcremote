@@ -644,14 +644,16 @@ static class Input
         return (x, y);
     }
 
-    /// <summary>Pindahkan kursor ke koordinat absolut [0..1] pada monitor utama (Sentuh Langsung Fullscreen / Macro) + aksi klik/drag opsional.</summary>
-    public static void MoveAbs(double nx, double ny, string? action)
+    /// <summary>Pindahkan kursor ke koordinat absolut [0..1] pada monitor target (0 = utama, 1 = layar eksternal) + aksi klik/drag opsional.</summary>
+    public static void MoveAbs(double nx, double ny, string? action, int monitorIndex = 0)
     {
         FlushMove();
         nx = Math.Clamp(nx, 0.0, 1.0);
         ny = Math.Clamp(ny, 0.0, 1.0);
 
-        var b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        if (!DisplayManager.TryGetMonitor(monitorIndex, out var b, out _))
+            b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+
         int px = b.Left + (int)Math.Round(nx * Math.Max(1, b.Width - 1));
         int py = b.Top + (int)Math.Round(ny * Math.Max(1, b.Height - 1));
 

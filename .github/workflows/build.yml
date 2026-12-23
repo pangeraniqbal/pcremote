@@ -15,10 +15,30 @@ jobs:
       - name: Publish PCRemote.exe (mandiri, tanpa perlu install runtime)
         working-directory: windows
         run: dotnet publish PCRemote.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o ../out
+      - name: Bangun Installer Resmi PCRemote-Setup.exe (Inno Setup 6)
+        shell: pwsh
+        run: |
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe',
+            'C:\ProgramData\Chocolatey\bin\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          Write-Host "Using ISCC: $iscc"
+          & $iscc "/DMyAppVersion=24.0" "windows/installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "out/PCRemote-Setup.exe" | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: PCRemote-Windows-EXE
-          path: out/PCRemote.exe
+          path: out/PCRemote-Setup.exe
 
   android-apk:
     runs-on: ubuntu-latest
@@ -33,23 +53,34 @@ jobs:
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKM" ] || SDKM="$(command -v sdkmanager)"
           echo "sdkmanager: $SDKM"
-          # Jawab 'y' otomatis untuk semua lisensi (|| true: abaikan sinyal SIGPIPE dari 'yes')
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "platforms;android-35" "build-tools;34.0.0" > /dev/null || true
           ls "$ANDROID_HOME/licenses"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Buat kunci tanda tangan debug (agar APK langsung bisa dipasang)
+      - name: Siapkan keystore penandatanganan tetap (update tanpa uninstall)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/pcremote-release.jks
+            echo "ANDROID_KEYSTORE_PATH=/tmp/pcremote-release.jks" >> $GITHUB_ENV
+            echo "Keystore release tetap siap ($(stat -c%s /tmp/pcremote-release.jks) bytes)"
+          else
+            mkdir -p ~/.android
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
+                -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
           fi
       - name: Build APK release
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: gradle assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:

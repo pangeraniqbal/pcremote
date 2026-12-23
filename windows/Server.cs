@@ -82,6 +82,7 @@ sealed class Client
     public string Name = "";
     public volatile bool Authed;
     public volatile bool IsScreen;
+    public int ScreenMon;
     public CancellationTokenSource? ScreenCts;
     public ScreenSink? ScreenSink;
     public volatile bool IsAudio;
@@ -95,6 +96,7 @@ sealed class Client
     public int UdpSid;
     public byte[]? UdpKey;
     public uint LastUdpSeq;
+    public uint LastGpUdpSeq;
     public volatile bool AudioWant;
     public volatile bool AudioOpus;
     public long AudioWantAt;
@@ -115,7 +117,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "23.3";
+    public const string AppVersion = "24.0";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -127,7 +129,11 @@ sealed class RemoteServer : IDisposable
     readonly MediaController media = new();
     readonly MacroRunner macros = new();
     readonly AudioStreamer audioStream = new();
-    readonly ScreenStreamer screenStream = new();
+    readonly ScreenStreamer screenStream = new(0);
+    readonly ScreenStreamer extScreenStream = new(1);
+    readonly GamepadManager gamepad = new();
+    int extOwnerClientId;
+    long extAbandonedAt;
     AudioEndpointWatcher? audioWatcher;
     volatile bool outputsDirty;
     readonly object audioPktGate = new();
@@ -169,6 +175,7 @@ sealed class RemoteServer : IDisposable
         AudioController.DefaultOutputChanged += OnDefaultOutputChanged;
         macros.StateChanged += OnMacroStateChanged;
         screenStream.ModeChanged += OnScreenModeChanged;
+        extScreenStream.ModeChanged += OnExtScreenModeChanged;
         audioWatcher = new AudioEndpointWatcher(
             onDefaultChanged: id => OnDefaultOutputChanged(id),
             onTopologyChanged: () =>
@@ -237,6 +244,42 @@ sealed class RemoteServer : IDisposable
     void OnSoundState(bool playing, string id, string name, int durMs) =>
         Broadcast(new { t = "sound.state", playing, id, name, durMs });
 
+    ScreenStreamer StreamFor(int mon) => mon >= 1 ? extScreenStream : screenStream;
+
+    public void NotifyDriversChanged()
+    {
+        _ = Task.Run(() => Broadcast(DriversMsg()));
+        Raise();
+    }
+
+    static object DriversMsg()
+    {
+        var d = DriverManager.GetStatus();
+        var ext = DisplayManager.GetSnapshot();
+        return new
+        {
+            t = "drivers.status",
+            vigem = d.ViGEmInstalled,
+            vdd = d.VddInstalled,
+            extActive = ext.Active,
+            monitors = ext.MonitorCount,
+        };
+    }
+
+    static object ExtMsg(ExtDisplaySnap s) => new
+    {
+        t = "ext.state",
+        active = s.Active,
+        w = s.Width,
+        h = s.Height,
+        side = s.Side,
+        portrait = s.Portrait,
+        byUs = s.ExtendedByUs,
+        vdd = s.VddInstalled,
+        monitors = s.MonitorCount,
+        err = s.Error,
+    };
+
     void OnScreenModeChanged()
     {
         string mode = screenStream.ActiveMode;
@@ -244,7 +287,24 @@ sealed class RemoteServer : IDisposable
         {
             foreach (var c in clients.Values)
             {
-                if (c.IsScreen && c.ScreenSink != null)
+                if (c.IsScreen && c.ScreenMon == 0 && c.ScreenSink != null)
+                {
+                    string codec = c.ScreenSink.UseH264 ? "h264" : "jpeg";
+                    _ = SendAsync(c, new { t = "screen.codec", codec, mode });
+                }
+            }
+        }
+        Raise();
+    }
+
+    void OnExtScreenModeChanged()
+    {
+        string mode = extScreenStream.ActiveMode;
+        if (!string.IsNullOrEmpty(mode))
+        {
+            foreach (var c in clients.Values)
+            {
+                if (c.IsScreen && c.ScreenMon == 1 && c.ScreenSink != null)
                 {
                     string codec = c.ScreenSink.UseH264 ? "h264" : "jpeg";
                     _ = SendAsync(c, new { t = "screen.codec", codec, mode });
@@ -256,9 +316,13 @@ sealed class RemoteServer : IDisposable
 
     public string StreamSummary()
     {
-        var parts = new List<string>(2);
+        var parts = new List<string>(4);
         string sm = screenStream.ActiveMode;
         if (!string.IsNullOrEmpty(sm)) parts.Add(sm);
+        string em = extScreenStream.ActiveMode;
+        if (!string.IsNullOrEmpty(em)) parts.Add("Layar #2 " + em);
+        string gm = gamepad.ActiveModeLabel;
+        if (!string.IsNullOrEmpty(gm)) parts.Add(gm);
         long now = Environment.TickCount64;
         bool udpAud = clients.Values.Any(x => x.Authed && x.AudioWant && x.AudioUdpEp != null && now - Volatile.Read(ref x.AudioUdpLastSeen) < 12000);
         bool wsAud = clients.Values.Any(x => x.IsAudio);
@@ -365,6 +429,7 @@ sealed class RemoteServer : IDisposable
     {
         bool first = Interlocked.Exchange(ref c.Closed, 1) == 0;
         bool wasScreen = c.IsScreen;
+        int screenMon = c.ScreenMon;
         bool wasAudio = c.IsAudio;
         c.Authed = false;
         c.IsScreen = false;
@@ -381,7 +446,12 @@ sealed class RemoteServer : IDisposable
         if (acts != null) { try { acts.Cancel(); } catch { } }
         var asink = Interlocked.Exchange(ref c.AudioSink, null);
         asink?.Dispose();
-        if (wasScreen) screenStream.Unregister(c.Id);
+        if (wasScreen) StreamFor(screenMon).Unregister(c.Id);
+        bool closedGp = !wasScreen && !wasAudio && gamepad.Close(c.Id);
+        if (!wasScreen && !wasAudio && Volatile.Read(ref extOwnerClientId) == c.Id && DisplayManager.IsActive)
+        {
+            Volatile.Write(ref extAbandonedAt, Environment.TickCount64);
+        }
         if (Interlocked.Exchange(ref c.HeldBtnMask, 0) != 0) Input.ReleaseAllHeld();
         clients.TryRemove(c.Id, out _);
         if (!wasScreen && !wasAudio && c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
@@ -390,7 +460,7 @@ sealed class RemoteServer : IDisposable
         if (first)
         {
             SyncAudioStream();
-            if (!wasScreen && !wasAudio) Raise();
+            if ((!wasScreen && !wasAudio) || closedGp) Raise();
         }
     }
 
@@ -662,12 +732,14 @@ sealed class RemoteServer : IDisposable
             await SendAsync(c, new { t = "auth", ok = false, reason = "bad_token" });
             return;
         }
+        int mon = J.Int(r, "mon", 0) >= 1 ? 1 : 0;
         // Tutup stream layar lama dari HP yang sama bila ada
         foreach (var old in clients.Values.Where(o => o != c && o.IsScreen && o.DeviceId == dev.Id))
             Kill(old);
 
         c.DeviceId = dev.Id;
         c.Name = dev.Name;
+        c.ScreenMon = mon;
         c.IsScreen = true;
         try { if (c.Tcp != null) c.Tcp.SendBufferSize = 524288; } catch { }
 
@@ -685,11 +757,12 @@ sealed class RemoteServer : IDisposable
             }
         }
 
-        bool tryH264 = screenStream.CanTryH264(wantH264);
-        await SendAsync(c, new { t = "screen.ok", codec = tryH264 ? "h264" : "jpeg", mode = screenStream.ActiveMode });
+        var streamer = StreamFor(mon);
+        bool tryH264 = streamer.CanTryH264(wantH264);
+        await SendAsync(c, new { t = "screen.ok", codec = tryH264 ? "h264" : "jpeg", mode = streamer.ActiveMode, mon });
         if (Volatile.Read(ref c.Closed) != 0 || c.Ws.State != WebSocketState.Open) return;
 
-        var (sink, actualH264) = screenStream.Register(
+        var (sink, actualH264) = streamer.Register(
             c.Id,
             tryH264,
             onSwitchedToJpeg: () => _ = SendAsync(c, new { t = "screen.codec", codec = "jpeg", mode = "JPEG" }));
@@ -702,15 +775,15 @@ sealed class RemoteServer : IDisposable
         if (Volatile.Read(ref c.Closed) != 0)
         {
             Interlocked.Exchange(ref c.ScreenSink, null);
-            screenStream.Unregister(c.Id);
+            streamer.Unregister(c.Id);
             try { scts.Cancel(); } catch { }
             try { scts.Dispose(); } catch { }
             return;
         }
-        _ = Task.Run(() => ScreenSendLoop(c, sink, scts));
+        _ = Task.Run(() => ScreenSendLoop(c, streamer, sink, scts));
     }
 
-    async Task ScreenSendLoop(Client c, ScreenSink sink, CancellationTokenSource scts)
+    async Task ScreenSendLoop(Client c, ScreenStreamer streamer, ScreenSink sink, CancellationTokenSource scts)
     {
         var ct = scts.Token;
         var sw = new Stopwatch();
@@ -729,7 +802,7 @@ sealed class RemoteServer : IDisposable
                     using var to = new CancellationTokenSource(3000);
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, to.Token);
                     await c.Ws.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Binary, true, linked.Token);
-                    screenStream.ReportSendTime(sw.ElapsedMilliseconds);
+                    streamer.ReportSendTime(sw.ElapsedMilliseconds);
                 }
                 catch { Kill(c); break; }
                 finally { c.SendLock.Release(); }
@@ -738,7 +811,7 @@ sealed class RemoteServer : IDisposable
         catch { }
         finally
         {
-            screenStream.Unregister(c.Id);
+            streamer.Unregister(c.Id);
             try { scts.Dispose(); } catch { }
         }
     }
@@ -821,6 +894,7 @@ sealed class RemoteServer : IDisposable
 
         if (c.IsScreen || c.IsAudio)
         {
+            var streamer = StreamFor(c.ScreenMon);
             if (t == "ping") _ = SendAsync(c, new { t = "pong" });
             else if (t == "s.ack" && c.IsScreen)
             {
@@ -829,23 +903,23 @@ sealed class RemoteServer : IDisposable
                 {
                     uint seq = sv.TryGetUInt32(out var u) ? u : (uint)Math.Max(0L, sv.GetInt64());
                     long rtt = sink.Ack(seq);
-                    if (rtt > 0) screenStream.ReportAckRtt(rtt);
+                    if (rtt > 0) streamer.ReportAckRtt(rtt);
                 }
             }
             else if (t == "s.idr" && c.IsScreen)
             {
-                screenStream.RequestKeyFrame(c.Id);
+                streamer.RequestKeyFrame(c.Id);
             }
             else if (t == "s.fallback" && c.IsScreen)
             {
                 if (string.Equals(J.Str(r, "codec"), "jpeg", StringComparison.OrdinalIgnoreCase))
                 {
-                    screenStream.SwitchSinkToJpeg(c.Id);
+                    streamer.SwitchSinkToJpeg(c.Id);
                 }
             }
             else if (t == "stream.mode" && c.IsScreen)
             {
-                screenStream.SetStreamMode(J.Str(r, "mode"));
+                streamer.SetStreamMode(J.Str(r, "mode"));
             }
             return;
         }
@@ -866,8 +940,108 @@ sealed class RemoteServer : IDisposable
                 _ = SendAsync(c, new { t = "pong" });
                 break;
             case "stream.mode":
-                screenStream.SetStreamMode(J.Str(r, "mode"));
+            {
+                var m = J.Str(r, "mode");
+                screenStream.SetStreamMode(m);
+                extScreenStream.SetStreamMode(m);
                 break;
+            }
+            case "drivers.status":
+                _ = Task.Run(async () => await SendAsync(c, DriversMsg()));
+                break;
+
+            // ---- Mode Gamepad (Xbox 360 virtual ViGEmBus + fallback Keyboard/Mouse)
+            case "gamepad.open":
+            {
+                bool preferXbox = !r.TryGetProperty("xbox", out var xb) || xb.ValueKind != JsonValueKind.False;
+                _ = Task.Run(async () =>
+                {
+                    var (ok, mode, warn) = gamepad.Open(c.Id, preferXbox, (cid, lo, hi) =>
+                    {
+                        if (clients.TryGetValue(cid, out var cl) && cl.Authed)
+                            _ = SendAsync(cl, new { t = "gamepad.rumble", lo = (int)lo, hi = (int)hi });
+                    });
+                    await SendAsync(c, new { t = "gamepad.ok", active = ok, mode, warn });
+                    Raise();
+                });
+                break;
+            }
+            case "gamepad.close":
+                gamepad.Close(c.Id);
+                _ = SendAsync(c, new { t = "gamepad.ok", active = false, mode = "", warn = "" });
+                Raise();
+                break;
+            case "gamepad.state":
+            {
+                Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
+                ushort btn = (ushort)Math.Clamp(J.Int(r, "b"), 0, 65535);
+                short lx = (short)Math.Clamp(J.Int(r, "lx"), -32768, 32767);
+                short ly = (short)Math.Clamp(J.Int(r, "ly"), -32768, 32767);
+                short rx = (short)Math.Clamp(J.Int(r, "rx"), -32768, 32767);
+                short ry = (short)Math.Clamp(J.Int(r, "ry"), -32768, 32767);
+                byte lt = (byte)Math.Clamp(J.Int(r, "lt"), 0, 255);
+                byte rt = (byte)Math.Clamp(J.Int(r, "rt"), 0, 255);
+                gamepad.Update(c.Id, btn, lx, ly, rx, ry, lt, rt);
+                break;
+            }
+
+            // ---- Mode Layar Eksternal (Monitor ke-2 virtual MttVDD / monitor fisik)
+            case "ext.start":
+            {
+                int w = J.Int(r, "w", 1800);
+                int h = J.Int(r, "h", 810);
+                string side = J.Str(r, "side") ?? "right";
+                bool port = J.Bool(r, "portrait");
+                Volatile.Write(ref extOwnerClientId, c.Id);
+                Volatile.Write(ref extAbandonedAt, 0);
+                _ = Task.Run(async () =>
+                {
+                    var snap = DisplayManager.Activate(w, h, side, port);
+                    if (Volatile.Read(ref extOwnerClientId) != c.Id)
+                    {
+                        if (snap.Active) DisplayManager.Deactivate();
+                        return;
+                    }
+                    if (snap.Active) extScreenStream.RequestRebuild();
+                    await SendAsync(c, ExtMsg(snap));
+                    Broadcast(DriversMsg());
+                    Raise();
+                });
+                break;
+            }
+            case "ext.config":
+            {
+                int w = J.Int(r, "w", 1800);
+                int h = J.Int(r, "h", 810);
+                string side = J.Str(r, "side") ?? "right";
+                bool port = J.Bool(r, "portrait");
+                Volatile.Write(ref extOwnerClientId, c.Id);
+                Volatile.Write(ref extAbandonedAt, 0);
+                _ = Task.Run(async () =>
+                {
+                    var snap = DisplayManager.Configure(w, h, side, port);
+                    if (snap.Active) extScreenStream.RequestRebuild();
+                    await SendAsync(c, ExtMsg(snap));
+                });
+                break;
+            }
+            case "ext.stop":
+            {
+                Volatile.Write(ref extOwnerClientId, 0);
+                Volatile.Write(ref extAbandonedAt, 0);
+                _ = Task.Run(async () =>
+                {
+                    // Tutup stream monitor #2 dulu agar DXGI melepas handle sebelum topologi layar kembali Internal
+                    foreach (var sc in clients.Values.Where(x => x.IsScreen && x.ScreenMon == 1))
+                        Kill(sc);
+                    await Task.Delay(120);
+                    var snap = DisplayManager.Deactivate();
+                    await SendAsync(c, ExtMsg(snap));
+                    Broadcast(DriversMsg());
+                    Raise();
+                });
+                break;
+            }
 
             // ---- media & volume
             case "media.cmd":
@@ -1059,10 +1233,11 @@ sealed class RemoteServer : IDisposable
                 double nx = J.Dbl(r, "x");
                 double ny = J.Dbl(r, "y");
                 string? act = J.Str(r, "a");
+                int mon = J.Int(r, "mon", 0);
                 if (act == "down") Interlocked.Or(ref c.HeldBtnMask, 1);
                 else if (act == "up" || act == "click") Interlocked.And(ref c.HeldBtnMask, ~1);
                 else if (act == "rclick") Interlocked.And(ref c.HeldBtnMask, ~2);
-                Input.MoveAbs(nx, ny, act);
+                Input.MoveAbs(nx, ny, act, mon);
                 break;
             }
 
@@ -1360,6 +1535,7 @@ sealed class RemoteServer : IDisposable
             var m = await media.SnapshotAsync();
             c.LastArtId = m.ArtId;
             await SendAsync(c, MediaMsg(m, includeArt: true));
+            _ = Task.Run(async () => { try { await SendAsync(c, DriversMsg()); } catch { } });
             _ = Task.Run(async () => { try { await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())); } catch { } });
         }
         catch { }
@@ -1450,8 +1626,29 @@ sealed class RemoteServer : IDisposable
                 if (!clients.Values.Any(c => c.Authed))
                 {
                     if (Input.HasHeldButtons) Input.ReleaseAllHeld();
+                    gamepad.CheckWatchdog();
+                    long ab = Volatile.Read(ref extAbandonedAt);
+                    if (DisplayManager.IsActive && ab > 0 && now - ab > 12_000)
+                    {
+                        Volatile.Write(ref extAbandonedAt, 0);
+                        Volatile.Write(ref extOwnerClientId, 0);
+                        foreach (var sc in clients.Values.Where(x => x.IsScreen && x.ScreenMon == 1)) Kill(sc);
+                        DisplayManager.Deactivate();
+                        Raise();
+                    }
                     lastM = null; lastA = null; lastAct = null; lastSys = null;
                     continue;
+                }
+
+                gamepad.CheckWatchdog();
+                long abOnline = Volatile.Read(ref extAbandonedAt);
+                if (DisplayManager.IsActive && abOnline > 0 && now - abOnline > 12_000)
+                {
+                    Volatile.Write(ref extAbandonedAt, 0);
+                    Volatile.Write(ref extOwnerClientId, 0);
+                    foreach (var sc in clients.Values.Where(x => x.IsScreen && x.ScreenMon == 1)) Kill(sc);
+                    DisplayManager.Deactivate();
+                    Raise();
                 }
 
                 var act = WindowControl.GetActiveApp();
@@ -1640,6 +1837,30 @@ sealed class RemoteServer : IDisposable
         }
     }
 
+    void HandleUdpGamepad(byte[] buf)
+    {
+        int sid = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(4, 4));
+        if (!udpClients.TryGetValue(sid, out var c) || !c.Authed || c.UdpKey == null) return;
+
+        Span<byte> mac = stackalloc byte[32];
+        HMACSHA256.HashData(c.UdpKey, buf.AsSpan(0, 24), mac);
+        if (!CryptographicOperations.FixedTimeEquals(mac[..8], buf.AsSpan(24, 8))) return;
+
+        uint seq = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(8, 4));
+        if (seq != 0 && unchecked((int)(seq - c.LastGpUdpSeq)) <= 0) return;
+        c.LastGpUdpSeq = seq;
+        Volatile.Write(ref c.LastInputSeen, Environment.TickCount64);
+
+        ushort buttons = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(12, 2));
+        short lx = BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(14, 2));
+        short ly = BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(16, 2));
+        short rx = BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(18, 2));
+        short ry = BinaryPrimitives.ReadInt16LittleEndian(buf.AsSpan(20, 2));
+        byte lt = buf[22];
+        byte rt = buf[23];
+        gamepad.Update(c.Id, buttons, lx, ly, rx, ry, lt, rt);
+    }
+
     // ------------------------------------------------------------ UDP discovery + low-latency mouse fast-path
     void HandleUdpMouse(byte[] buf)
     {
@@ -1715,6 +1936,11 @@ sealed class RemoteServer : IDisposable
                             HandleUdpAudio(b, r.RemoteEndPoint);
                             continue;
                         }
+                        if (b.Length == 32 && b[0] == (byte)'P' && b[1] == (byte)'M' && b[2] == (byte)'G' && b[3] == (byte)'1')
+                        {
+                            HandleUdpGamepad(b);
+                            continue;
+                        }
                         if (b.Length != 17 || Encoding.ASCII.GetString(b) != "PCREMOTE_DISCOVER") continue;
                         var reply = JsonSerializer.SerializeToUtf8Bytes(new { id = Cfg.ServerId, name = Cfg.Name, port = Port });
                         try { await udp.SendAsync(reply, reply.Length, r.RemoteEndPoint); } catch { }
@@ -1744,12 +1970,16 @@ sealed class RemoteServer : IDisposable
         AudioController.DefaultOutputChanged -= OnDefaultOutputChanged;
         macros.StateChanged -= OnMacroStateChanged;
         screenStream.ModeChanged -= OnScreenModeChanged;
+        extScreenStream.ModeChanged -= OnExtScreenModeChanged;
         try { audioWatcher?.Dispose(); } catch { }
         audioWatcher = null;
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
+        gamepad.Dispose();
         audioStream.Dispose();
         screenStream.Dispose();
+        extScreenStream.Dispose();
+        DisplayManager.Deactivate();
         Soundboard.StopAll();
         Input.ReleaseAllHeld();
         try { listener?.Stop(); } catch { }

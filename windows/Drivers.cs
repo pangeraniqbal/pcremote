@@ -1,0 +1,650 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace PCRemote;
+
+sealed record DriverStatus(bool ViGEmInstalled, bool VddInstalled, bool ViGEmByUs, bool VddByUs)
+{
+    public bool AllInstalled => ViGEmInstalled && VddInstalled;
+}
+
+/// <summary>
+/// Pengelola pemasangan & penghapusan otomatis driver opsional PC Remote:
+/// 1. ViGEmBus v1.22.0 (controller Xbox 360 virtual untuk Mode Gamepad)
+/// 2. Virtual Display Driver MttVDD v26.12.3 (layar ke-2 virtual untuk Mode Layar Eksternal, bertanda tangan resmi SignPath/GlobalSign)
+/// Mencatat driver mana yang dipasang oleh PC Remote di %AppData%\PCRemote\installed_drivers.json agar
+/// uninstall PC Remote hanya menghapus driver miliknya sendiri (tidak mengganggu DS4Windows/Parsec yang sudah ada).
+/// </summary>
+static class DriverManager
+{
+    const string ViGEmUrl = "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe";
+    const string VddZipUrl = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip";
+    const string VddDir = @"C:\VirtualDisplayDriver";
+    const string VddHwId = @"Root\MttVDD";
+
+    static readonly Guid GUID_DEVCLASS_DISPLAY = new("4D36E968-E325-11CE-BFC1-08002BE10318");
+    const uint DIGCF_PRESENT = 0x00000002;
+    const uint DICD_GENERATE_ID = 0x00000001;
+    const uint SPDRP_HARDWAREID = 0x00000001;
+    const uint DIF_REGISTERDEVICE = 0x00000019;
+    const uint DIF_REMOVE = 0x00000005;
+    const uint INSTALLFLAG_FORCE = 0x00000001;
+    static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SP_DEVINFO_DATA
+    {
+        public uint cbSize;
+        public Guid ClassGuid;
+        public uint DevInst;
+        public IntPtr Reserved;
+    }
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr SetupDiGetClassDevsW(ref Guid ClassGuid, string? Enumerator, IntPtr hwndParent, uint Flags);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiEnumDeviceInfo(IntPtr DeviceInfoSet, uint MemberIndex, ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiGetDeviceRegistryPropertyW(
+        IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, uint Property,
+        out uint PropertyRegDataType, byte[]? PropertyBuffer, uint PropertyBufferSize, out uint RequiredSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid ClassGuid, IntPtr hwndParent);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiCreateDeviceInfoW(
+        IntPtr DeviceInfoSet, string DeviceName, ref Guid ClassGuid, string? DeviceDescription,
+        IntPtr hwndParent, uint CreationFlags, ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiSetDeviceRegistryPropertyW(
+        IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, uint Property, byte[] PropertyBuffer, uint PropertyBufferSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiCallClassInstaller(uint InstallFunction, IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+    [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool UpdateDriverForPlugAndPlayDevicesW(
+        IntPtr hwndParent, string HardwareId, string FullInfPath, uint InstallFlags,
+        [MarshalAs(UnmanagedType.Bool)] out bool bRebootRequired);
+
+    sealed class MarkerState
+    {
+        public bool VigemByUs { get; set; }
+        public bool VddByUs { get; set; }
+    }
+
+    static string MarkerPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PCRemote", "installed_drivers.json");
+
+    static MarkerState LoadMarker()
+    {
+        try
+        {
+            if (File.Exists(MarkerPath))
+                return JsonSerializer.Deserialize<MarkerState>(File.ReadAllText(MarkerPath)) ?? new MarkerState();
+        }
+        catch { }
+        return new MarkerState();
+    }
+
+    static void SaveMarker(MarkerState m)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(MarkerPath)!);
+            File.WriteAllText(MarkerPath, JsonSerializer.Serialize(m, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+
+    public static bool IsElevated()
+    {
+        try
+        {
+            using var id = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Cek cepat (&lt; 2 ms, tanpa Admin) apakah driver kernel ViGEmBus terpasang.</summary>
+    public static bool IsViGEmInstalled()
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\ViGEmBus");
+            if (k != null && !string.IsNullOrWhiteSpace(k.GetValue("ImagePath")?.ToString()))
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>Cek cepat (&lt; 2 ms, tanpa Admin) apakah node perangkat Virtual Display Driver (MttVDD) aktif.</summary>
+    public static bool IsVddInstalled() => FindMttVddPresent(presentOnly: true);
+
+    static bool FindMttVddPresent(bool presentOnly)
+    {
+        Guid cls = GUID_DEVCLASS_DISPLAY;
+        IntPtr set = SetupDiGetClassDevsW(ref cls, null, IntPtr.Zero, presentOnly ? DIGCF_PRESENT : 0);
+        if (set == IntPtr.Zero || set == INVALID_HANDLE_VALUE) return false;
+        try
+        {
+            var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+            var buf = new byte[1024];
+            for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
+            {
+                if (SetupDiGetDeviceRegistryPropertyW(set, ref data, SPDRP_HARDWAREID, out _, buf, (uint)buf.Length, out uint req) && req > 0)
+                {
+                    int bytes = (int)Math.Min(req, (uint)buf.Length);
+                    string s = Encoding.Unicode.GetString(buf, 0, bytes);
+                    if (s.Contains("MttVDD", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+        }
+        catch { }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+        return false;
+    }
+
+    public static DriverStatus GetStatus()
+    {
+        var m = LoadMarker();
+        return new DriverStatus(IsViGEmInstalled(), IsVddInstalled(), m.VigemByUs, m.VddByUs);
+    }
+
+    /// <summary>Menjalankan PCRemote.exe sendiri secara elevated dengan argumen CLI khusus (1 klik UAC).</summary>
+    public static bool RunElevatedAction(string arg)
+    {
+        string? exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe)) return false;
+        try
+        {
+            var psi = new ProcessStartInfo(exe, arg)
+            {
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            };
+            if (!IsElevated()) psi.Verb = "runas";
+            using var p = Process.Start(psi);
+            if (p == null) return false;
+            p.WaitForExit(240_000);
+            return p.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Memasang ViGEmBus dan/atau Virtual Display Driver secara otomatis & senyap (wajib Administrator).</summary>
+    public static (bool Ok, string Message) InstallMissingDrivers(bool installVigem = true, bool installVdd = true)
+    {
+        if (!IsElevated()) return (false, "Memerlukan hak akses Administrator.");
+
+        var marker = LoadMarker();
+        var errs = new List<string>();
+        bool hadSingleMonitor = Screen.AllScreens.Length <= 1;
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("PCRemote/24.0 (Windows)");
+
+        if (installVigem && !IsViGEmInstalled())
+        {
+            var (ok, err) = InstallViGEm(http);
+            if (ok) { marker.VigemByUs = true; SaveMarker(marker); }
+            else errs.Add("ViGEmBus: " + err);
+        }
+
+        if (installVdd && !IsVddInstalled())
+        {
+            var (ok, err) = InstallVdd(http, hadSingleMonitor);
+            if (ok) { marker.VddByUs = true; SaveMarker(marker); }
+            else errs.Add("Virtual Display: " + err);
+        }
+        else if (installVdd && IsVddInstalled())
+        {
+            // Pastikan profil resolusi 20:9 HP sudah ada bila direktori C:\VirtualDisplayDriver belum lengkap
+            EnsureVddSettingsXml(overwriteIfMissingOnly: true);
+        }
+
+        if (errs.Count == 0)
+            return (true, "Driver Gamepad & Layar Eksternal siap digunakan.");
+        return (false, string.Join("\n", errs));
+    }
+
+    static (bool Ok, string Err) InstallViGEm(HttpClient http)
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"ViGEmBus_setup_{Environment.ProcessId}.exe");
+        try
+        {
+            using (var resp = http.GetAsync(ViGEmUrl).GetAwaiter().GetResult())
+            {
+                resp.EnsureSuccessStatusCode();
+                using var fs = File.Create(tmp);
+                resp.Content.CopyToAsync(fs).GetAwaiter().GetResult();
+            }
+
+            using var p = Process.Start(new ProcessStartInfo(tmp, "/qn /norestart")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (p == null) return (false, "Gagal memulai installer ViGEmBus.");
+            p.WaitForExit(120_000);
+
+            // Beri waktu 1.5 dtk agar layanan driver terdaftar
+            for (int i = 0; i < 15 && !IsViGEmInstalled(); i++) Thread.Sleep(150);
+            if (IsViGEmInstalled()) return (true, "");
+            return (false, $"Installer keluar dengan kode {p.ExitCode}.");
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
+    static (bool Ok, string Err) InstallVdd(HttpClient http, bool keepSingleMonitorAfter)
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"PCRemote_VDD_{Environment.ProcessId}");
+        string zipPath = Path.Combine(tmpDir, "vdd.zip");
+        try
+        {
+            Directory.CreateDirectory(tmpDir);
+            using (var resp = http.GetAsync(VddZipUrl).GetAwaiter().GetResult())
+            {
+                resp.EnsureSuccessStatusCode();
+                using var fs = File.Create(zipPath);
+                resp.Content.CopyToAsync(fs).GetAwaiter().GetResult();
+            }
+
+            string extractDir = Path.Combine(tmpDir, "driver");
+            ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+
+            string? infPath = Directory.GetFiles(extractDir, "MttVDD.inf", SearchOption.AllDirectories).FirstOrDefault();
+            if (string.IsNullOrEmpty(infPath))
+                return (false, "File MttVDD.inf tidak ditemukan dalam arsip driver.");
+
+            // Tulis konfigurasi resolusi HP (20:9 & 16:9 @ 60 Hz) sebelum driver dimuat agar langsung terbaca!
+            EnsureVddSettingsXml(overwriteIfMissingOnly: false);
+
+            // Buat node perangkat root Root\MttVDD hanya jika belum ada (anti duplikat!)
+            if (!FindMttVddPresent(presentOnly: false))
+            {
+                if (!CreateRootMttVddNode(out int createErr))
+                    return (false, $"Gagal mendaftarkan node perangkat virtual (Win32 {createErr}).");
+            }
+
+            // Pasang driver resmi bertanda tangan SignPath/GlobalSign ke node Root\MttVDD
+            if (!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, VddHwId, infPath, INSTALLFLAG_FORCE, out _))
+            {
+                int err = Marshal.GetLastWin32Error();
+                // Cadangan: staging via pnputil lalu coba ulang 1x
+                RunQuiet("pnputil.exe", $"/add-driver \"{infPath}\" /install", 45_000);
+                if (!IsVddInstalled() && !UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, VddHwId, infPath, INSTALLFLAG_FORCE, out _))
+                    return (false, $"UpdateDriver gagal (Win32 {err}).");
+            }
+
+            // Tunggu driver UMDF aktif lalu kembalikan ke 1 layar (Internal) bila laptop awalnya 1 layar
+            // sehingga idle 0% GPU/RAM & kursor tidak tersasar ke layar kosong!
+            Thread.Sleep(1500);
+            if (keepSingleMonitorAfter && Screen.AllScreens.Length > 1)
+            {
+                DisplayManager.ApplyInternalOnly();
+            }
+
+            return IsVddInstalled() ? (true, "") : (false, "Perangkat Virtual Display belum aktif.");
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
+    static bool CreateRootMttVddNode(out int lastError)
+    {
+        lastError = 0;
+        Guid cls = GUID_DEVCLASS_DISPLAY;
+        IntPtr set = SetupDiCreateDeviceInfoList(ref cls, IntPtr.Zero);
+        if (set == IntPtr.Zero || set == INVALID_HANDLE_VALUE)
+        {
+            lastError = Marshal.GetLastWin32Error();
+            return false;
+        }
+        try
+        {
+            var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+            if (!SetupDiCreateDeviceInfoW(set, "DISPLAY", ref cls, "Virtual Display Driver", IntPtr.Zero, DICD_GENERATE_ID, ref data))
+            {
+                lastError = Marshal.GetLastWin32Error();
+                return false;
+            }
+            byte[] hwBytes = Encoding.Unicode.GetBytes(VddHwId + "\0\0");
+            if (!SetupDiSetDeviceRegistryPropertyW(set, ref data, SPDRP_HARDWAREID, hwBytes, (uint)hwBytes.Length))
+            {
+                lastError = Marshal.GetLastWin32Error();
+                return false;
+            }
+            if (!SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, ref data))
+            {
+                lastError = Marshal.GetLastWin32Error();
+                return false;
+            }
+            return true;
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+    }
+
+    static void EnsureVddSettingsXml(bool overwriteIfMissingOnly)
+    {
+        try
+        {
+            Directory.CreateDirectory(VddDir);
+            string xmlPath = Path.Combine(VddDir, "vdd_settings.xml");
+            if (overwriteIfMissingOnly && File.Exists(xmlPath)) return;
+
+            const string xml = """
+                <?xml version='1.0' encoding='utf-8'?>
+                <vdd_settings>
+                    <monitors>
+                        <count>1</count>
+                    </monitors>
+                    <gpu>
+                        <friendlyname>default</friendlyname>
+                    </gpu>
+                    <global>
+                        <g_refresh_rate>60</g_refresh_rate>
+                    </global>
+                    <resolutions>
+                        <resolution>
+                            <width>1800</width>
+                            <height>810</height>
+                            <refresh_rate>60</refresh_rate>
+                        </resolution>
+                        <resolution>
+                            <width>1600</width>
+                            <height>720</height>
+                            <refresh_rate>60</refresh_rate>
+                        </resolution>
+                        <resolution>
+                            <width>1920</width>
+                            <height>864</height>
+                            <refresh_rate>60</refresh_rate>
+                        </resolution>
+                        <resolution>
+                            <width>1920</width>
+                            <height>1080</height>
+                            <refresh_rate>60</refresh_rate>
+                        </resolution>
+                        <resolution>
+                            <width>1280</width>
+                            <height>720</height>
+                            <refresh_rate>60</refresh_rate>
+                        </resolution>
+                        <resolution>
+                            <width>1440</width>
+                            <height>900</height>
+                            <refresh_rate>60</refresh_rate>
+                        </resolution>
+                    </resolutions>
+                    <logging>
+                        <SendLogsThroughPipe>false</SendLogsThroughPipe>
+                        <logging>false</logging>
+                        <debuglogging>false</debuglogging>
+                    </logging>
+                    <colour>
+                        <SDR10bit>false</SDR10bit>
+                        <HDRPlus>false</HDRPlus>
+                        <ColourFormat>RGB</ColourFormat>
+                    </colour>
+                    <cursor>
+                        <HardwareCursor>true</HardwareCursor>
+                        <CursorMaxX>128</CursorMaxX>
+                        <CursorMaxY>128</CursorMaxY>
+                        <AlphaCursorSupport>true</AlphaCursorSupport>
+                    </cursor>
+                    <iddcx>
+                        <D3D12SwapChain>true</D3D12SwapChain>
+                        <VirtualI2c>false</VirtualI2c>
+                        <StaticDesktopReencodeFrameCount>0</StaticDesktopReencodeFrameCount>
+                    </iddcx>
+                </vdd_settings>
+                """;
+            File.WriteAllText(xmlPath, xml, new UTF8Encoding(false));
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Menghapus driver Virtual Display & ViGEmBus secara bersih.
+    /// Jika onlyOwnedByUs = true (dipakai saat Windows Uninstall), hanya menghapus driver yang memang dipasang oleh PC Remote.
+    /// Jika cleanupSystem = true, sekaligus membersihkan Task Scheduler Admin & aturan Firewall PC Remote.
+    /// </summary>
+    public static (bool Ok, string Message) UninstallDrivers(bool onlyOwnedByUs, bool cleanupSystem = false)
+    {
+        if (!IsElevated()) return (false, "Memerlukan hak akses Administrator.");
+
+        var marker = LoadMarker();
+        bool removeVdd = !onlyOwnedByUs || marker.VddByUs;
+        bool removeVigem = !onlyOwnedByUs || marker.VigemByUs;
+
+        if (removeVdd)
+        {
+            UninstallVdd();
+            marker.VddByUs = false;
+        }
+        if (removeVigem)
+        {
+            UninstallViGEm();
+            marker.VigemByUs = false;
+        }
+        SaveMarker(marker);
+
+        if (cleanupSystem)
+        {
+            try
+            {
+                RunQuiet("schtasks.exe", "/Delete /TN \"PCRemoteAutoStart\" /F", 15_000);
+                RunQuiet("netsh.exe", "advfirewall firewall delete rule name=\"PCRemote TCP\"", 15_000);
+                RunQuiet("netsh.exe", "advfirewall firewall delete rule name=\"PCRemote UDP\"", 15_000);
+                using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+                k?.DeleteValue("PCRemote", false);
+            }
+            catch { }
+        }
+
+        return (true, "Pembersihan driver selesai.");
+    }
+
+    static void UninstallVdd()
+    {
+        try
+        {
+            // Kembalikan ke layar internal lebih dulu agar jendela aman kembali ke laptop
+            if (Screen.AllScreens.Length > 1)
+                DisplayManager.ApplyInternalOnly();
+        }
+        catch { }
+
+        // 1. Lepas semua node perangkat Root\MttVDD lewat SetupAPI DIF_REMOVE
+        Guid cls = GUID_DEVCLASS_DISPLAY;
+        IntPtr set = SetupDiGetClassDevsW(ref cls, null, IntPtr.Zero, 0);
+        if (set != IntPtr.Zero && set != INVALID_HANDLE_VALUE)
+        {
+            try
+            {
+                var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+                var buf = new byte[1024];
+                for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
+                {
+                    if (SetupDiGetDeviceRegistryPropertyW(set, ref data, SPDRP_HARDWAREID, out _, buf, (uint)buf.Length, out uint req) && req > 0)
+                    {
+                        string s = Encoding.Unicode.GetString(buf, 0, (int)Math.Min(req, (uint)buf.Length));
+                        if (s.Contains("MttVDD", StringComparison.OrdinalIgnoreCase))
+                        {
+                            SetupDiCallClassInstaller(DIF_REMOVE, set, ref data);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally { SetupDiDestroyDeviceInfoList(set); }
+        }
+
+        // 2. Hapus paket driver mttvdd.inf dari Windows Driver Store via pnputil
+        foreach (var oem in FindPublishedDriverOems("mttvdd.inf"))
+        {
+            RunQuiet("pnputil.exe", $"/delete-driver {oem} /uninstall /force", 30_000);
+        }
+
+        // 3. Hapus folder konfigurasi C:\VirtualDisplayDriver
+        try { if (Directory.Exists(VddDir)) Directory.Delete(VddDir, true); } catch { }
+    }
+
+    static void UninstallViGEm()
+    {
+        // Cari entri uninstall ViGEm Bus Driver di Registry (64-bit & 32-bit view)
+        string[] roots =
+        {
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        };
+        var productGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bundleExes = new List<string>();
+
+        foreach (var root in roots)
+        {
+            try
+            {
+                using var rk = Registry.LocalMachine.OpenSubKey(root);
+                if (rk == null) continue;
+                foreach (var sub in rk.GetSubKeyNames())
+                {
+                    using var sk = rk.OpenSubKey(sub);
+                    if (sk == null) continue;
+                    string name = sk.GetValue("DisplayName")?.ToString() ?? "";
+                    if (!name.Contains("ViGEm", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    string uninst = sk.GetValue("QuietUninstallString")?.ToString()
+                                 ?? sk.GetValue("UninstallString")?.ToString() ?? "";
+
+                    var m = Regex.Match(uninst + " " + sub, @"\{[0-9A-Fa-f\-]{36}\}");
+                    if (m.Success)
+                        productGuids.Add(m.Value);
+                    else if (uninst.Contains(".exe", StringComparison.OrdinalIgnoreCase))
+                        bundleExes.Add(uninst);
+                }
+            }
+            catch { }
+        }
+
+        foreach (var guid in productGuids)
+        {
+            RunQuiet("msiexec.exe", $"/x {guid} /qn /norestart", 120_000);
+        }
+
+        if (IsViGEmInstalled())
+        {
+            foreach (var raw in bundleExes)
+            {
+                string exe = raw.Trim();
+                if (exe.StartsWith('"'))
+                {
+                    int end = exe.IndexOf('"', 1);
+                    if (end > 1) exe = exe[1..end];
+                }
+                else
+                {
+                    int sp = exe.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                    if (sp > 0) exe = exe[..(sp + 4)];
+                }
+                if (File.Exists(exe))
+                    RunQuiet(exe, "/uninstall /qn /norestart", 120_000);
+            }
+        }
+
+        // Bersihkan paket driver store bila masih tertinggal
+        if (!IsViGEmInstalled())
+        {
+            foreach (var oem in FindPublishedDriverOems("vigembus.inf"))
+                RunQuiet("pnputil.exe", $"/delete-driver {oem} /uninstall /force", 30_000);
+        }
+    }
+
+    static List<string> FindPublishedDriverOems(string originalInfName)
+    {
+        var list = new List<string>();
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("pnputil.exe", "/enum-drivers")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+            });
+            if (p == null) return list;
+            string output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(15_000);
+
+            string? curOem = null;
+            foreach (var rawLine in output.Split('\n'))
+            {
+                string line = rawLine.Trim();
+                if (line.Length == 0) { curOem = null; continue; }
+                var mOem = Regex.Match(line, @"\b(oem\d+\.inf)\b", RegexOptions.IgnoreCase);
+                if (mOem.Success && curOem == null)
+                {
+                    curOem = mOem.Groups[1].Value;
+                    continue;
+                }
+                if (curOem != null && line.Contains(originalInfName, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!list.Contains(curOem, StringComparer.OrdinalIgnoreCase))
+                        list.Add(curOem);
+                    curOem = null;
+                }
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    static int RunQuiet(string exe, string args, int timeoutMs)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (p == null) return -1;
+            p.WaitForExit(timeoutMs);
+            return p.ExitCode;
+        }
+        catch { return -1; }
+    }
+}

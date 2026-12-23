@@ -1,0 +1,74 @@
+; PC Remote Official Windows Installer (Inno Setup 6)
+; - Update langsung menimpa versi lama tanpa perlu uninstall (pairing & sertifikat TLS di %AppData%\PCRemote tetap utuh!)
+; - Otomatis menghentikan PCRemote.exe yang sedang berjalan di tray sebelum menyalin file baru
+; - Otomatis mengizinkan port Firewall 45820 TCP/UDP
+; - Opsional (tercentang bawaan): otomatis memasang driver ViGEmBus (Gamepad Xbox 360) + Virtual Display Driver (Layar Eksternal)
+; - Uninstall otomatis menghapus driver yang dipasang PC Remote, Task Scheduler Admin, & aturan Firewall
+
+#ifndef MyAppVersion
+  #define MyAppVersion "24.0"
+#endif
+
+[Setup]
+AppId={{8E9F4A12-6C5B-4B8F-9E2A-71D0C4F93B21}
+AppName=PC Remote
+AppVersion={#MyAppVersion}
+AppVerName=PC Remote {#MyAppVersion}
+AppPublisher=PC Remote
+DefaultDirName={autopf}\PC Remote
+DefaultGroupName=PC Remote
+OutputDir=..\out
+OutputBaseFilename=PCRemote-Setup
+Compression=lzma2/max
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=admin
+CloseApplications=force
+CloseApplicationsFilter=PCRemote.exe
+RestartApplications=no
+WizardStyle=modern
+DisableProgramGroupPage=yes
+UninstallDisplayName=PC Remote
+UninstallDisplayIcon={app}\PCRemote.exe
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Buat pintasan di Desktop"; GroupDescription: "Pintasan:"
+Name: "drivers"; Description: "Pasang otomatis Driver Mode Gamepad (ViGEmBus) && Layar Eksternal (Virtual Display)"; GroupDescription: "Fitur Tambahan (butuh internet, otomatis dihapus saat uninstall):"
+
+[Files]
+Source: "..\out\PCRemote.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\PC Remote"; Filename: "{app}\PCRemote.exe"
+Name: "{autodesktop}\PC Remote"; Filename: "{app}\PCRemote.exe"; Tasks: desktopicon
+
+[Run]
+; Izinkan port PC Remote di Windows Firewall otomatis
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""PCRemote TCP"""; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""PCRemote UDP"""; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""PCRemote TCP"" dir=in action=allow protocol=TCP localport=45820 profile=any"; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""PCRemote UDP"" dir=in action=allow protocol=UDP localport=45820 profile=any"; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
+; Pasang otomatis driver ViGEmBus & MttVDD jika belum terpasang (skip otomatis jika sudah ada!)
+Filename: "{app}\PCRemote.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Memasang driver Gamepad & Layar Eksternal (mungkin perlu 15-40 detik)..."
+; Jalankan PC Remote setelah pemasangan / update selesai (di sesi user normal)
+Filename: "{app}\PCRemote.exe"; Description: "Jalankan PC Remote"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[UninstallRun]
+; Tutup PC Remote yang mungkin sedang berjalan lalu hapus driver yang dipasang oleh PC Remote + Task Admin + Firewall
+Filename: "taskkill.exe"; Parameters: "/F /IM PCRemote.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillPCRemote"
+Filename: "{app}\PCRemote.exe"; Parameters: "--uninstall-drivers-owned"; Flags: runhidden waituntilterminated; RunOnceId: "CleanupDrivers"
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  // Pastikan PC Remote yang berjalan di tray (termasuk mode Admin) ditutup bersih sebelum file ditimpa
+  Exec('taskkill.exe', '/F /IM PCRemote.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(350);
+  Result := '';
+end;

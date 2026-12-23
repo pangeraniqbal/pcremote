@@ -12,8 +12,22 @@ android {
         applicationId = "com.pcremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "23.3"
+        versionCode = 44
+        versionName = "24.0"
+    }
+
+    val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val hasReleaseKeystore = !ksPath.isNullOrBlank() && file(ksPath).exists()
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(ksPath!!)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASS") ?: ""
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "pcremote"
+                keyPassword = System.getenv("ANDROID_KEY_PASS") ?: ""
+            }
+        }
     }
 
     buildTypes {
@@ -21,9 +35,13 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Ditandatangani dengan kunci debug agar APK release langsung bisa dipasang.
-            // Ganti dengan keystore sendiri bila akan dipublikasikan.
-            signingConfig = signingConfigs.getByName("debug")
+            // Gunakan keystore tetap (release) agar update berikutnya cukup timpa tanpa uninstall;
+            // fallback ke debug keystore bila dibuild lokal tanpa env ANDROID_KEYSTORE_PATH.
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

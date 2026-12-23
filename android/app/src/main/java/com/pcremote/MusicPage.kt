@@ -174,7 +174,7 @@ private val lyricsHttp = OkHttpClient.Builder()
     .readTimeout(5, TimeUnit.SECONDS)
     .build()
 
-private const val LYRICS_APP_UA = "PCRemote/23.3 (https://github.com/pcremote)"
+private const val LYRICS_APP_UA = "PCRemote/24.0 (https://github.com/pcremote)"
 private const val LYRICS_WEB_UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private val EXT_RX = Regex("(?i)\\.(mp3|flac|wav|m4a|ogg|aac|mp4|mkv|webm)$")

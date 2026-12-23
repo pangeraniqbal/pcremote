@@ -12,6 +12,7 @@ namespace PCRemote;
 static class DxMf
 {
     // ---- Konstanta D3D11 / DXGI ----
+    public const int D3D_DRIVER_TYPE_UNKNOWN = 0;
     public const int D3D_DRIVER_TYPE_HARDWARE = 1;
     public const uint D3D11_SDK_VERSION = 7;
     public const uint D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20;
@@ -71,6 +72,7 @@ static class DxMf
     public const uint eAVEncCommonRateControlMode_LowDelayVBR = 4;
 
     // ---- IID & CLSID ----
+    public static readonly Guid IID_IDXGIFactory1 = new("770aae78-f26f-4dba-a829-253c83d1b387");
     public static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
     public static readonly Guid IID_IMFTransform = new("bf94c121-5b05-4e6f-8000-ba598961414d");
     public static readonly Guid CLSID_VideoProcessorMFT = new("88753b26-5b24-49bd-b2e7-0c445c78c982");
@@ -214,6 +216,9 @@ static class DxMf
     }
 
     // ---- P/Invokes ----
+    [DllImport("dxgi.dll")]
+    public static extern int CreateDXGIFactory1(ref Guid riid, out IDXGIFactory1? ppFactory);
+
     [DllImport("d3d11.dll")]
     public static extern int D3D11CreateDevice(
         IntPtr pAdapter,
@@ -359,6 +364,25 @@ static class DxMf
         /*5*/ [PreserveSig] int _GetPrivateData();
         /*6*/ [PreserveSig] int _GetParent();
         /*7*/ [PreserveSig] int GetAdapter(out IDXGIAdapter? pAdapter);
+    }
+
+    [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IDXGIFactory1
+    {
+        // IDXGIObject (3..6)
+        /*3*/ [PreserveSig] int _SetPrivateData();
+        /*4*/ [PreserveSig] int _SetPrivateDataInterface();
+        /*5*/ [PreserveSig] int _GetPrivateData();
+        /*6*/ [PreserveSig] int _GetParent();
+        // IDXGIFactory (7..11)
+        /*7*/ [PreserveSig] int EnumAdapters(uint Adapter, out IntPtr ppAdapter);
+        /*8*/ [PreserveSig] int _MakeWindowAssociation();
+        /*9*/ [PreserveSig] int _GetWindowAssociation();
+        /*10*/ [PreserveSig] int _CreateSwapChain();
+        /*11*/ [PreserveSig] int _CreateSoftwareAdapter();
+        // IDXGIFactory1 (12..13)
+        /*12*/ [PreserveSig] int EnumAdapters1(uint Adapter, out IntPtr ppAdapter);
+        /*13*/ [PreserveSig] int _IsCurrent();
     }
 
     [ComImport, Guid("2411e7e1-12ac-4ccf-bd14-9798e8534dc0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

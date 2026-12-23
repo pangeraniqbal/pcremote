@@ -50,7 +50,15 @@ sealed class H264ScreenEngine : IDisposable
     byte[]? nv12CpuBuf;
     byte[]? encScratch;
 
+    readonly int monitorIndex;
+    string targetDevName = "";
+    long lastBoundsCheckTick;
     int monLeft, monTop, srcW, srcH, outW, outH;
+
+    public H264ScreenEngine(int monitorIndex = 0)
+    {
+        this.monitorIndex = monitorIndex;
+    }
     int curBitrate = 6_000_000;
     long lastBitrateAdjustTick;
     long lastDupRetryTick;
@@ -82,8 +90,25 @@ sealed class H264ScreenEngine : IDisposable
             if (DxMf.MFStartup(DxMf.MF_VERSION, DxMf.MFSTARTUP_NOSOCKET) < 0) return false;
             mfStarted = true;
 
-            if (!InitD3D11()) return false;
-            InitDuplication(); // boleh gagal sementara (mis. UAC/Lock Screen): fallback GDI tetap aktif
+            if (monitorIndex > 0)
+            {
+                if (!DisplayManager.TryGetMonitor(monitorIndex, out var monB, out var devName))
+                    return false;
+                targetDevName = devName;
+                monLeft = monB.Left;
+                monTop = monB.Top;
+                srcW = monB.Width;
+                srcH = monB.Height;
+                if (!InitD3D11ForSecondaryMonitor(devName))
+                {
+                    if (!InitD3D11()) return false;
+                }
+            }
+            else
+            {
+                if (!InitD3D11()) return false;
+                InitDuplication(); // boleh gagal sementara (mis. UAC/Lock Screen): fallback GDI tetap aktif
+            }
 
             DetermineDimensions();
             if (srcW < 64 || srcH < 64) return false;
@@ -92,11 +117,26 @@ sealed class H264ScreenEngine : IDisposable
 
             // Coba Tier 1 & 2: Hardware H.264 MFT (Intel QuickSync / NVENC / AMF)
             bool ok = TryInitHardwarePipeline();
+            // Bila monitor ke-2 berada di adaptor sekunder tanpa Hardware H.264, pindah device D3D11 ke GPU utama (Intel QuickSync) + GDI BitBlt!
+            if (!ok && monitorIndex > 0 && dup != null)
+            {
+                DxMf.SafeFinalRelease(ref dup);
+                DxMf.SafeFinalRelease(ref stagingTex);
+                DxMf.SafeFinalRelease(ref xvpInTex);
+                DxMf.SafeFinalRelease(ref bgraTex);
+                DxMf.SafeFinalRelease(ref cleanTex);
+                DxMf.SafeFinalRelease(ref dxgiMgr);
+                DxMf.SafeFinalRelease(ref d3dCtx);
+                DxMf.SafeFinalRelease(ref d3dDev);
+                if (InitD3D11() && CreateCaptureTextures())
+                    ok = TryInitHardwarePipeline();
+            }
             // Fallback Tier 3: Software H.264 MFT (CLSID_CMSH264EncoderMFT) pada 720p
             if (!ok) ok = TryInitSoftwarePipeline();
             if (!ok) return false;
 
             lastBitrateAdjustTick = Environment.TickCount64;
+            lastBoundsCheckTick = lastBitrateAdjustTick;
             return true;
         }
         catch
@@ -106,12 +146,13 @@ sealed class H264ScreenEngine : IDisposable
         }
     }
 
-    bool InitD3D11()
+    bool InitD3D11(IntPtr specificAdapter = default)
     {
         uint[] levels = { 0xb100, 0xb000, 0xa100, 0xa000 }; // 11_1, 11_0, 10_1, 10_0
+        int driverType = specificAdapter != IntPtr.Zero ? DxMf.D3D_DRIVER_TYPE_UNKNOWN : DxMf.D3D_DRIVER_TYPE_HARDWARE;
         int hr = DxMf.D3D11CreateDevice(
-            IntPtr.Zero,
-            DxMf.D3D_DRIVER_TYPE_HARDWARE,
+            specificAdapter,
+            driverType,
             IntPtr.Zero,
             DxMf.D3D11_CREATE_DEVICE_BGRA_SUPPORT | DxMf.D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
             levels, (uint)levels.Length, DxMf.D3D11_SDK_VERSION,
@@ -120,8 +161,8 @@ sealed class H264ScreenEngine : IDisposable
         if (hr < 0 || d3dDev == null || d3dCtx == null)
         {
             hr = DxMf.D3D11CreateDevice(
-                IntPtr.Zero,
-                DxMf.D3D_DRIVER_TYPE_HARDWARE,
+                specificAdapter,
+                driverType,
                 IntPtr.Zero,
                 DxMf.D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 levels, (uint)levels.Length, DxMf.D3D11_SDK_VERSION,
@@ -147,8 +188,87 @@ sealed class H264ScreenEngine : IDisposable
         return true;
     }
 
+    /// <summary>Memindai semua adaptor DXGI untuk menemukan output monitor ke-2 (fisik maupun Virtual Display MttVDD).</summary>
+    bool InitD3D11ForSecondaryMonitor(string devName)
+    {
+        DxMf.IDXGIFactory1? factory = null;
+        var iidFactory = DxMf.IID_IDXGIFactory1;
+        if (DxMf.CreateDXGIFactory1(ref iidFactory, out factory) < 0 || factory == null)
+            return false;
+
+        try
+        {
+            for (uint aIdx = 0; aIdx < 8; aIdx++)
+            {
+                IntPtr adapPtr = IntPtr.Zero;
+                if (factory.EnumAdapters1(aIdx, out adapPtr) < 0 || adapPtr == IntPtr.Zero) break;
+                DxMf.IDXGIAdapter? adapter = null;
+                try
+                {
+                    adapter = Marshal.GetObjectForIUnknown(adapPtr) as DxMf.IDXGIAdapter;
+                    if (adapter == null) continue;
+
+                    for (uint oIdx = 0; oIdx < 8; oIdx++)
+                    {
+                        IntPtr outPtr = IntPtr.Zero;
+                        if (adapter.EnumOutputs(oIdx, out outPtr) < 0 || outPtr == IntPtr.Zero) break;
+                        DxMf.IDXGIOutput1? output1 = null;
+                        try
+                        {
+                            output1 = Marshal.GetObjectForIUnknown(outPtr) as DxMf.IDXGIOutput1;
+                            if (output1 == null) continue;
+                            if (output1.GetDesc(out var desc) < 0) continue;
+                            if (desc.AttachedToDesktop == 0) continue;
+                            if (!string.Equals(desc.DeviceName, devName, StringComparison.OrdinalIgnoreCase)) continue;
+
+                            if (!InitD3D11(adapPtr)) continue;
+
+                            IntPtr devPtr = Marshal.GetIUnknownForObject(d3dDev!);
+                            try
+                            {
+                                if (output1.DuplicateOutput(devPtr, out dup) >= 0 && dup != null)
+                                {
+                                    monLeft = desc.Left;
+                                    monTop = desc.Top;
+                                    int w = desc.Right - desc.Left;
+                                    int h = desc.Bottom - desc.Top;
+                                    if (w >= 64 && h >= 64) { srcW = w; srcH = h; }
+                                    return true;
+                                }
+                            }
+                            finally { Marshal.Release(devPtr); }
+
+                            // DuplicateOutput ditolak pada adaptor ini -> lepas device & biarkan fallback ke GPU utama + GDI BitBlt
+                            DxMf.SafeFinalRelease(ref dup);
+                            DxMf.SafeFinalRelease(ref dxgiMgr);
+                            DxMf.SafeFinalRelease(ref d3dCtx);
+                            DxMf.SafeFinalRelease(ref d3dDev);
+                            return false;
+                        }
+                        finally
+                        {
+                            if (outPtr != IntPtr.Zero) Marshal.Release(outPtr);
+                            DxMf.SafeRelease(ref output1);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (adapPtr != IntPtr.Zero) Marshal.Release(adapPtr);
+                    DxMf.SafeRelease(ref adapter);
+                }
+            }
+        }
+        finally
+        {
+            DxMf.SafeRelease(ref factory);
+        }
+        return false;
+    }
+
     bool InitDuplication()
     {
+        if (monitorIndex > 0) return InitDuplicationSecondaryOnCurrentDevice();
         DxMf.SafeFinalRelease(ref dup);
         if (d3dDev == null) return false;
         DxMf.IDXGIAdapter? adapter = null;
@@ -194,18 +314,78 @@ sealed class H264ScreenEngine : IDisposable
         }
     }
 
+    bool InitDuplicationSecondaryOnCurrentDevice()
+    {
+        DxMf.SafeFinalRelease(ref dup);
+        if (d3dDev == null || string.IsNullOrEmpty(targetDevName)) return false;
+        DxMf.IDXGIAdapter? adapter = null;
+        IntPtr devPtr = IntPtr.Zero;
+        try
+        {
+            var dxgiDev = (DxMf.IDXGIDevice)d3dDev;
+            if (dxgiDev.GetAdapter(out adapter) < 0 || adapter == null) return false;
+            devPtr = Marshal.GetIUnknownForObject(d3dDev);
+
+            for (uint oIdx = 0; oIdx < 8; oIdx++)
+            {
+                IntPtr outPtr = IntPtr.Zero;
+                if (adapter.EnumOutputs(oIdx, out outPtr) < 0 || outPtr == IntPtr.Zero) break;
+                DxMf.IDXGIOutput1? output1 = null;
+                try
+                {
+                    output1 = Marshal.GetObjectForIUnknown(outPtr) as DxMf.IDXGIOutput1;
+                    if (output1 == null) continue;
+                    if (output1.GetDesc(out var desc) < 0) continue;
+                    if (!string.Equals(desc.DeviceName, targetDevName, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (output1.DuplicateOutput(devPtr, out dup) >= 0 && dup != null)
+                    {
+                        monLeft = desc.Left;
+                        monTop = desc.Top;
+                        int w = desc.Right - desc.Left;
+                        int h = desc.Bottom - desc.Top;
+                        if (w >= 64 && h >= 64) { srcW = w; srcH = h; }
+                        return true;
+                    }
+                    dup = null;
+                    return false;
+                }
+                finally
+                {
+                    if (outPtr != IntPtr.Zero) Marshal.Release(outPtr);
+                    DxMf.SafeRelease(ref output1);
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            DxMf.SafeFinalRelease(ref dup);
+            return false;
+        }
+        finally
+        {
+            if (devPtr != IntPtr.Zero) Marshal.Release(devPtr);
+            DxMf.SafeRelease(ref adapter);
+        }
+    }
+
     void DetermineDimensions()
     {
         if (srcW < 64 || srcH < 64)
         {
-            var b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-            monLeft = b.Left;
-            monTop = b.Top;
-            srcW = b.Width;
-            srcH = b.Height;
+            if (DisplayManager.TryGetMonitor(monitorIndex, out var b, out _))
+            {
+                monLeft = b.Left; monTop = b.Top; srcW = b.Width; srcH = b.Height;
+            }
+            else if (monitorIndex == 0)
+            {
+                var p = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                monLeft = p.Left; monTop = p.Top; srcW = p.Width; srcH = p.Height;
+            }
         }
-        // Pastikan dimensi genap untuk NV12/H.264 dan maks 1920x1080
-        ComputeOutputSize(srcW, srcH, 1920, 1080, out outW, out outH);
+        // Pastikan dimensi genap untuk NV12/H.264 dan tajam di Landscape (1920x1080) maupun Portrait (1080x1920)!
+        bool port = srcH > srcW;
+        ComputeOutputSize(srcW, srcH, port ? 1080 : 1920, port ? 1920 : 1080, out outW, out outH);
     }
 
     static void ComputeOutputSize(int w, int h, int maxW, int maxH, out int ow, out int oh)
@@ -411,8 +591,9 @@ sealed class H264ScreenEngine : IDisposable
     {
         ReleaseEncoderOnly();
         ReleaseXvpOnly();
-        // Software H.264 pada maks 1280x720 agar CPU tetap ringan & 30-60 FPS mulus
-        ComputeOutputSize(srcW, srcH, 1280, 720, out outW, out outH);
+        // Software H.264 pada maks 1280x720 (atau 720x1280 untuk Portrait) agar CPU tetap ringan & 30-60 FPS mulus
+        bool port = srcH > srcW;
+        ComputeOutputSize(srcW, srcH, port ? 720 : 1280, port ? 1280 : 720, out outW, out outH);
 
         var clsid = DxMf.CLSID_CMSH264EncoderMFT;
         var iid = DxMf.IID_IMFTransform;
@@ -852,8 +1033,21 @@ sealed class H264ScreenEngine : IDisposable
     {
         if (d3dCtx == null || cleanTex == null || bgraTex == null) return false;
 
-        // Bila DXGI sebelumnya putus (UAC / Win+L / ganti resolusi), coba hidupkan lagi tiap 350 ms
+        // Pantau perubahan resolusi/orientasi/posisi monitor ke-2 (mis. ganti resolusi atau Putar di HP)
         long now = Environment.TickCount64;
+        if (monitorIndex > 0 && now - lastBoundsCheckTick >= 400)
+        {
+            lastBoundsCheckTick = now;
+            if (!DisplayManager.TryGetMonitor(monitorIndex, out var mb, out var dn) ||
+                mb.Left != monLeft || mb.Top != monTop || mb.Width != srcW || mb.Height != srcH ||
+                !string.Equals(dn, targetDevName, StringComparison.OrdinalIgnoreCase))
+            {
+                resolutionChanged = true;
+                return false;
+            }
+        }
+
+        // Bila DXGI sebelumnya putus (UAC / Win+L / ganti resolusi), coba hidupkan lagi tiap 350 ms
         if (dup == null && now - lastDupRetryTick >= 350)
         {
             lastDupRetryTick = now;
