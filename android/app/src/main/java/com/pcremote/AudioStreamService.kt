@@ -114,10 +114,10 @@ class AudioStreamService : Service() {
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         val ch = NotificationChannel(
             CHANNEL_ID,
-            "Speaker HP",
+            "Phone Speaker",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Menjaga streaming audio PC ke HP & kontrol media di lockscreen"
+            description = "Keeps PC-to-phone audio streaming and lock screen media controls active"
             setShowBadge(false)
             setSound(null, null)
             enableVibration(false)
@@ -143,16 +143,16 @@ class AudioStreamService : Service() {
         )
         val m = if (Core.isInitialized()) Core.conn.media.value else MediaInfo()
         val pcName = if (Core.isInitialized()) Core.conn.serverName.value.ifBlank { "PC" } else "PC"
-        val title = if (m.active && m.title.isNotBlank()) m.title else "Speaker HP aktif"
+        val title = if (m.active && m.title.isNotBlank()) m.title else "Phone Speaker Active"
         val sub = if (m.active && m.title.isNotBlank()) {
             if (m.artist.isNotBlank()) "${m.artist} · $pcName" else pcName
         } else {
-            "Memutar audio dari $pcName"
+            "Playing audio from $pcName"
         }
 
         val prevAction = Notification.Action.Builder(
             Icon.createWithResource(this, android.R.drawable.ic_media_previous),
-            "Sebelumnya",
+            "Previous",
             actionPi(ACTION_PREV, 2),
         ).build()
         val playPauseAction = Notification.Action.Builder(
@@ -160,17 +160,17 @@ class AudioStreamService : Service() {
                 this,
                 if (m.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
             ),
-            if (m.playing) "Jeda" else "Putar",
+            if (m.playing) "Pause" else "Play",
             actionPi(ACTION_PLAY_PAUSE, 3),
         ).build()
         val nextAction = Notification.Action.Builder(
             Icon.createWithResource(this, android.R.drawable.ic_media_next),
-            "Berikutnya",
+            "Next",
             actionPi(ACTION_NEXT, 4),
         ).build()
         val stopAction = Notification.Action.Builder(
             Icon.createWithResource(this, android.R.drawable.ic_lock_silent_mode_off),
-            "Matikan",
+            "Stop",
             actionPi(ACTION_STOP, 1),
         ).build()
 

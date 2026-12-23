@@ -119,10 +119,10 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
 
     V2BottomSheet(onDismiss = onDismiss, scrollable = false) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Volume aplikasi", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("App Volume", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             if (outputs.size > 1) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    V2SectionLabel("Perangkat output PC")
+                    V2SectionLabel("PC Output Device")
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -147,7 +147,7 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
                         .padding(horizontal = 16.dp, vertical = 22.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Belum ada aplikasi yang memutar suara.", color = Muted, fontSize = 13.5.sp)
+                    Text("No apps are currently playing audio.", color = Muted, fontSize = 13.5.sp)
                 }
             } else {
                 val nameCounts = remember(items) { items.groupingBy { it.name }.eachCount() }
@@ -174,7 +174,7 @@ fun AppMixerDialog(onDismiss: () -> Unit) {
                     .clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Selesai", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Done", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -259,91 +259,92 @@ private fun MixerRow(m: MixerItem, modifier: Modifier = Modifier, narrow: Boolea
     }
 }
 
-// ============================================================ Macro Editor V2 (18 Jenis Langkah Lengkap)
+// ============================================================ Macro Editor V2 (18 Step Types + Cursor Drag/Slide)
 private val SYS_ACTIONS = listOf(
     "playpause" to "Play / Pause Media",
-    "next" to "Lagu / Video Berikutnya",
-    "prev" to "Lagu / Video Sebelumnya",
-    "media_stop" to "Hentikan Media (Stop)",
-    "mute" to "Mute / Unmute Audio PC",
-    "mic_toggle" to "Mute / Unmute Mikrofon PC",
-    "vol_set" to "Set Volume PC (%)",
-    "bright_set" to "Set Kecerahan Layar (%)",
-    "win_switch" to "Pindah Jendela (Alt+Tab)",
-    "close_win" to "Tutup Jendela Aktif (Alt+F4)",
-    "desktop" to "Tampilkan Desktop",
-    "screenshot" to "Screenshot Layar (Win+PrtSc)",
-    "snip" to "Snip Layar (Win+Shift+S)",
-    "wifi_toggle" to "Toggle Wi-Fi PC",
-    "bt_toggle" to "Toggle Bluetooth PC",
-    "power_saver" to "Mode Daya: Hemat Baterai",
-    "power_balanced" to "Mode Daya: Seimbang",
-    "power_high" to "Mode Daya: Performa Tinggi",
-    "lock" to "Kunci Layar PC (Lock)",
-    "sleep" to "Tidurkan PC (Sleep)",
+    "next" to "Next Track",
+    "prev" to "Previous Track",
+    "media_stop" to "Stop Media",
+    "mute" to "Mute / Unmute PC Audio",
+    "mic_toggle" to "Mute / Unmute PC Mic",
+    "vol_set" to "Set PC Volume (%)",
+    "bright_set" to "Set Screen Brightness (%)",
+    "win_switch" to "Switch Window (Alt+Tab)",
+    "close_win" to "Close Active Window (Alt+F4)",
+    "desktop" to "Show Desktop",
+    "screenshot" to "Screenshot (Win+PrtSc)",
+    "snip" to "Screen Snip (Win+Shift+S)",
+    "wifi_toggle" to "Toggle PC Wi-Fi",
+    "bt_toggle" to "Toggle PC Bluetooth",
+    "power_saver" to "Power Plan: Battery Saver",
+    "power_balanced" to "Power Plan: Balanced",
+    "power_high" to "Power Plan: High Performance",
+    "lock" to "Lock PC Screen",
+    "sleep" to "Sleep PC",
     "restart" to "Restart PC",
-    "shutdown" to "Matikan PC (Shutdown)",
+    "shutdown" to "Shutdown PC",
 )
 
 private val MOUSE_ACTIONS = listOf(
-    "click" to "Klik kiri",
-    "dclick" to "Klik ganda",
-    "rclick" to "Klik kanan",
-    "mclick" to "Klik tengah",
-    "move" to "Pindah kursor saja",
-    "down" to "Tahan klik kiri",
-    "up" to "Lepas klik kiri",
-    "scroll" to "Scroll mouse",
+    "click" to "Left Click",
+    "dclick" to "Double Click",
+    "rclick" to "Right Click",
+    "mclick" to "Middle Click",
+    "drag" to "Drag / Slide (Hold Left Click)",
+    "move" to "Move Cursor Only",
+    "down" to "Hold Left Click",
+    "up" to "Release Left Click",
+    "scroll" to "Mouse Scroll",
 )
 
 private val WINDOW_ACTIONS = listOf(
-    "focus" to "Fokuskan jendela",
-    "maximize" to "Maksimalkan jendela",
-    "minimize" to "Minimalkan jendela",
-    "snap_left" to "Snap ke kiri layar",
-    "snap_right" to "Snap ke kanan layar",
-    "close" to "Tutup jendela (lembut)",
-    "kill" to "Tutup paksa aplikasi",
+    "focus" to "Focus Window",
+    "maximize" to "Maximize Window",
+    "minimize" to "Minimize Window",
+    "snap_left" to "Snap Window Left",
+    "snap_right" to "Snap Window Right",
+    "close" to "Close Window",
+    "kill" to "Force Close App",
 )
 
 private val WAIT_ACTIONS = listOf(
-    "win_open" to "Tunggu aplikasi terbuka",
-    "win_close" to "Tunggu aplikasi tertutup",
-    "sound_done" to "Tunggu suara selesai",
+    "win_open" to "Wait for App to Open",
+    "win_close" to "Wait for App to Close",
+    "sound_done" to "Wait for Sound to Finish",
 )
 
 private val AUDIO_ACTIONS = listOf(
-    "output" to "Ganti output audio PC",
-    "app_vol" to "Set volume aplikasi (%)",
-    "app_mute" to "Mute aplikasi tertentu",
-    "app_unmute" to "Unmute aplikasi tertentu",
-    "vol_up" to "Naikkan volume PC (+%)",
-    "vol_down" to "Turunkan volume PC (-%)",
+    "output" to "Switch PC Audio Output",
+    "app_vol" to "Set App Volume (%)",
+    "app_mute" to "Mute App",
+    "app_unmute" to "Unmute App",
+    "vol_up" to "Volume Up (+%)",
+    "vol_down" to "Volume Down (-%)",
 )
 
 private val CLIPBOARD_ACTIONS = listOf(
-    "paste" to "Tempel teks instan (Ctrl+V)",
-    "paste_keep" to "Tempel & kembalikan clipboard",
-    "copy" to "Salin ke clipboard PC saja",
+    "paste" to "Instant Paste (Ctrl+V)",
+    "paste_keep" to "Paste & Restore Clipboard",
+    "copy" to "Copy to PC Clipboard",
 )
 
 private val FILE_ACTIONS = listOf(
-    "open" to "Buka file / folder",
-    "folder" to "Buka folder di Explorer",
-    "ps_hidden" to "PowerShell (tersembunyi)",
-    "ps_visible" to "PowerShell (terminal terlihat)",
+    "open" to "Open File / Folder",
+    "folder" to "Open Folder in Explorer",
+    "ps_hidden" to "PowerShell (Hidden)",
+    "ps_visible" to "PowerShell (Visible Terminal)",
 )
 
 private val TEMPLATE_VARS = listOf(
-    "{date}" to "Tanggal",
-    "{time}" to "Jam",
-    "{day}" to "Hari",
+    "{date}" to "Date",
+    "{time}" to "Time",
+    "{day}" to "Day",
     "{clipboard}" to "Clipboard",
     "{enter}" to "Enter",
     "{tab}" to "Tab",
 )
 
-private val QUICK_FOLDERS = listOf("Soundboard", "Kerja", "Coding", "Media", "Gaming")
+private val QUICK_FOLDERS = listOf("Soundboard", "Work", "Coding", "Media", "Gaming")
 
 private data class StepCatalogItem(
     val title: String,
@@ -353,31 +354,31 @@ private data class StepCatalogItem(
 )
 
 private val STEP_CATALOG: List<Pair<String, List<StepCatalogItem>>> = listOf(
-    "Dasar" to listOf(
-        StepCatalogItem("Aplikasi", "Buka aplikasi dari menu Start PC", Icons.Default.Apps) { Step("launch") },
-        StepCatalogItem("URL / Website", "Buka alamat web di browser default", Icons.Default.OpenInNew) { Step("url", v = "https://") },
-        StepCatalogItem("Hotkey", "Tekan kombinasi tombol keyboard", Icons.Default.Keyboard) { Step("key", mods = listOf("ctrl")) },
-        StepCatalogItem("Teks", "Ketik kalimat otomatis (+ opsional Enter)", Icons.Default.Edit) { Step("text") },
-        StepCatalogItem("Suara", "Putar efek suara / soundboard di PC", Icons.Default.VolumeUp) { Step("sound", ms = 100) },
-        StepCatalogItem("Jeda", "Tunggu sekian milidetik sebelum lanjut", Icons.Default.Timer) { Step("delay", ms = 1000) },
+    "Basic" to listOf(
+        StepCatalogItem("App", "Launch an app from PC Start Menu", Icons.Default.Apps) { Step("launch") },
+        StepCatalogItem("URL / Website", "Open a URL in default browser", Icons.Default.OpenInNew) { Step("url", v = "https://") },
+        StepCatalogItem("Hotkey", "Press a keyboard shortcut combo", Icons.Default.Keyboard) { Step("key", mods = listOf("ctrl")) },
+        StepCatalogItem("Text", "Type text automatically (+ optional Enter)", Icons.Default.Edit) { Step("text") },
+        StepCatalogItem("Sound", "Play a soundboard audio clip on PC", Icons.Default.VolumeUp) { Step("sound", ms = 100) },
+        StepCatalogItem("Delay", "Wait milliseconds before next step", Icons.Default.Timer) { Step("delay", ms = 1000) },
     ),
-    "Input & Layar" to listOf(
-        StepCatalogItem("Aksi Mouse", "Klik kiri/kanan/ganda, pindah titik, atau scroll", Icons.Default.Mouse) { Step("mouse", opt = "click", x = 500, y = 500, ms = 3) },
-        StepCatalogItem("Tahan Tombol", "Tahan tombol keyboard selama X ms lalu lepas", Icons.Default.TouchApp) { Step("key_hold", key = "Space", ms = 500) },
-        StepCatalogItem("Clipboard", "Salin atau tempel teks instan via Ctrl+V", Icons.Default.ContentPaste) { Step("clipboard", opt = "paste") },
-        StepCatalogItem("Teks Dinamis", "Teks dengan variabel tanggal, jam, clipboard", Icons.Default.Code) { Step("template", opt = "type") },
+    "Input & Screen" to listOf(
+        StepCatalogItem("Mouse Action", "Click, drag/slide, move cursor, or scroll", Icons.Default.Mouse) { Step("mouse", opt = "click", x = 500, y = 500, x2 = 700, y2 = 500, ms = 400) },
+        StepCatalogItem("Hold Key", "Hold a key for X ms then release", Icons.Default.TouchApp) { Step("key_hold", key = "Space", ms = 500) },
+        StepCatalogItem("Clipboard", "Copy or instant-paste text via Ctrl+V", Icons.Default.ContentPaste) { Step("clipboard", opt = "paste") },
+        StepCatalogItem("Dynamic Text", "Text with date, time, or clipboard variables", Icons.Default.Code) { Step("template", opt = "type") },
     ),
     "Windows & Audio" to listOf(
-        StepCatalogItem("Sistem / Media", "Volume, kecerahan, Wi-Fi, screenshot, daya", Icons.Default.Settings) { Step("sys", v = "playpause", ms = 50) },
-        StepCatalogItem("Jendela & App", "Fokus, snap kiri/kanan, minimize, tutup app", Icons.Default.DesktopWindows) { Step("window", opt = "focus") },
-        StepCatalogItem("Audio & Output", "Ganti Earphone/Bluetooth & volume per-app", Icons.Default.SpeakerGroup) { Step("audio", opt = "output", ms = 50) },
-        StepCatalogItem("File / PowerShell", "Buka file/folder atau jalankan skrip PowerShell", Icons.Default.FolderOpen) { Step("file", opt = "open") },
-        StepCatalogItem("Perintah CMD", "Jalankan perintah Command Prompt diam-diam", Icons.Default.Terminal) { Step("cmd") },
+        StepCatalogItem("System / Media", "Volume, brightness, Wi-Fi, screenshot, power", Icons.Default.Settings) { Step("sys", v = "playpause", ms = 50) },
+        StepCatalogItem("Window & App", "Focus, snap left/right, minimize, close app", Icons.Default.DesktopWindows) { Step("window", opt = "focus") },
+        StepCatalogItem("Audio & Output", "Switch output device & per-app volume", Icons.Default.SpeakerGroup) { Step("audio", opt = "output", ms = 50) },
+        StepCatalogItem("File / PowerShell", "Open file/folder or run PowerShell script", Icons.Default.FolderOpen) { Step("file", opt = "open") },
+        StepCatalogItem("CMD Command", "Run a Command Prompt command silently", Icons.Default.Terminal) { Step("cmd") },
     ),
-    "Otomasi Lanjutan" to listOf(
-        StepCatalogItem("Tunggu Kondisi", "Tunggu app buka/tutup atau suara selesai", Icons.Default.HourglassEmpty) { Step("wait", opt = "win_open", ms = 15000) },
-        StepCatalogItem("Panggil Macro", "Gabungkan macro lain (sub-macro)", Icons.Default.AccountTree) { Step("macro") },
-        StepCatalogItem("HTTP / Webhook", "Kirim request GET/POST (Smart Home / OBS)", Icons.Default.Http) { Step("http", opt = "GET", v = "https://") },
+    "Advanced Automation" to listOf(
+        StepCatalogItem("Wait Condition", "Wait for app open/close or sound finish", Icons.Default.HourglassEmpty) { Step("wait", opt = "win_open", ms = 15000) },
+        StepCatalogItem("Run Macro", "Chain another saved macro (sub-macro)", Icons.Default.AccountTree) { Step("macro") },
+        StepCatalogItem("HTTP / Webhook", "Send GET/POST request (Smart Home / OBS)", Icons.Default.Http) { Step("http", opt = "GET", v = "https://") },
     ),
 )
 
@@ -410,48 +411,51 @@ private fun validStep(s: Step): Boolean = when (s.kind) {
 }
 
 private fun stepLabel(s: Step): String = when (s.kind) {
-    "launch" -> "Buka " + s.name.ifBlank { "aplikasi" }
-    "url" -> "Buka " + s.v.take(26)
-    "text" -> if (s.key == "enter") "Ketik teks + Enter" else "Ketik teks"
+    "launch" -> "Open " + s.name.ifBlank { "app" }
+    "url" -> "Open " + s.v.take(26)
+    "text" -> if (s.key == "enter") "Type text + Enter" else "Type text"
     "key" -> "Hotkey " + comboText(s.mods, s.key)
-    "key_hold" -> "Tahan ${comboText(s.mods, s.key)} (${s.ms} ms)"
+    "key_hold" -> "Hold ${comboText(s.mods, s.key)} (${s.ms} ms)"
     "cmd" -> "CMD: " + s.v.take(26)
     "sys" -> {
         val label = SYS_ACTIONS.firstOrNull { it.first == s.v }?.second ?: s.v
         if (s.v == "vol_set" || s.v == "bright_set") "$label (${s.ms.coerceIn(0, 100)}%)" else label
     }
-    "sound" -> "Suara: " + s.name.ifBlank { "pilih file" } + if (s.opt == "wait") " (tunggu)" else ""
-    "delay" -> "Jeda ${s.ms} ms"
+    "sound" -> "Sound: " + s.name.ifBlank { "pick file" } + if (s.opt == "wait") " (wait)" else ""
+    "delay" -> "Delay ${s.ms} ms"
     "mouse" -> {
-        val act = MOUSE_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "Klik mouse"
-        if (s.opt == "scroll") "$act (${if (s.ms >= 0) "+${s.ms}" else "${s.ms}"})"
-        else if (s.x < 0) "$act (kursor aktif)"
-        else "$act (${s.x / 10}%, ${s.y / 10}%)"
+        val act = MOUSE_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "Mouse click"
+        when {
+            s.opt == "drag" -> "Drag (${s.x / 10}%, ${s.y / 10}% → ${s.x2 / 10}%, ${s.y2 / 10}% · ${(if (s.ms <= 0) 400 else s.ms).coerceIn(50, 10000)}ms)"
+            s.opt == "scroll" -> "$act (${if (s.ms >= 0) "+${s.ms}" else "${s.ms}"})"
+            s.x < 0 -> "$act (current cursor)"
+            else -> "$act (${s.x / 10}%, ${s.y / 10}%)"
+        }
     }
     "window" -> {
-        val act = WINDOW_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "Jendela"
-        if (s.v.isNotBlank()) "$act · ${s.v}" else "$act (aktif)"
+        val act = WINDOW_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "Window"
+        if (s.v.isNotBlank()) "$act · ${s.v}" else "$act (active)"
     }
     "wait" -> {
-        val act = WAIT_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "Tunggu"
+        val act = WAIT_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "Wait"
         if (s.opt == "sound_done") act else "$act: ${s.v.ifBlank { "…" }}"
     }
     "audio" -> {
         val act = AUDIO_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "Audio"
         when (s.opt) {
-            "output" -> "Output: " + s.name.ifBlank { s.v.ifBlank { "pilih" } }
+            "output" -> "Output: " + s.name.ifBlank { s.v.ifBlank { "select" } }
             "app_vol" -> "Vol ${s.v.ifBlank { "app" }} (${s.ms.coerceIn(0, 100)}%)"
-            "vol_up" -> "Volume PC +${s.ms.coerceIn(1, 50)}%"
-            "vol_down" -> "Volume PC -${s.ms.coerceIn(1, 50)}%"
+            "vol_up" -> "PC Volume +${s.ms.coerceIn(1, 50)}%"
+            "vol_down" -> "PC Volume -${s.ms.coerceIn(1, 50)}%"
             else -> "$act · ${s.v.ifBlank { "…" }}"
         }
     }
     "clipboard" -> CLIPBOARD_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "Clipboard"
-    "template" -> if (s.opt == "paste") "Teks Dinamis (Tempel)" else "Teks Dinamis (Ketik)"
+    "template" -> if (s.opt == "paste") "Dynamic Text (Paste)" else "Dynamic Text (Type)"
     "file" -> (FILE_ACTIONS.firstOrNull { it.first == s.opt }?.second ?: "File") + if (s.v.isNotBlank()) ": ${s.v.take(18)}" else ""
-    "macro" -> "Macro: " + s.name.ifBlank { "pilih macro" }
+    "macro" -> "Macro: " + s.name.ifBlank { "select macro" }
     "http" -> "HTTP ${s.opt.ifBlank { "GET" }} · ${s.v.take(20)}"
-    else -> "Langkah"
+    else -> "Step"
 }
 
 @Composable
@@ -465,7 +469,7 @@ fun MacroEditorHost() {
             initial = cur,
             onSave = { m ->
                 Core.scope.launch { Core.store.upsertMacro(m) }
-                Core.toasts.tryEmit("Macro \"${m.name}\" tersimpan")
+                Core.toasts.tryEmit("Macro \"${m.name}\" saved")
                 close()
             },
             onDismiss = ::close,
@@ -515,6 +519,7 @@ private fun MacroEditorScreen(
     var pickOutputIdx by remember { mutableIntStateOf(-1) }
     var pickMacroIdx by remember { mutableIntStateOf(-1) }
     var captureCursorIdx by remember { mutableIntStateOf(-1) }
+    var captureCursorIsEnd by remember { mutableStateOf(false) }
     var importingSound by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     var addedCount by remember { mutableIntStateOf(0) }
@@ -523,11 +528,16 @@ private fun MacroEditorScreen(
     LaunchedEffect(Unit) {
         Core.conn.cursorPos.collect { (cx, cy) ->
             val idx = captureCursorIdx
+            val isEnd = captureCursorIsEnd
             captureCursorIdx = -1
+            captureCursorIsEnd = false
             if (idx in steps.indices) {
                 val cur = steps[idx].step
-                steps[idx] = steps[idx].copy(step = cur.copy(x = cx, y = cy))
-                Core.toasts.tryEmit("Posisi kursor diambil: ${cx / 10}%, ${cy / 10}%")
+                steps[idx] = steps[idx].copy(
+                    step = if (isEnd) cur.copy(x2 = cx, y2 = cy) else cur.copy(x = cx, y = cy),
+                )
+                val tag = if (isEnd) "End" else if (cur.opt == "drag") "Start" else "Cursor"
+                Core.toasts.tryEmit("$tag position picked: ${cx / 10}%, ${cy / 10}%")
             }
         }
     }
@@ -548,10 +558,10 @@ private fun MacroEditorScreen(
                     steps[idx] = steps[idx].copy(step = cur.copy(v = imp.id, name = imp.name, key = imp.ext))
                     if (name.isBlank()) name = imp.name
                     if (folder.isBlank() && steps.all { it.step.kind == "sound" }) folder = "Soundboard"
-                    Core.toasts.tryEmit("Suara dimuat: ${imp.name}")
+                    Core.toasts.tryEmit("Sound loaded: ${imp.name}")
                 }
             }.onFailure {
-                Core.toasts.tryEmit(it.message ?: "Gagal memuat file suara")
+                Core.toasts.tryEmit(it.message ?: "Failed to load sound file")
             }
         }
     }
@@ -595,13 +605,13 @@ private fun MacroEditorScreen(
             // Kartu Meta terkelompok V2 (Nama, Folder, Ulangi kustom + ∞, Jeda antar-langkah)
             GroupedCard(radius = 16.dp) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    V2SectionLabel("Nama macro")
-                    V2TextField(value = name, onValueChange = { name = it }, placeholder = "Contoh: Mulai Coding", bg = Surf2, height = 42.dp, modifier = Modifier.fillMaxWidth())
+                    V2SectionLabel("Macro Name")
+                    V2TextField(value = name, onValueChange = { name = it }, placeholder = "e.g. Start Coding", bg = Surf2, height = 42.dp, modifier = Modifier.fillMaxWidth())
                 }
                 InsetDivider(startInset = 14.dp)
                 Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     V2SectionLabel("Folder")
-                    V2TextField(value = folder, onValueChange = { folder = it.take(20) }, placeholder = "Tanpa folder", bg = Surf2, height = 40.dp, modifier = Modifier.fillMaxWidth())
+                    V2TextField(value = folder, onValueChange = { folder = it.take(20) }, placeholder = "No folder", bg = Surf2, height = 40.dp, modifier = Modifier.fillMaxWidth())
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         QUICK_FOLDERS.forEach { f ->
                             Pill(f, folder.equals(f, ignoreCase = true), compact = true, unselectedBg = Surf2) {
@@ -613,10 +623,10 @@ private fun MacroEditorScreen(
                 InsetDivider(startInset = 14.dp)
                 Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        V2SectionLabel("Ulangi", Modifier.weight(1f))
+                        V2SectionLabel("Repeat", Modifier.weight(1f))
                         Text(
                             when {
-                                repeatSlider >= 51 -> "Loop terus"
+                                repeatSlider >= 51 -> "Loop Forever"
                                 repeatSlider <= 0 -> "0"
                                 else -> "${repeatSlider}×"
                             },
@@ -633,7 +643,7 @@ private fun MacroEditorScreen(
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("0", color = Muted, fontSize = 11.sp)
-                        Text("Loop terus", color = Muted, fontSize = 11.sp)
+                        Text("Loop Forever", color = Muted, fontSize = 11.sp)
                     }
                 }
                 InsetDivider(startInset = 14.dp)
@@ -641,7 +651,7 @@ private fun MacroEditorScreen(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    V2SectionLabel("Jeda langkah")
+                    V2SectionLabel("Step Delay")
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0, 50, 100, 150, 300).forEach { d ->
                             Pill(if (d == 0) "0 ms" else "${d}ms", stepDelayMs == d, compact = true, unselectedBg = Surf2) { stepDelayMs = d }
@@ -650,21 +660,21 @@ private fun MacroEditorScreen(
                 }
             }
 
-            // Grid 2×4 Tambah langkah (7 cepat + "Lainnya" membuka katalog lengkap 18 jenis langkah)
+            // Grid 2×4 Add Step
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                V2SectionLabel("Tambah langkah", Modifier.padding(horizontal = 4.dp))
+                V2SectionLabel("Add Step", Modifier.padding(horizontal = 4.dp))
                 val tileH = if (landscape) 50.dp else 56.dp
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StepAddTile("Aplikasi", Icons.Default.Apps, Modifier.weight(1f).height(tileH)) { addStep(Step("launch")) }
+                    StepAddTile("App", Icons.Default.Apps, Modifier.weight(1f).height(tileH)) { addStep(Step("launch")) }
                     StepAddTile("Hotkey", Icons.Default.Keyboard, Modifier.weight(1f).height(tileH)) { addStep(Step("key", mods = listOf("ctrl"))) }
-                    StepAddTile("Suara", Icons.Default.VolumeUp, Modifier.weight(1f).height(tileH)) { addStep(Step("sound", ms = 100)) }
-                    StepAddTile("Jeda", Icons.Default.Timer, Modifier.weight(1f).height(tileH)) { addStep(Step("delay", ms = 1000)) }
+                    StepAddTile("Sound", Icons.Default.VolumeUp, Modifier.weight(1f).height(tileH)) { addStep(Step("sound", ms = 100)) }
+                    StepAddTile("Delay", Icons.Default.Timer, Modifier.weight(1f).height(tileH)) { addStep(Step("delay", ms = 1000)) }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StepAddTile("Mouse", Icons.Default.Mouse, Modifier.weight(1f).height(tileH)) { addStep(Step("mouse", opt = "click", x = 500, y = 500, ms = 3)) }
-                    StepAddTile("Jendela", Icons.Default.DesktopWindows, Modifier.weight(1f).height(tileH)) { addStep(Step("window", opt = "focus")) }
-                    StepAddTile("Sistem", Icons.Default.Settings, Modifier.weight(1f).height(tileH)) { addStep(Step("sys", v = "playpause", ms = 50)) }
-                    StepAddTile("Lainnya", Icons.Default.MoreHoriz, Modifier.weight(1f).height(tileH), accent = true) { showAllTypes = true }
+                    StepAddTile("Mouse", Icons.Default.Mouse, Modifier.weight(1f).height(tileH)) { addStep(Step("mouse", opt = "click", x = 500, y = 500, x2 = 700, y2 = 500, ms = 400)) }
+                    StepAddTile("Window", Icons.Default.DesktopWindows, Modifier.weight(1f).height(tileH)) { addStep(Step("window", opt = "focus")) }
+                    StepAddTile("System", Icons.Default.Settings, Modifier.weight(1f).height(tileH)) { addStep(Step("sys", v = "playpause", ms = 50)) }
+                    StepAddTile("More", Icons.Default.MoreHoriz, Modifier.weight(1f).height(tileH), accent = true) { showAllTypes = true }
                 }
             }
         }
@@ -677,15 +687,15 @@ private fun MacroEditorScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 16.dp, vertical = if (landscape) 6.dp else 8.dp),
     ) {
-        // Header Editor V2: Back + Judul + Tes Jalankan + Simpan biru
+        // Editor Header V2: Back + Title + Test Run + Save
         Row(
             Modifier.fillMaxWidth().padding(bottom = if (landscape) 8.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            V2IconCircleBtn(Icons.Default.ArrowBack, "Tutup", onClick = onDismiss, size = 42.dp)
+            V2IconCircleBtn(Icons.Default.ArrowBack, "Close", onClick = onDismiss, size = 42.dp)
             Text(
-                if (initial == null) "Macro baru" else "Ubah macro",
+                if (initial == null) "New Macro" else "Edit Macro",
                 color = Ink,
                 fontSize = if (landscape) 18.sp else 20.sp,
                 fontWeight = FontWeight.Bold,
@@ -699,15 +709,15 @@ private fun MacroEditorScreen(
             if (canSave) {
                 V2IconCircleBtn(
                     icon = Icons.Default.PlayArrow,
-                    contentDescription = "Tes jalankan macro",
+                    contentDescription = "Test run macro",
                     onClick = {
                         if (Core.conn.state.value !is Conn.Online) {
-                            Core.toasts.tryEmit("Belum terhubung ke PC")
+                            Core.toasts.tryEmit("Not connected to PC")
                         } else {
                             buildCleanMacro()?.let { testMacro ->
                                 val preview = if (testMacro.repeat == 0) testMacro.copy(repeat = 1) else testMacro
                                 Core.conn.macroRun(preview, allMacros)
-                                Core.toasts.tryEmit("Menjalankan tes macro…")
+                                Core.toasts.tryEmit("Running macro test…")
                             }
                         }
                     },
@@ -726,12 +736,12 @@ private fun MacroEditorScreen(
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Simpan", color = if (canSave) Ink else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text("Save", color = if (canSave) Ink else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }
         if (steps.isNotEmpty() && !canSave && !importingSound) {
             Text(
-                "Lengkapi semua langkah yang masih kosong agar tombol Simpan aktif.",
+                "Fill in all empty steps to enable Save.",
                 color = Danger,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 8.dp),
@@ -758,15 +768,25 @@ private fun MacroEditorScreen(
                 },
                 onCaptureCursor = {
                     if (Core.conn.state.value !is Conn.Online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                        Core.toasts.tryEmit("Not connected to PC")
                     } else {
                         captureCursorIdx = i
+                        captureCursorIsEnd = false
+                        Core.conn.requestCursorPos()
+                    }
+                },
+                onCaptureCursorEnd = {
+                    if (Core.conn.state.value !is Conn.Online) {
+                        Core.toasts.tryEmit("Not connected to PC")
+                    } else {
+                        captureCursorIdx = i
+                        captureCursorIsEnd = true
                         Core.conn.requestCursorPos()
                     }
                 },
                 onPickWindow = {
                     if (Core.conn.state.value !is Conn.Online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                        Core.toasts.tryEmit("Not connected to PC")
                     } else {
                         pickWindowIdx = i
                         Core.conn.requestOpenWindows()
@@ -774,7 +794,7 @@ private fun MacroEditorScreen(
                 },
                 onPickOutput = {
                     if (Core.conn.state.value !is Conn.Online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                        Core.toasts.tryEmit("Not connected to PC")
                     } else {
                         pickOutputIdx = i
                         Core.conn.requestAudioOutputs()
@@ -804,7 +824,7 @@ private fun MacroEditorScreen(
                     if (steps.isEmpty()) {
                         item(key = "empty") {
                             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(16.dp)) {
-                                Text("Belum ada langkah", color = Muted, fontSize = 13.5.sp)
+                                Text("No steps yet", color = Muted, fontSize = 13.5.sp)
                             }
                         }
                     }
@@ -820,11 +840,11 @@ private fun MacroEditorScreen(
             ) {
                 item(key = "form") { formPanel() }
                 if (steps.isNotEmpty()) {
-                    item(key = "steps_hdr") { V2SectionLabel("Langkah (${steps.size})", Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) }
+                    item(key = "steps_hdr") { V2SectionLabel("Steps (${steps.size})", Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) }
                 } else {
                     item(key = "empty") {
                         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(16.dp)) {
-                            Text("Belum ada langkah", color = Muted, fontSize = 13.5.sp)
+                            Text("No steps yet", color = Muted, fontSize = 13.5.sp)
                         }
                     }
                 }
@@ -833,11 +853,11 @@ private fun MacroEditorScreen(
         }
     }
 
-    // Katalog lengkap 18 jenis langkah dalam V2BottomSheet
+    // Full catalog of 18 step types
     if (showAllTypes) {
         V2BottomSheet(onDismiss = { showAllTypes = false }) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Pilih jenis langkah", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Select Step Type", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 STEP_CATALOG.forEach { (group, items) ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         V2SectionLabel(group, Modifier.padding(horizontal = 4.dp))
@@ -888,10 +908,10 @@ private fun MacroEditorScreen(
     if (pickWindowIdx >= 0) {
         V2BottomSheet(onDismiss = { pickWindowIdx = -1 }) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Jendela terbuka di PC", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Open Windows on PC", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 if (openWindows.isEmpty()) {
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(18.dp), contentAlignment = Alignment.Center) {
-                        Text("Tidak ada jendela terbuka yang terdeteksi.", color = Muted, fontSize = 13.5.sp)
+                        Text("No open windows detected.", color = Muted, fontSize = 13.5.sp)
                     }
                 } else {
                     GroupedCard(radius = 16.dp, bg = Surf) {
@@ -923,10 +943,10 @@ private fun MacroEditorScreen(
     if (pickOutputIdx >= 0) {
         V2BottomSheet(onDismiss = { pickOutputIdx = -1 }) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Perangkat output audio PC", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("PC Audio Output Devices", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 if (audioOutputs.isEmpty()) {
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(18.dp), contentAlignment = Alignment.Center) {
-                        Text("Memuat perangkat audio dari PC…", color = Muted, fontSize = 13.5.sp)
+                        Text("Loading audio devices from PC…", color = Muted, fontSize = 13.5.sp)
                     }
                 } else {
                     GroupedCard(radius = 16.dp, bg = Surf) {
@@ -958,10 +978,10 @@ private fun MacroEditorScreen(
         val candidates = allMacros.filter { it.id != initial?.id }
         V2BottomSheet(onDismiss = { pickMacroIdx = -1 }) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Pilih sub-macro", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Select Sub-Macro", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 if (candidates.isEmpty()) {
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surf).padding(18.dp), contentAlignment = Alignment.Center) {
-                        Text("Belum ada macro lain yang tersimpan.", color = Muted, fontSize = 13.5.sp)
+                        Text("No other saved macros yet.", color = Muted, fontSize = 13.5.sp)
                     }
                 } else {
                     GroupedCard(radius = 16.dp, bg = Surf) {
@@ -982,7 +1002,7 @@ private fun MacroEditorScreen(
                                 Icon(Icons.Default.Bolt, null, tint = AccentTint, modifier = Modifier.size(18.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(m.name, color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${m.steps.size} langkah", color = Muted, fontSize = 12.sp)
+                                    Text("${m.steps.size} steps", color = Muted, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -1061,6 +1081,7 @@ private fun StepRow(
     onPickApp: () -> Unit,
     onPickSound: () -> Unit,
     onCaptureCursor: () -> Unit,
+    onCaptureCursorEnd: () -> Unit,
     onPickWindow: () -> Unit,
     onPickOutput: () -> Unit,
     onPickMacro: () -> Unit,
@@ -1084,13 +1105,13 @@ private fun StepRow(
                 overflow = TextOverflow.Ellipsis,
             )
             IconButton(onClick = { onMove(-1) }, enabled = index > 0, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.ArrowUpward, "Naik", tint = if (index > 0) Ink else Line, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.ArrowUpward, "Move up", tint = if (index > 0) Ink else Line, modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = { onMove(1) }, enabled = !last, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.ArrowDownward, "Turun", tint = if (!last) Ink else Line, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.ArrowDownward, "Move down", tint = if (!last) Ink else Line, modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.Delete, "Hapus langkah", tint = Danger, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Delete, "Delete step", tint = Danger, modifier = Modifier.size(18.dp))
             }
         }
         when (s.kind) {
@@ -1104,7 +1125,7 @@ private fun StepRow(
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(if (s.name.isBlank()) "Pilih aplikasi dari PC" else "Ganti aplikasi (${s.name})", color = Ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (s.name.isBlank()) "Select app from PC" else "Change app (${s.name})", color = Ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             "url" -> V2TextField(
                 value = s.v,
@@ -1119,12 +1140,12 @@ private fun StepRow(
                 V2TextField(
                     value = s.v,
                     onValueChange = { onChange(s.copy(v = it)) },
-                    placeholder = "Teks yang diketik (dukung {date}, {time}, {clipboard})",
+                    placeholder = "Text to type (supports {date}, {time}, {clipboard})",
                     bg = Surf2,
                     height = 44.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Pill("Tekan Enter otomatis", s.key == "enter", compact = true, unselectedBg = Surf2) {
+                Pill("Press Enter automatically", s.key == "enter", compact = true, unselectedBg = Surf2) {
                     onChange(s.copy(key = if (s.key == "enter") "" else "enter"))
                 }
             }
@@ -1134,7 +1155,7 @@ private fun StepRow(
                 V2TextField(
                     value = s.ms.toString(),
                     onValueChange = { t -> onChange(s.copy(ms = t.filter { it.isDigit() }.take(5).toIntOrNull()?.coerceIn(50, 15000) ?: 500)) },
-                    placeholder = "Durasi tahan (ms, 50–15000)",
+                    placeholder = "Hold duration (ms, 50–15000)",
                     bg = Surf2,
                     height = 42.dp,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1149,13 +1170,13 @@ private fun StepRow(
             "cmd" -> V2TextField(
                 value = s.v,
                 onValueChange = { onChange(s.copy(v = it)) },
-                placeholder = "Perintah CMD (mis. notepad, code .)",
+                placeholder = "CMD command (e.g. notepad, code .)",
                 bg = Surf2,
                 height = 44.dp,
                 modifier = Modifier.fillMaxWidth(),
             )
             "sys" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OptionDropdown(SYS_ACTIONS, s.v, "Pilih aksi sistem") { id ->
+                OptionDropdown(SYS_ACTIONS, s.v, "Select system action") { id ->
                     onChange(s.copy(v = id, ms = if (s.ms in 0..100) s.ms else 50))
                 }
                 if (s.v == "vol_set" || s.v == "bright_set") {
@@ -1189,7 +1210,7 @@ private fun StepRow(
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             Text(
-                                if (s.v.isBlank()) "Pilih file suara (maks 4 MB)" else "Ganti file (${s.name.ifBlank { "suara" }})",
+                                if (s.v.isBlank()) "Select sound file (max 4 MB)" else "Change file (${s.name.ifBlank { "sound" }})",
                                 color = Ink,
                                 fontSize = 14.sp,
                                 maxLines = 1,
@@ -1204,11 +1225,11 @@ private fun StepRow(
                                     .background(Accent)
                                     .clickable {
                                         Core.conn.playSoundTest(s.v, vol, s.name)
-                                        Core.toasts.tryEmit("Memutar ${s.name.ifBlank { "suara" }} di PC…")
+                                        Core.toasts.tryEmit("Playing ${s.name.ifBlank { "sound" }} on PC…")
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Default.PlayArrow, "Tes suara di PC", tint = Ink, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Default.PlayArrow, "Test sound on PC", tint = Ink, modifier = Modifier.size(22.dp))
                             }
                             Box(
                                 Modifier
@@ -1218,7 +1239,7 @@ private fun StepRow(
                                     .clickable { Core.conn.stopSounds() },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Default.Stop, "Stop suara", tint = Danger, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Default.Stop, "Stop sound", tint = Danger, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
@@ -1232,34 +1253,42 @@ private fun StepRow(
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        Pill("Tunggu suara selesai sebelum langkah berikut", s.opt == "wait", compact = true, unselectedBg = Surf2) {
+                        Pill("Wait for sound to finish before next step", s.opt == "wait", compact = true, unselectedBg = Surf2) {
                             onChange(s.copy(opt = if (s.opt == "wait") "" else "wait"))
                         }
                     } else {
-                        Text("MP3, WAV, M4A, AAC, FLAC, OGG (maks 4 MB).", color = Muted, fontSize = 12.sp)
+                        Text("MP3, WAV, M4A, AAC, FLAC, OGG (max 4 MB).", color = Muted, fontSize = 12.sp)
                     }
                 }
             }
             "delay" -> V2TextField(
                 value = s.ms.toString(),
                 onValueChange = { t -> onChange(s.copy(ms = t.filter { it.isDigit() }.take(5).toIntOrNull()?.coerceAtMost(60000) ?: 0)) },
-                placeholder = "Jeda (milidetik)",
+                placeholder = "Delay (milliseconds)",
                 bg = Surf2,
                 height = 44.dp,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
             "mouse" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OptionDropdown(MOUSE_ACTIONS, s.opt.ifBlank { "click" }, "Pilih aksi mouse") { act ->
-                    onChange(s.copy(opt = act, ms = if (act == "scroll" && s.ms == 0) -3 else s.ms))
-                }
-                val useCurrentPos = s.x < 0
-                if (s.opt != "move") {
-                    Pill("Di posisi kursor saat ini", useCurrentPos, compact = true, unselectedBg = Surf2) {
-                        onChange(if (useCurrentPos) s.copy(x = 500, y = 500) else s.copy(x = -1, y = -1))
+                OptionDropdown(MOUSE_ACTIONS, s.opt.ifBlank { "click" }, "Select mouse action") { act ->
+                    val next = when (act) {
+                        "scroll" -> s.copy(opt = act, ms = if (s.ms == 0 || s.ms > 25) -3 else s.ms)
+                        "drag" -> s.copy(
+                            opt = act,
+                            x = if (s.x < 0) 300 else s.x,
+                            y = if (s.y < 0) 500 else s.y,
+                            x2 = if (s.x2 == 0 && s.y2 == 0) 700 else s.x2,
+                            y2 = if (s.x2 == 0 && s.y2 == 0) 500 else s.y2,
+                            ms = if (s.ms in 50..10000) s.ms else 400,
+                        )
+                        "move" -> s.copy(opt = act, x = if (s.x < 0) 500 else s.x, y = if (s.y < 0) 500 else s.y)
+                        else -> s.copy(opt = act)
                     }
+                    onChange(next)
                 }
-                if (!useCurrentPos) {
+                if (s.opt == "drag") {
+                    Text("Start Point", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         V2TextField(
                             value = (s.x / 10).coerceIn(0, 100).toString(),
@@ -1267,7 +1296,7 @@ private fun StepRow(
                                 val pct = t.filter { it.isDigit() }.take(3).toIntOrNull()?.coerceIn(0, 100) ?: 0
                                 onChange(s.copy(x = pct * 10))
                             },
-                            placeholder = "X %",
+                            placeholder = "X1 %",
                             bg = Surf2,
                             height = 42.dp,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1279,7 +1308,7 @@ private fun StepRow(
                                 val pct = t.filter { it.isDigit() }.take(3).toIntOrNull()?.coerceIn(0, 100) ?: 0
                                 onChange(s.copy(y = pct * 10))
                             },
-                            placeholder = "Y %",
+                            placeholder = "Y1 %",
                             bg = Surf2,
                             height = 42.dp,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1295,33 +1324,138 @@ private fun StepRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(Icons.Default.MyLocation, "Ambil kursor PC", tint = Ink, modifier = Modifier.size(16.dp))
-                            Text("Ambil", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.MyLocation, "Pick start cursor", tint = Ink, modifier = Modifier.size(16.dp))
+                            Text("Pick", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                }
-                if (s.opt == "scroll") {
-                    val notches = s.ms.coerceIn(-20, 20)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (notches >= 0) "Naik +$notches" else "Turun $notches", color = Muted, fontSize = 12.5.sp, modifier = Modifier.width(68.dp))
-                        CleanSlider(
-                            value = notches.toFloat(),
-                            onValueChange = { onChange(s.copy(ms = it.toInt())) },
-                            valueRange = -20f..20f,
+                    Text("End Point", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        V2TextField(
+                            value = (s.x2 / 10).coerceIn(0, 100).toString(),
+                            onValueChange = { t ->
+                                val pct = t.filter { it.isDigit() }.take(3).toIntOrNull()?.coerceIn(0, 100) ?: 0
+                                onChange(s.copy(x2 = pct * 10))
+                            },
+                            placeholder = "X2 %",
+                            bg = Surf2,
+                            height = 42.dp,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                         )
+                        V2TextField(
+                            value = (s.y2 / 10).coerceIn(0, 100).toString(),
+                            onValueChange = { t ->
+                                val pct = t.filter { it.isDigit() }.take(3).toIntOrNull()?.coerceIn(0, 100) ?: 0
+                                onChange(s.copy(y2 = pct * 10))
+                            },
+                            placeholder = "Y2 %",
+                            bg = Surf2,
+                            height = 42.dp,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(
+                            Modifier
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Accent)
+                                .clickable(onClick = onCaptureCursorEnd)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Icons.Default.MyLocation, "Pick end cursor", tint = Ink, modifier = Modifier.size(16.dp))
+                            Text("Pick", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    V2TextField(
+                        value = if (s.ms <= 0) "" else s.ms.toString(),
+                        onValueChange = { t ->
+                            val d = t.filter { it.isDigit() }.take(5).toIntOrNull()?.coerceAtMost(10000) ?: 0
+                            onChange(s.copy(ms = d))
+                        },
+                        placeholder = "Drag duration (ms, default 400)",
+                        bg = Surf2,
+                        height = 42.dp,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(200 to "200ms", 400 to "400ms", 700 to "700ms", 1200 to "1.2s").forEach { (msVal, lbl) ->
+                            Pill(lbl, s.ms == msVal, compact = true, unselectedBg = Surf2) { onChange(s.copy(ms = msVal)) }
+                        }
+                    }
+                } else {
+                    val useCurrentPos = s.x < 0
+                    if (s.opt != "move") {
+                        Pill("At current cursor position", useCurrentPos, compact = true, unselectedBg = Surf2) {
+                            onChange(if (useCurrentPos) s.copy(x = 500, y = 500) else s.copy(x = -1, y = -1))
+                        }
+                    }
+                    if (!useCurrentPos) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            V2TextField(
+                                value = (s.x / 10).coerceIn(0, 100).toString(),
+                                onValueChange = { t ->
+                                    val pct = t.filter { it.isDigit() }.take(3).toIntOrNull()?.coerceIn(0, 100) ?: 0
+                                    onChange(s.copy(x = pct * 10))
+                                },
+                                placeholder = "X %",
+                                bg = Surf2,
+                                height = 42.dp,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                            V2TextField(
+                                value = (s.y / 10).coerceIn(0, 100).toString(),
+                                onValueChange = { t ->
+                                    val pct = t.filter { it.isDigit() }.take(3).toIntOrNull()?.coerceIn(0, 100) ?: 0
+                                    onChange(s.copy(y = pct * 10))
+                                },
+                                placeholder = "Y %",
+                                bg = Surf2,
+                                height = 42.dp,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(
+                                Modifier
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Accent)
+                                    .clickable(onClick = onCaptureCursor)
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Default.MyLocation, "Pick PC cursor", tint = Ink, modifier = Modifier.size(16.dp))
+                                Text("Pick", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    if (s.opt == "scroll") {
+                        val notches = s.ms.coerceIn(-20, 20)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (notches >= 0) "Up +$notches" else "Down $notches", color = Muted, fontSize = 12.5.sp, modifier = Modifier.width(68.dp))
+                            CleanSlider(
+                                value = notches.toFloat(),
+                                onValueChange = { onChange(s.copy(ms = it.toInt())) },
+                                valueRange = -20f..20f,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
             "window" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OptionDropdown(WINDOW_ACTIONS, s.opt.ifBlank { "focus" }, "Pilih aksi jendela") { act ->
+                OptionDropdown(WINDOW_ACTIONS, s.opt.ifBlank { "focus" }, "Select window action") { act ->
                     onChange(s.copy(opt = act))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     V2TextField(
                         value = s.v,
                         onValueChange = { onChange(s.copy(v = it)) },
-                        placeholder = if (s.opt == "kill") "Nama proses (mis. chrome, spotify)" else "Kosong = jendela aktif, atau nama app",
+                        placeholder = if (s.opt == "kill") "Process name (e.g. chrome, spotify)" else "Empty = active window, or app name",
                         bg = Surf2,
                         height = 44.dp,
                         modifier = Modifier.weight(1f),
@@ -1335,12 +1469,12 @@ private fun StepRow(
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Pilih", color = AccentTint, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Pick", color = AccentTint, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
             "wait" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OptionDropdown(WAIT_ACTIONS, s.opt.ifBlank { "win_open" }, "Pilih kondisi tunggu") { act ->
+                OptionDropdown(WAIT_ACTIONS, s.opt.ifBlank { "win_open" }, "Select wait condition") { act ->
                     onChange(s.copy(opt = act, ms = if (s.ms < 1000) 15000 else s.ms))
                 }
                 if (s.opt != "sound_done") {
@@ -1348,7 +1482,7 @@ private fun StepRow(
                         V2TextField(
                             value = s.v,
                             onValueChange = { onChange(s.copy(v = it)) },
-                            placeholder = "Nama proses / judul jendela (mis. code)",
+                            placeholder = "Process name / window title (e.g. code)",
                             bg = Surf2,
                             height = 44.dp,
                             modifier = Modifier.weight(1f),
@@ -1362,14 +1496,14 @@ private fun StepRow(
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("Pilih", color = AccentTint, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Pick", color = AccentTint, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
                 V2TextField(
                     value = s.ms.toString(),
                     onValueChange = { t -> onChange(s.copy(ms = t.filter { it.isDigit() }.take(6).toIntOrNull()?.coerceIn(500, 120000) ?: 15000)) },
-                    placeholder = "Batas tunggu maks (ms, mis. 15000)",
+                    placeholder = "Max timeout (ms, e.g. 15000)",
                     bg = Surf2,
                     height = 42.dp,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1377,7 +1511,7 @@ private fun StepRow(
                 )
             }
             "audio" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OptionDropdown(AUDIO_ACTIONS, s.opt.ifBlank { "output" }, "Pilih aksi audio") { act ->
+                OptionDropdown(AUDIO_ACTIONS, s.opt.ifBlank { "output" }, "Select audio action") { act ->
                     onChange(s.copy(opt = act, ms = if (act == "vol_up" || act == "vol_down") 10 else if (s.ms in 0..100) s.ms else 50))
                 }
                 when (s.opt) {
@@ -1392,7 +1526,7 @@ private fun StepRow(
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
-                            if (s.name.isBlank() && s.v.isBlank()) "Pilih perangkat output audio PC" else s.name.ifBlank { s.v },
+                            if (s.name.isBlank() && s.v.isBlank()) "Select PC audio output device" else s.name.ifBlank { s.v },
                             color = Ink,
                             fontSize = 14.sp,
                             maxLines = 1,
@@ -1403,7 +1537,7 @@ private fun StepRow(
                         V2TextField(
                             value = s.v,
                             onValueChange = { onChange(s.copy(v = it)) },
-                            placeholder = "Nama aplikasi (mis. Spotify, Discord, Chrome)",
+                            placeholder = "App name (e.g. Spotify, Discord, Chrome)",
                             bg = Surf2,
                             height = 44.dp,
                             modifier = Modifier.fillMaxWidth(),
@@ -1435,13 +1569,13 @@ private fun StepRow(
                 }
             }
             "clipboard" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OptionDropdown(CLIPBOARD_ACTIONS, s.opt.ifBlank { "paste" }, "Pilih mode clipboard") { act ->
+                OptionDropdown(CLIPBOARD_ACTIONS, s.opt.ifBlank { "paste" }, "Select clipboard mode") { act ->
                     onChange(s.copy(opt = act))
                 }
                 V2TextField(
                     value = s.v,
                     onValueChange = { onChange(s.copy(v = it)) },
-                    placeholder = "Teks untuk disalin / ditempel instan…",
+                    placeholder = "Text to copy / instant-paste…",
                     bg = Surf2,
                     height = 44.dp,
                     modifier = Modifier.fillMaxWidth(),
@@ -1449,7 +1583,7 @@ private fun StepRow(
             }
             "template" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 V2SegmentedControl(
-                    options = listOf("Ketik", "Tempel instan"),
+                    options = listOf("Type", "Instant Paste"),
                     selectedIndex = if (s.opt == "paste") 1 else 0,
                     onSelect = { idx -> onChange(s.copy(opt = if (idx == 1) "paste" else "type")) },
                     height = 36.dp,
@@ -1460,7 +1594,7 @@ private fun StepRow(
                 V2TextField(
                     value = s.v,
                     onValueChange = { onChange(s.copy(v = it)) },
-                    placeholder = "Contoh: Laporan {date} {time}",
+                    placeholder = "e.g. Report {date} {time}",
                     bg = Surf2,
                     height = 44.dp,
                     modifier = Modifier.fillMaxWidth(),
@@ -1472,18 +1606,18 @@ private fun StepRow(
                         }
                     }
                 }
-                Pill("Tekan Enter otomatis", s.key == "enter", compact = true, unselectedBg = Surf2) {
+                Pill("Press Enter automatically", s.key == "enter", compact = true, unselectedBg = Surf2) {
                     onChange(s.copy(key = if (s.key == "enter") "" else "enter"))
                 }
             }
             "file" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OptionDropdown(FILE_ACTIONS, s.opt.ifBlank { "open" }, "Pilih aksi file/skrip") { act ->
+                OptionDropdown(FILE_ACTIONS, s.opt.ifBlank { "open" }, "Select file/script action") { act ->
                     onChange(s.copy(opt = act))
                 }
                 V2TextField(
                     value = s.v,
                     onValueChange = { onChange(s.copy(v = it)) },
-                    placeholder = if (s.opt.startsWith("ps")) "Perintah / path skrip PowerShell…" else "C:\\Folder\\file.pdf",
+                    placeholder = if (s.opt.startsWith("ps")) "PowerShell command / script path…" else "C:\\Folder\\file.pdf",
                     bg = Surf2,
                     height = 44.dp,
                     modifier = Modifier.fillMaxWidth(),
@@ -1500,7 +1634,7 @@ private fun StepRow(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    if (s.name.isBlank()) "Pilih macro yang akan dipanggil" else "Macro: ${s.name}",
+                    if (s.name.isBlank()) "Select macro to run" else "Macro: ${s.name}",
                     color = Ink,
                     fontSize = 14.sp,
                     maxLines = 1,
@@ -1522,7 +1656,7 @@ private fun StepRow(
                 V2TextField(
                     value = s.v,
                     onValueChange = { onChange(s.copy(v = it)) },
-                    placeholder = "https://alamat-webhook-atau-smarthome…",
+                    placeholder = "https://webhook-or-smarthome-url…",
                     bg = Surf2,
                     height = 44.dp,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -1532,7 +1666,7 @@ private fun StepRow(
                     V2TextField(
                         value = s.key,
                         onValueChange = { onChange(s.copy(key = it)) },
-                        placeholder = "Body JSON / teks (opsional)",
+                        placeholder = "JSON / text body (optional)",
                         bg = Surf2,
                         height = 42.dp,
                         modifier = Modifier.fillMaxWidth(),
@@ -1541,7 +1675,7 @@ private fun StepRow(
                 V2TextField(
                     value = s.name,
                     onValueChange = { onChange(s.copy(name = it)) },
-                    placeholder = "Header opsional (mis. Authorization: Bearer xxx)",
+                    placeholder = "Optional header (e.g. Authorization: Bearer xxx)",
                     bg = Surf2,
                     height = 42.dp,
                     modifier = Modifier.fillMaxWidth(),
@@ -1581,7 +1715,7 @@ fun HotkeyEditor(mods: List<String>, key: String, onChange: (List<String>, Strin
             V2TextField(
                 value = key,
                 onValueChange = { onChange(mods, it.take(12)) },
-                placeholder = "Tombol (A-Z, 0-9, simbol)",
+                placeholder = "Key (A-Z, 0-9, symbol)",
                 bg = Surf2,
                 height = 44.dp,
                 modifier = Modifier.weight(1f),
@@ -1596,7 +1730,7 @@ fun HotkeyEditor(mods: List<String>, key: String, onChange: (List<String>, Strin
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Khusus", color = AccentTint, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Special", color = AccentTint, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 }
                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                     SPECIAL_KEYS.forEach { k ->
@@ -1606,7 +1740,7 @@ fun HotkeyEditor(mods: List<String>, key: String, onChange: (List<String>, Strin
             }
         }
         if (key.isNotEmpty() && canonicalKey(key) == null) {
-            Text("Tombol tidak dikenal. Pakai satu huruf, angka, simbol, atau pilih \"Khusus\".", color = Danger, fontSize = 12.sp)
+            Text("Unknown key. Use a letter, number, symbol, or pick \"Special\".", color = Danger, fontSize = 12.sp)
         }
     }
 }
@@ -1623,17 +1757,17 @@ fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (() -> Un
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(if (initial == null) "Hotkey baru" else "Ubah hotkey", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(if (initial == null) "New Hotkey" else "Edit Hotkey", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             V2TextField(
                 value = title,
                 onValueChange = { title = it.take(24) },
-                placeholder = "Nama tombol",
+                placeholder = "Button label",
                 bg = Surf,
                 modifier = Modifier.fillMaxWidth(),
             )
             HotkeyEditor(mods, key) { m, k -> mods = m; key = k }
             if (ck != null) {
-                Text("Akan menekan: ${comboText(mods, ck)}", color = AccentTint, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("Will press: ${comboText(mods, ck)}", color = AccentTint, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
@@ -1645,7 +1779,7 @@ fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (() -> Un
                         .clickable(onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Batal", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Cancel", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Box(
                     Modifier
@@ -1659,7 +1793,7 @@ fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (() -> Un
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Simpan", color = if (ck != null) Ink else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Save", color = if (ck != null) Ink else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             if (onDelete != null) {
@@ -1672,7 +1806,7 @@ fun HotkeyDialog(initial: Hotkey?, onSave: (Hotkey) -> Unit, onDelete: (() -> Un
                         .clickable(onClick = onDelete),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Hapus hotkey", color = Danger, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Delete Hotkey", color = Danger, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

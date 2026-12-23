@@ -173,7 +173,7 @@ fun App() {
 private data class NavItem(val label: String, val icon: ImageVector)
 
 private val NAV = listOf(
-    NavItem("Musik", Icons.Default.MusicNote),
+    NavItem("Music", Icons.Default.MusicNote),
     NavItem("Launcher", Icons.Default.Apps),
     NavItem("Shortcut", Icons.Default.Bolt),
     NavItem("Pad", Icons.Default.TouchApp),
@@ -374,7 +374,7 @@ private fun ScreenMonitorView(
                                 modifier = Modifier.size(22.dp),
                             )
                             Text(
-                                if (connState is Conn.Online) "Memuat layar…" else "Menunggu PC…",
+                                if (connState is Conn.Online) "Loading screen…" else "Waiting for PC…",
                                 color = Muted,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -387,7 +387,7 @@ private fun ScreenMonitorView(
                 if (f != null) {
                     Image(
                         bitmap = f.image,
-                        contentDescription = "Layar PC",
+                        contentDescription = "PC Screen",
                         contentScale = ContentScale.FillBounds,
                         filterQuality = if (scale > 1.02f) FilterQuality.Medium else FilterQuality.Low,
                         modifier = Modifier
@@ -410,7 +410,7 @@ private fun ScreenMonitorView(
                             modifier = Modifier.size(22.dp),
                         )
                         Text(
-                            if (connState is Conn.Online) "Memuat layar…" else "Menunggu PC…",
+                            if (connState is Conn.Online) "Loading screen…" else "Waiting for PC…",
                             color = Muted,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -706,7 +706,7 @@ private fun ScreenMonitorView(
                     ) {
                         Icon(
                             Icons.Default.Tune,
-                            contentDescription = "Tampilkan kontrol",
+                            contentDescription = "Show controls",
                             tint = Ink,
                             modifier = Modifier.size(18.dp),
                         )
@@ -746,7 +746,7 @@ private fun ScreenMonitorView(
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     directTouch = !directTouch
                                     hudTick++
-                                    Core.toasts.tryEmit(if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad")
+                                    Core.toasts.tryEmit(if (directTouch) "Direct Touch Mode" else "Trackpad Mode")
                                 }
                                 .padding(horizontal = pillPad),
                             verticalAlignment = Alignment.CenterVertically,
@@ -754,15 +754,15 @@ private fun ScreenMonitorView(
                         ) {
                             Icon(
                                 Icons.Default.TouchApp,
-                                contentDescription = if (directTouch) "Mode Sentuh Langsung" else "Mode Trackpad",
+                                contentDescription = if (directTouch) "Direct Touch Mode" else "Trackpad Mode",
                                 tint = Ink,
                                 modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
                             )
                             Text(
                                 if (landscape) {
-                                    if (directTouch) "Mode: Sentuh" else "Mode: Pad"
+                                    if (directTouch) "Mode: Touch" else "Mode: Pad"
                                 } else {
-                                    if (directTouch) "Sentuh" else "Pad"
+                                    if (directTouch) "Touch" else "Pad"
                                 },
                                 color = Ink,
                                 fontSize = pillFs,
@@ -835,7 +835,7 @@ private fun ScreenMonitorView(
                             ) {
                                 Icon(
                                     Icons.Default.ScreenRotation,
-                                    contentDescription = if (fsPortrait) "Putar ke Landscape" else "Putar ke Portrait",
+                                    contentDescription = if (fsPortrait) "Rotate to Landscape" else "Rotate to Portrait",
                                     tint = Ink,
                                     modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
                                 )
@@ -855,7 +855,7 @@ private fun ScreenMonitorView(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "Keluar",
+                                "Exit",
                                 color = Danger,
                                 fontSize = pillFs,
                                 fontWeight = FontWeight.SemiBold,
@@ -905,7 +905,7 @@ private fun ScreenMonitorView(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            if (connState is Conn.Online) "Menyambung…" else "Terputus",
+                            if (connState is Conn.Online) "Connecting…" else "Disconnected",
                             color = Muted,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -957,7 +957,7 @@ private fun ScreenMonitorView(
                         ) {
                             Icon(
                                 Icons.Default.Fullscreen,
-                                contentDescription = "Layar penuh",
+                                contentDescription = "Fullscreen",
                                 tint = Ink,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -975,7 +975,7 @@ private fun ScreenMonitorView(
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
                         Text(
-                            if (connState is Conn.Online) "Menyambung…" else "Terputus",
+                            if (connState is Conn.Online) "Connecting…" else "Disconnected",
                             color = Muted,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -1541,11 +1541,11 @@ private fun TopBar(
                     .clickable(interactionSource = reconnInt, indication = LocalIndication.current) {
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         Core.conn.reconnectNow()
-                        Core.toasts.tryEmit("Menghubungkan ulang…")
+                        Core.toasts.tryEmit("Reconnecting…")
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.Refresh, "Hubungkan ulang", tint = Danger, modifier = Modifier.size(btnIcon))
+                Icon(Icons.Default.Refresh, "Reconnect", tint = Danger, modifier = Modifier.size(btnIcon))
             }
         }
         if (Core.tab.intValue != 1 && (macroProg.running || soundProg.playing)) {
@@ -1562,15 +1562,15 @@ private fun TopBar(
                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (macroProg.running) {
                             Core.conn.macroCancel()
-                            Core.toasts.tryEmit("Macro dihentikan")
+                            Core.toasts.tryEmit("Macro stopped")
                         } else {
                             Core.conn.stopSounds()
-                            Core.toasts.tryEmit("Suara dihentikan")
+                            Core.toasts.tryEmit("Sound stopped")
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.Stop, "Hentikan macro/suara", tint = Danger, modifier = Modifier.size(btnIcon))
+                Icon(Icons.Default.Stop, "Stop macro/sound", tint = Danger, modifier = Modifier.size(btnIcon))
             }
         }
         // Speaker HP (lingkaran borderless, #0A6CDB saat aktif)
@@ -1586,18 +1586,18 @@ private fun TopBar(
                 .clickable(interactionSource = spkInt, indication = LocalIndication.current) {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (!phoneSpk && !online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                        Core.toasts.tryEmit("Not connected to PC")
                     } else {
                         val turningOn = !phoneSpk
                         Core.conn.togglePhoneSpeaker()
-                        Core.toasts.tryEmit(if (turningOn) "Speaker HP aktif" else "Speaker HP dimatikan")
+                        Core.toasts.tryEmit(if (turningOn) "Phone speaker enabled" else "Phone speaker disabled")
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Default.SpeakerPhone,
-                contentDescription = if (phoneSpk) "Matikan Speaker HP" else "Aktifkan Speaker HP",
+                contentDescription = if (phoneSpk) "Disable Phone Speaker" else "Enable Phone Speaker",
                 tint = if (phoneSpk || online) Ink else Muted,
                 modifier = Modifier.size(btnIcon),
             )
@@ -1625,7 +1625,7 @@ private fun TopBar(
                 .clickable(interactionSource = scrInt, indication = LocalIndication.current) {
                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (!screenOn && !online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                        Core.toasts.tryEmit("Not connected to PC")
                     } else {
                         Core.conn.toggleScreenStream()
                     }
@@ -1634,7 +1634,7 @@ private fun TopBar(
         ) {
             Icon(
                 Icons.Default.DesktopWindows,
-                contentDescription = if (screenOn) "Tutup layar PC" else "Tampilkan layar PC",
+                contentDescription = if (screenOn) "Hide PC screen" else "Show PC screen",
                 tint = if (screenOn || online) Ink else Muted,
                 modifier = Modifier.size(btnIcon),
             )
@@ -1655,7 +1655,7 @@ private fun TopBar(
         ) {
             Icon(
                 Icons.Default.Settings,
-                contentDescription = "Pengaturan",
+                contentDescription = "Settings",
                 tint = Ink,
                 modifier = Modifier.size(btnIcon),
             )

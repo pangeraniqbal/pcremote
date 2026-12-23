@@ -160,11 +160,11 @@ fun QrScannerScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Izin Kamera Diperlukan", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Camera Permission Required", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (permAsked) "Aktifkan izin kamera untuk memindai kode QR dari AllDeck Windows."
-                    else "Meminta izin kamera…",
+                    if (permAsked) "Enable camera permission to scan the QR code from AllDeck Windows."
+                    else "Requesting camera permission…",
                     color = Muted,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
@@ -183,7 +183,7 @@ fun QrScannerScreen(
                             .clickable(onClick = onClose),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Kembali", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Back", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Box(
                         Modifier
@@ -194,7 +194,7 @@ fun QrScannerScreen(
                             .clickable { permLauncher.launch(Manifest.permission.CAMERA) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Izinkan Kamera", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Allow Camera", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -295,7 +295,7 @@ private fun QrCameraPreview(
                     camera = cam
                     hasFlash = cam.cameraInfo.hasFlashUnit()
                 }.onFailure {
-                    camErr = "Kamera tidak dapat dibuka: ${it.message ?: "error"}"
+                    camErr = "Unable to open camera: ${it.message ?: "error"}"
                 }
             },
             ContextCompat.getMainExecutor(ctx),
@@ -357,12 +357,12 @@ private fun QrCameraPreview(
         ) {
             V2IconCircleBtn(
                 icon = Icons.Default.ArrowBack,
-                contentDescription = "Kembali",
+                contentDescription = "Back",
                 onClick = onClose,
                 size = 44.dp,
             )
             Text(
-                "Pindai QR PC",
+                "Scan PC QR",
                 color = Ink,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
@@ -371,7 +371,7 @@ private fun QrCameraPreview(
             if (hasFlash) {
                 V2IconCircleBtn(
                     icon = if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                    contentDescription = "Lampu flash",
+                    contentDescription = "Flashlight",
                     active = torchOn,
                     onClick = {
                         torchOn = !torchOn
@@ -396,13 +396,13 @@ private fun QrCameraPreview(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        "Arahkan kamera ke QR di layar PC",
+                        "Point camera at QR on PC screen",
                         color = Ink,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        camErr ?: "Di Windows: tekan \"Tampilkan QR\"",
+                        camErr ?: "On Windows: click \"Show QR\"",
                         color = if (camErr != null) Danger else Muted,
                         fontSize = 13.5.sp,
                     )
@@ -416,7 +416,7 @@ private fun QrCameraPreview(
                             .clickable(onClick = onManualPin),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Masukkan PIN manual", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Enter PIN manually", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -429,7 +429,7 @@ private fun QrCameraPreview(
                 viewfinder(Modifier.size(272.dp))
                 Spacer(Modifier.height(24.dp))
                 Text(
-                    "Arahkan kamera ke QR di layar PC",
+                    "Point camera at QR on PC screen",
                     color = Ink,
                     fontSize = 16.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -437,7 +437,7 @@ private fun QrCameraPreview(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    camErr ?: "Di Windows: tekan \"Tampilkan QR\"",
+                    camErr ?: "On Windows: click \"Show QR\"",
                     color = if (camErr != null) Danger else Muted,
                     fontSize = 13.5.sp,
                     textAlign = TextAlign.Center,
@@ -454,7 +454,7 @@ private fun QrCameraPreview(
                     .clickable(onClick = onManualPin),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Masukkan PIN manual", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Enter PIN manually", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

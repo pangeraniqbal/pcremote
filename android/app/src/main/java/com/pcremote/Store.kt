@@ -34,12 +34,13 @@ private fun objs(s: String?): List<JSONObject> = try {
 fun Step.toJson(): JSONObject = JSONObject()
     .put("k", kind).put("v", v).put("name", name)
     .put("mods", JSONArray(mods)).put("key", key).put("ms", ms)
-    .put("opt", opt).put("x", x).put("y", y)
+    .put("opt", opt).put("x", x).put("y", y).put("x2", x2).put("y2", y2)
 
 private fun JSONObject.toStep() = Step(
     kind = optString("k"), v = optString("v"), name = optString("name"),
     mods = strList(optJSONArray("mods")), key = optString("key"), ms = optInt("ms", 1000),
     opt = optString("opt"), x = optInt("x", 0), y = optInt("y", 0),
+    x2 = optInt("x2", 0), y2 = optInt("y2", 0),
 )
 
 data class ImportedSound(val id: String, val name: String, val ext: String)
@@ -328,7 +329,7 @@ class Store(private val ctx: Context) {
     suspend fun importSoundUri(uri: Uri): Result<ImportedSound> = withContext(Dispatchers.IO) {
         runCatching {
             val cr = ctx.contentResolver
-            var displayName = "suara.mp3"
+            var displayName = "sound.mp3"
             cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -340,14 +341,14 @@ class Store(private val ctx: Context) {
             val mimeExt = cr.getType(uri)?.substringAfterLast('/')?.substringBefore(';')
             val ext = cleanExt(rawExt ?: mimeExt)
             val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("Tidak bisa membaca file suara")
-            if (bytes.isEmpty()) error("File suara kosong")
-            if (bytes.size > MAX_SOUND_BYTES) error("Ukuran file maksimal 4 MB")
+                ?: error("Cannot read sound file")
+            if (bytes.isEmpty()) error("Sound file is empty")
+            if (bytes.size > MAX_SOUND_BYTES) error("Maximum file size is 4 MB")
 
             val id = "snd_" + UUID.randomUUID().toString().replace("-", "").take(12)
             File(soundsDir(), "$id.$ext").writeBytes(bytes)
             val cleanName = if (dot > 0) displayName.substring(0, dot) else displayName
-            ImportedSound(id, cleanName.take(36).ifBlank { "Suara" }, ext)
+            ImportedSound(id, cleanName.take(36).ifBlank { "Sound" }, ext)
         }
     }
 
@@ -464,7 +465,7 @@ class Store(private val ctx: Context) {
             val fmt = o.optString("format")
             val validFmt = fmt == "alldeck-backup" || fmt == "pcremote-backup" ||
                 o.has("apps") || o.has("macros") || o.has("hotkeys")
-            if (!validFmt) error("Format file backup tidak dikenal")
+            if (!validFmt) error("Unrecognized backup file format")
 
             val newApps = o.optJSONArray("apps")?.let { a ->
                 (0 until a.length()).mapNotNull { i ->

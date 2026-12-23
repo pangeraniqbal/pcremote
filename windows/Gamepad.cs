@@ -7,7 +7,7 @@ using Nefarius.ViGEm.Client.Targets.Xbox360;
 namespace PCRemote;
 
 /// <summary>
-/// Mesin Mode Gamepad hybrid otomatis (v25.2):
+/// Mesin Mode Gamepad hybrid otomatis (v25.3):
 /// 1. Jika driver ViGEmBus terpasang -> memunculkan controller Xbox 360 (XInput) asli + umpan balik getar (Rumble) real-time.
 ///    Menggunakan ViGEmClient singleton tahan-reopen (anti gagal di .NET 8 single-file), mendaftarkan Rumble aman pasca-Connect,
 ///    dan memverifikasi slot XInput secara langsung agar langsung terdeteksi oleh Roblox, Steam, dan semua game PC.
@@ -205,7 +205,7 @@ sealed class GamepadManager : IDisposable
                         isXbox = true;
                         active = true;
                         string note = slot < 0
-                            ? "Controller Xbox 360 tersambung, menunggu Windows menyelesaikan driver (tunggu 2 dtk lalu tekan tombol)."
+                            ? "Xbox 360 controller connected, waiting for Windows driver setup (wait 2s then press a button)."
                             : "";
                         return (true, "xbox", slot, note);
                     }
@@ -225,7 +225,7 @@ sealed class GamepadManager : IDisposable
                 active = true;
                 StartKbLookLoopLocked();
                 string detail = string.IsNullOrWhiteSpace(lastErr) ? "" : $" ({lastErr})";
-                return (true, "kb", -1, $"Xbox 360 gagal aktif{detail} — memakai mode KB/Mouse.");
+                return (true, "kb", -1, $"Xbox 360 failed to activate{detail} — using KB/Mouse mode.");
             }
 
             isXbox = false;
@@ -233,7 +233,7 @@ sealed class GamepadManager : IDisposable
             active = true;
             StartKbLookLoopLocked();
             string warn = preferXbox
-                ? "Driver ViGEmBus belum terpasang — memakai mode KB/Mouse. Pasang driver di AllDeck Windows untuk Xbox 360 asli + getar."
+                ? "ViGEmBus driver is not installed — using KB/Mouse mode. Install the driver in AllDeck Windows for native Xbox 360 + rumble."
                 : "";
             return (true, "kb", -1, warn);
         }

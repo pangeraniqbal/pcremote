@@ -73,6 +73,8 @@ data class Step(
     val opt: String = "",
     val x: Int = 0,
     val y: Int = 0,
+    val x2: Int = 0,
+    val y2: Int = 0,
 )
 data class Macro(
     val id: String,
@@ -162,9 +164,9 @@ sealed interface PairResult {
  * - REALTIME: latensi serendah mungkin — ideal untuk Wi-Fi 5 GHz sepi atau koneksi kabel USB/ADB.
  */
 enum class StreamMode(val key: String, val label: String) {
-    AUTO("auto", "Otomatis"),
-    SMOOTH("smooth", "Mulus"),
-    BALANCED("balanced", "Seimbang"),
+    AUTO("auto", "Auto"),
+    SMOOTH("smooth", "Smooth"),
+    BALANCED("balanced", "Balanced"),
     REALTIME("realtime", "Realtime");
 
     companion object {

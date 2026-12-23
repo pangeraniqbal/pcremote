@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @Composable
 fun isLandscape(): Boolean = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -685,7 +686,7 @@ fun V2AlertDialog(
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    cancelLabel: String = "Batal",
+    cancelLabel: String = "Cancel",
     confirmColor: Color = DangerFill,
 ) {
     val hf = LocalHapticFeedback.current
@@ -923,9 +924,10 @@ fun Header(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * Slider pil V2 bergaya iOS:
+ * Slider pil V2 bergaya iOS (scroll-safe):
  * - Track abu #3A3A3C, fill aktif biru #0A6CDB, sudut penuh (CircleShape), tanpa tonjolan thumb.
- * - Area sentuh tetap lega (28dp normal / 22dp slim) untuk geser presisi 120Hz.
+ * - Mengabaikan geseran vertikal (verticalScroll) & fling-stop sehingga tidak pernah berubah tanpa sengaja saat scroll halaman.
+ * - Hanya berubah saat drag horizontal yang jelas atau ketuk cepat bersih (< 280 ms tanpa gerakan vertikal).
  */
 @Composable
 fun CleanSlider(
@@ -957,27 +959,64 @@ fun CleanSlider(
             .onSizeChanged { widthPx = it.width }
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
+                val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    val startPos = down.position
+                    val downTime = down.uptimeMillis
+                    var committed = false
+                    var cancelledByVertical = false
                     fun emitAt(x: Float) {
                         val usable = widthPx.toFloat().coerceAtLeast(1f)
                         val f = (x / usable).coerceIn(0f, 1f)
                         latestOnChange.value(valueRange.start + f * span)
                     }
-                    down.consume()
-                    dragging = true
-                    emitAt(down.position.x)
                     try {
                         while (true) {
                             val ev = awaitPointerEvent()
                             val p = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!p.pressed) break
-                            p.consume()
-                            emitAt(p.position.x)
+                            if (!p.pressed) {
+                                // Ketuk cepat bersih (bukan scroll vertikal & bukan fling-stop)
+                                if (!committed && !cancelledByVertical && !p.isConsumed) {
+                                    val dx = abs(p.position.x - startPos.x)
+                                    val dy = abs(p.position.y - startPos.y)
+                                    val elapsed = p.uptimeMillis - downTime
+                                    if (dx < slop * 0.6f && dy < slop * 0.6f && elapsed < 240L) {
+                                        p.consume()
+                                        emitAt(p.position.x)
+                                        latestOnFinished.value?.invoke()
+                                    }
+                                }
+                                break
+                            }
+                            if (!committed) {
+                                if (p.isConsumed) {
+                                    cancelledByVertical = true
+                                    break
+                                }
+                                val dx = abs(p.position.x - startPos.x)
+                                val dy = abs(p.position.y - startPos.y)
+                                if (dy > slop * 0.75f && dy > dx) {
+                                    // Gerakan scroll vertikal -> biarkan tidak dikonsumsi untuk parent scroll
+                                    cancelledByVertical = true
+                                    break
+                                }
+                                if (dx > slop && dx > dy * 1.25f) {
+                                    committed = true
+                                    dragging = true
+                                    p.consume()
+                                    emitAt(p.position.x)
+                                }
+                            } else {
+                                p.consume()
+                                emitAt(p.position.x)
+                            }
                         }
                     } finally {
-                        dragging = false
-                        latestOnFinished.value?.invoke()
+                        if (committed) {
+                            dragging = false
+                            latestOnFinished.value?.invoke()
+                        }
                     }
                 }
             },

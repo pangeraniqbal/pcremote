@@ -239,7 +239,7 @@ private class GamepadStateHolder(private val conn: ConnectionManager) {
 }
 
 /**
- * Mode Gamepad Fullscreen Landscape (v25.2):
+ * Mode Gamepad Fullscreen Landscape (v25.3):
  * - Controller Xbox 360 (ViGEmBus + XInput) asli + umpan balik getar (Rumble) real-time, dengan opsi pindah cepat ke mode KB/Mouse.
  * - Tata letak asimetris ergonomis ala controller Xbox asli khusus HP: Analog Kiri & ABXY lebih atas, D-Pad lebih ke kiri bawah, Analog Kanan lebih ke kanan bawah.
  * - Multi-touch penuh independen (4-5 jari serentak), ukuran responsif proporsional, preferensi kamera/getar/preset tersimpan otomatis.
@@ -302,7 +302,7 @@ fun GamepadPage(onExit: () -> Unit) {
         if (!keepAlive) {
             Core.conn.closeGamepad()
         } else {
-            Core.toasts.tryEmit("Xbox 360 tetap tersambung di latar")
+            Core.toasts.tryEmit("Xbox 360 stays connected in background")
         }
         onExit()
     }
@@ -460,7 +460,7 @@ fun GamepadPage(onExit: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CircularProgressIndicator(color = Accent, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
-                        Text("Menyiapkan Mode Gamepad…", color = Muted, fontSize = 13.sp)
+                        Text("Preparing Gamepad Mode…", color = Muted, fontSize = 13.sp)
                     }
                 }
                 return@BoxWithConstraints
@@ -493,10 +493,10 @@ fun GamepadPage(onExit: () -> Unit) {
                 else -> Muted
             }
             val modeText = when {
-                connState !is Conn.Online -> "Putus"
+                connState !is Conn.Online -> "Offline"
                 isXboxLive -> if (gpStatus.slot >= 0) "Xbox #${gpStatus.slot + 1}" else "Xbox 360"
                 gpStatus.active -> "KB/Mouse"
-                else -> "Siap…"
+                else -> "Ready…"
             }
 
             // Scrim halus di belakang menu pengaturan saat dibuka: ketuk area kosong langsung menutup menu
@@ -556,7 +556,7 @@ fun GamepadPage(onExit: () -> Unit) {
                             )
                         } else {
                             GpShoulderButton(
-                                label = if (preset == 2) "Gigi -" else "LB",
+                                label = if (preset == 2) "Gear -" else "LB",
                                 width = singleShoulderW,
                                 height = triggerH,
                                 fontSize = 15.5f,
@@ -595,7 +595,7 @@ fun GamepadPage(onExit: () -> Unit) {
                         )
                         Icon(
                             if (showOptions) Icons.Default.KeyboardArrowUp else Icons.Default.Tune,
-                            contentDescription = if (showOptions) "Sembunyikan pengaturan" else "Pengaturan Gamepad",
+                            contentDescription = if (showOptions) "Hide settings" else "Gamepad Settings",
                             tint = Ink.copy(alpha = 0.9f),
                             modifier = Modifier.size(14.dp),
                         )
@@ -633,7 +633,7 @@ fun GamepadPage(onExit: () -> Unit) {
                             )
                         } else {
                             GpShoulderButton(
-                                label = if (preset == 2) "Gigi +" else "RB",
+                                label = if (preset == 2) "Gear +" else "RB",
                                 width = singleShoulderW,
                                 height = triggerH,
                                 fontSize = 15.5f,
@@ -672,21 +672,21 @@ fun GamepadPage(onExit: () -> Unit) {
                                 }
                             }
                             if (preset == 2) {
-                                GpOptionChip(label = "Gyro Setir", active = gyroSteer) {
+                                GpOptionChip(label = "Gyro Steer", active = gyroSteer) {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     gyroSteer = !gyroSteer
                                     state.setLeftX(0f)
                                 }
                             }
                             Box(Modifier.width(1.dp).height(18.dp).background(Line))
-                            GpOptionChip(label = "Layar", active = overlayScreen) {
+                            GpOptionChip(label = "Screen", active = overlayScreen) {
                                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 val next = !overlayScreen
                                 overlayScreen = next
                                 if (next) Core.conn.setScreenStream(true)
                                 else if (!screenWasOnBefore) Core.conn.setScreenStream(false)
                             }
-                            GpOptionChip(label = "Getar", active = rumbleOn) {
+                            GpOptionChip(label = "Rumble", active = rumbleOn) {
                                 hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 val next = !rumbleOn
                                 rumbleOn = next
@@ -694,12 +694,12 @@ fun GamepadPage(onExit: () -> Unit) {
                                 savePrefs(rmb = next)
                             }
                             if (preset == 0) {
-                                GpOptionChip(label = "Kunci LT", active = ltLock) {
+                                GpOptionChip(label = "Lock LT", active = ltLock) {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     ltLock = !ltLock
                                     state.setTriggerLocks(ltLock, rtLock)
                                 }
-                                GpOptionChip(label = "Kunci RT", active = rtLock) {
+                                GpOptionChip(label = "Lock RT", active = rtLock) {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     rtLock = !rtLock
                                     state.setTriggerLocks(ltLock, rtLock)
@@ -718,7 +718,7 @@ fun GamepadPage(onExit: () -> Unit) {
                                     .padding(horizontal = 10.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("Keluar", color = Danger, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Exit", color = Danger, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
 
@@ -739,8 +739,8 @@ fun GamepadPage(onExit: () -> Unit) {
                                 openNonce++
                             }
                             Box(Modifier.width(1.dp).height(18.dp).background(Line))
-                            Text("Kamera:", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                            listOf("Halus", "Normal", "Cepat").forEachIndexed { idx, lbl ->
+                            Text("Camera:", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            listOf("Smooth", "Normal", "Fast").forEachIndexed { idx, lbl ->
                                 GpOptionChip(label = lbl, active = camSensPreset == idx) {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     camSensPreset = idx
@@ -755,17 +755,17 @@ fun GamepadPage(onExit: () -> Unit) {
                             }
                             Box(Modifier.width(1.dp).height(18.dp).background(Line))
                             if (isXboxLive) {
-                                GpOptionChip(label = "Tahan Xbox", active = keepAlive) {
+                                GpOptionChip(label = "Keep Xbox", active = keepAlive) {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val next = !keepAlive
                                     Core.conn.gamepadKeepAlive.value = next
                                     Core.toasts.tryEmit(
-                                        if (next) "Xbox 360 tetap tersambung saat keluar Mode Gamepad"
-                                        else "Xbox 360 akan dicabut saat keluar Mode Gamepad"
+                                        if (next) "Xbox 360 stays connected after leaving Gamepad Mode"
+                                        else "Xbox 360 will disconnect after leaving Gamepad Mode"
                                     )
                                 }
                             } else {
-                                GpOptionChip(label = "Kamera RMB", active = kbRmbLook) {
+                                GpOptionChip(label = "RMB Look", active = kbRmbLook) {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val next = !kbRmbLook
                                     kbRmbLook = next
@@ -957,7 +957,7 @@ fun GamepadPage(onExit: () -> Unit) {
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             GpAnalogPedal(
-                                label = "REM",
+                                label = "BRAKE",
                                 sub = "LT",
                                 fillColor = XboxB,
                                 width = (96f * scaleF).dp.coerceIn(76.dp, 106.dp),
@@ -968,13 +968,13 @@ fun GamepadPage(onExit: () -> Unit) {
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                GpHoldButton("Kamera", width = 76.dp, height = 40.dp, fontSize = 12f, onStateChange = { d ->
+                                GpHoldButton("Camera", width = 76.dp, height = 40.dp, fontSize = 12f, onStateChange = { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_Y, d)
                                 })
                                 if (!gyroSteer) {
                                     GpAnalogStick(
-                                        label = "SETIR",
+                                        label = "STEER",
                                         size = (136f * scaleF).dp.coerceIn(112.dp, 146.dp),
                                         antiDeadzone = 0.08f,
                                         curveExp = 1.15f,
@@ -1021,7 +1021,7 @@ fun GamepadPage(onExit: () -> Unit) {
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_X, d)
                                 }
-                                GpColorCircleButton("A", "Rem Tgn", XboxA, (62f * scaleF).dp.coerceIn(54.dp, 68.dp)) { d ->
+                                GpColorCircleButton("A", "E-Brake", XboxA, (62f * scaleF).dp.coerceIn(54.dp, 68.dp)) { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_A, d)
                                 }
@@ -1095,7 +1095,7 @@ private fun GpShoulderButton(
         ) {
             Text(label, color = Ink, fontSize = fontSize.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
             if (locked) {
-                Icon(Icons.Default.Lock, "Terkunci", tint = Ink, modifier = Modifier.size(13.dp))
+                Icon(Icons.Default.Lock, "Locked", tint = Ink, modifier = Modifier.size(13.dp))
             }
         }
     }
@@ -1668,7 +1668,7 @@ private fun GpAnalogPedal(
 @Composable
 private fun GpSteeringIndicator(norm: Float, width: Dp) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Gyro Setir", color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+        Text("Gyro Steer", color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
         Box(
             Modifier
                 .width(width)

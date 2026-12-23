@@ -176,8 +176,8 @@ static class DisplayManager
                     return new ExtDisplaySnap(
                         false, 0, 0, side, portrait, false, vddOk, Screen.AllScreens.Length,
                         vddOk
-                            ? "Gagal mengaktifkan layar eksternal di Windows."
-                            : "Driver Layar Virtual belum terpasang. Klik 'Pasang driver' di aplikasi AllDeck Windows.");
+                            ? "Failed to enable external display on Windows."
+                            : "Virtual Display driver is not installed. Click 'Gamepad & Display Drivers' in AllDeck Windows.");
                 }
                 // Tunggu Windows menyelesaikan transisi topologi Extend (maks ~2.8 detik)
                 for (int i = 0; i < 24; i++)
@@ -191,8 +191,8 @@ static class DisplayManager
                     return new ExtDisplaySnap(
                         false, 0, 0, side, portrait, false, vddOk, Screen.AllScreens.Length,
                         vddOk
-                            ? "Layar virtual belum merespons. Coba pasang ulang driver di AllDeck Windows."
-                            : "Tidak ada monitor ke-2. Pasang Driver Layar Virtual di aplikasi AllDeck Windows.");
+                            ? "Virtual display is not responding. Try reinstalling the driver in AllDeck Windows."
+                            : "No second monitor found. Install the Virtual Display Driver in AllDeck Windows.");
                 }
                 extendedByUs = true;
             }

@@ -64,7 +64,7 @@ static class Program
 
         if (acquired == null)
         {
-            MessageBox.Show("AllDeck sudah berjalan. Cari ikonnya di system tray.", "AllDeck");
+            MessageBox.Show("AllDeck is already running. Look for its icon in the system tray.", "AllDeck");
             return 0;
         }
 

@@ -122,14 +122,14 @@ fun SettingsPage(onBack: () -> Unit) {
                     ctx.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(json.toByteArray(Charsets.UTF_8))
                         out.flush()
-                    } ?: error("Tidak bisa menulis file backup")
+                    } ?: error("Cannot write backup file")
                 }
             }
             backupBusy = false
             res.onSuccess {
-                Core.toasts.tryEmit("Backup tersimpan")
+                Core.toasts.tryEmit("Backup saved")
             }.onFailure {
-                Core.toasts.tryEmit("Gagal backup: ${it.message ?: "error"}")
+                Core.toasts.tryEmit("Backup failed: ${it.message ?: "error"}")
             }
         }
     }
@@ -143,31 +143,31 @@ fun SettingsPage(onBack: () -> Unit) {
             val res = runCatching {
                 val raw = withContext(Dispatchers.IO) {
                     ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                        ?: error("Tidak bisa membaca file backup")
+                        ?: error("Cannot read backup file")
                 }
                 Core.store.importBackupJson(raw).getOrThrow()
             }
             backupBusy = false
             res.onSuccess { s ->
-                val soundPart = if (s.sounds > 0) ", ${s.sounds} suara" else ""
-                Core.toasts.tryEmit("Dipulihkan: ${s.apps} aplikasi, ${s.macros} macro, ${s.hotkeys} hotkey$soundPart")
+                val soundPart = if (s.sounds > 0) ", ${s.sounds} sounds" else ""
+                Core.toasts.tryEmit("Restored: ${s.apps} apps, ${s.macros} macros, ${s.hotkeys} hotkeys$soundPart")
             }.onFailure {
-                Core.toasts.tryEmit("Gagal restore: ${it.message ?: "format tidak valid"}")
+                Core.toasts.tryEmit("Restore failed: ${it.message ?: "invalid format"}")
             }
         }
     }
 
     val (statusLabel, statusColor) = when (st) {
-        is Conn.Online -> "Terhubung" to Good
-        is Conn.Connecting -> "Menghubungkan…" to Muted
-        else -> "Terputus" to Danger
+        is Conn.Online -> "Connected" to Good
+        is Conn.Connecting -> "Connecting…" to Muted
+        else -> "Disconnected" to Danger
     }
 
     val deviceSection: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            V2SectionLabel("Perangkat PC", Modifier.padding(horizontal = 4.dp))
+            V2SectionLabel("PC Device", Modifier.padding(horizontal = 4.dp))
             GroupedCard(radius = 16.dp) {
-                // Header perangkat
+                // Device header
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -206,14 +206,14 @@ fun SettingsPage(onBack: () -> Unit) {
                             append(" · Mouse: ${if (udpMouse) "UDP" else "TCP"}")
                             if (scrOn) {
                                 val label = scrMode.ifBlank { if (scrH264) "H.264" else "JPEG" }
-                                append(" · Layar: $label")
+                                append(" · Screen: $label")
                                 if (scrFps > 0) append(" ${scrFps}fps")
                             }
                             if (spkOn) {
                                 val am = when (spkMode) {
                                     "udp" -> "Opus UDP"
                                     "ws" -> "Opus WS"
-                                    else -> "Menghubungkan…"
+                                    else -> "Connecting…"
                                 }
                                 append(" · Audio: $am")
                             }
@@ -229,22 +229,22 @@ fun SettingsPage(onBack: () -> Unit) {
                 }
                 InsetDivider(startInset = 16.dp)
                 SettingsListRow(
-                    label = "Hubungkan ulang",
+                    label = "Reconnect",
                     icon = Icons.Default.Refresh,
                 ) {
                     Core.conn.reconnectNow()
-                    Core.toasts.tryEmit("Menghubungkan ulang…")
+                    Core.toasts.tryEmit("Reconnecting…")
                 }
                 InsetDivider(startInset = 16.dp)
                 SettingsListRow(
-                    label = "Ganti IP",
+                    label = "Change IP",
                     icon = Icons.Default.Edit,
                 ) {
                     editIp = true
                 }
                 InsetDivider(startInset = 16.dp)
                 SettingsListRow(
-                    label = "Lupakan PC",
+                    label = "Forget PC",
                     icon = Icons.Default.Delete,
                     danger = true,
                     showChevron = false,
@@ -258,24 +258,20 @@ fun SettingsPage(onBack: () -> Unit) {
     val extraModesSection: @Composable () -> Unit = {
         val online = st is Conn.Online
         val gpHeld = online && (drivers.gamepadActive || gpKeepAlive || gpStatus.active)
-        val gpSub = when {
-            !online -> "Perlu terhubung ke PC"
-            gpHeld && (drivers.gamepadMode == "xbox" || gpStatus.mode == "xbox") ->
-                if (gpStatus.slot >= 0) "Xbox #${gpStatus.slot + 1} aktif di latar ✓" else "Xbox 360 aktif di latar ✓"
-            gpHeld -> "Gamepad KB/Mouse aktif di latar"
-            drivers.vigem -> "Xbox 360 + Getar siap ✓"
-            drivers.loaded -> "Mode KB/Mouse · pasang ViGEm di PC untuk Xbox"
-            else -> "Controller layar penuh"
+        val gpDotColor = when {
+            !online -> Line
+            drivers.vigem || gpHeld -> Good
+            drivers.loaded -> Warn
+            else -> Muted
         }
-        val extSub = when {
-            !online -> "Perlu terhubung ke PC"
-            drivers.vdd -> "Layar virtual siap ✓"
-            drivers.monitors >= 2 -> "Monitor ke-2 terdeteksi ✓"
-            drivers.loaded -> "Pasang driver di AllDeck Windows"
-            else -> "Monitor ke-2 60 FPS di HP"
+        val extDotColor = when {
+            !online -> Line
+            drivers.vdd || drivers.monitors >= 2 -> Good
+            drivers.loaded -> Warn
+            else -> Muted
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            V2SectionLabel("Mode tambahan", Modifier.padding(horizontal = 4.dp))
+            V2SectionLabel("Extra Modes", Modifier.padding(horizontal = 4.dp))
             GroupedCard(radius = 16.dp) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -283,13 +279,12 @@ fun SettingsPage(onBack: () -> Unit) {
                 ) {
                     Box(Modifier.weight(1f)) {
                         SettingsListRow(
-                            label = "Mode Gamepad",
-                            subtitle = gpSub,
-                            subtitleColor = if (online && (drivers.vigem || gpHeld)) Good else Muted,
+                            label = "Gamepad Mode",
                             icon = Icons.Default.SportsEsports,
+                            statusDotColor = gpDotColor,
                         ) {
                             if (!online) {
-                                Core.toasts.tryEmit("Belum terhubung ke PC")
+                                Core.toasts.tryEmit("Not connected to PC")
                             } else {
                                 Core.padKb.value = false
                                 Core.padGyro.value = false
@@ -308,24 +303,23 @@ fun SettingsPage(onBack: () -> Unit) {
                                 .background(Surf2)
                                 .clickable {
                                     Core.conn.closeGamepad()
-                                    Core.toasts.tryEmit("Controller virtual dicabut")
+                                    Core.toasts.tryEmit("Virtual controller unplugged")
                                 }
                                 .padding(horizontal = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("Cabut", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Unplug", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
                 InsetDivider(startInset = 16.dp)
                 SettingsListRow(
-                    label = "Mode Layar Eksternal",
-                    subtitle = extSub,
-                    subtitleColor = if (online && (drivers.vdd || drivers.monitors >= 2)) Good else Muted,
+                    label = "External Display",
                     icon = Icons.Default.DesktopWindows,
+                    statusDotColor = extDotColor,
                 ) {
                     if (!online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
+                        Core.toasts.tryEmit("Not connected to PC")
                     } else {
                         Core.padKb.value = false
                         Core.padGyro.value = false
@@ -341,8 +335,33 @@ fun SettingsPage(onBack: () -> Unit) {
     val streamSection: @Composable () -> Unit = {
         val modes = listOf(StreamMode.AUTO, StreamMode.SMOOTH, StreamMode.BALANCED, StreamMode.REALTIME)
         val selIdx = modes.indexOf(userMode).coerceAtLeast(0)
+        val autoStatus = if (userMode == StreamMode.AUTO) {
+            if (st is Conn.Online) {
+                effMode.label + if (jitterMs > 0) " · ${jitterMs} ms" else ""
+            } else {
+                "Adaptive"
+            }
+        } else {
+            null
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            V2SectionLabel("Mode streaming", Modifier.padding(horizontal = 4.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                V2SectionLabel("Streaming Mode", Modifier.weight(1f))
+                if (autoStatus != null) {
+                    Text(
+                        autoStatus,
+                        color = Muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             V2SegmentedControl(
                 options = modes.map { it.label },
                 selectedIndex = selIdx,
@@ -351,28 +370,10 @@ fun SettingsPage(onBack: () -> Unit) {
                 fontSize = 12.5.sp,
                 modifier = Modifier.fillMaxWidth(),
             )
-            val desc = when (userMode) {
-                StreamMode.AUTO -> if (st is Conn.Online) {
-                    "Aktif: ${effMode.label}" + if (jitterMs > 0) " · jitter $jitterMs ms" else ""
-                } else {
-                    "Menyesuaikan buffer otomatis sesuai jaringan"
-                }
-                StreamMode.SMOOTH -> "Buffer besar — paling halus untuk Wi-Fi padat"
-                StreamMode.BALANCED -> "Seimbang antara kehalusan & respons"
-                StreamMode.REALTIME -> "Latensi terendah — ideal untuk 5 GHz / USB"
-            }
-            Text(
-                desc,
-                color = Muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
             Spacer(Modifier.height(4.dp))
-            V2SectionLabel("Codec layar", Modifier.padding(horizontal = 4.dp))
+            V2SectionLabel("Screen Codec", Modifier.padding(horizontal = 4.dp))
             V2SegmentedControl(
-                options = listOf("Otomatis (H.264)", "Kompatibel (JPEG)"),
+                options = listOf("Auto (H.264)", "Compatible (JPEG)"),
                 selectedIndex = if (screenCodec == "jpeg") 1 else 0,
                 onSelect = { idx ->
                     val next = if (idx == 1) "jpeg" else "auto"
@@ -381,15 +382,6 @@ fun SettingsPage(onBack: () -> Unit) {
                 height = 40.dp,
                 fontSize = 12.5.sp,
                 modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                if (screenCodec == "jpeg") "Mode kompatibel JPEG — bebas kendala decoder hardware"
-                else "H.264 1080p 60 FPS GPU (fallback JPEG otomatis bila perlu)",
-                color = Muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
     }
@@ -407,7 +399,7 @@ fun SettingsPage(onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Kecepatan trackpad", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("Trackpad Speed", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         Text("${"%.1f".format(shownSens)}×", color = Muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
                     CleanSlider(
@@ -427,7 +419,7 @@ fun SettingsPage(onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Scroll natural",
+                        "Natural Scroll",
                         color = Ink,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -445,7 +437,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Sensitivitas Gyro", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            Text("Gyro Sensitivity", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                             Text("${"%.1f".format(shownGyroSens)}×", color = Muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         }
                         CleanSlider(
@@ -464,22 +456,15 @@ fun SettingsPage(onBack: () -> Unit) {
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Mode Gyro pointer", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("Gyro Pointer Mode", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         V2SegmentedControl(
-                            options = listOf("Tahan bidik", "Toggle aktif"),
+                            options = listOf("Hold to Aim", "Toggle Active"),
                             selectedIndex = if (gyroHold) 0 else 1,
                             onSelect = { idx -> scope.launch { Core.store.setGyro(gyroSens, idx == 0) } },
                             height = 38.dp,
                             trackBg = Bg,
                             fontSize = 13.sp,
                             modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            if (gyroHold) "Tahan area pad untuk membidik · ketuk = klik kiri" else "Aktif terus · tahan area pad untuk jeda sementara",
-                            color = Muted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -488,9 +473,9 @@ fun SettingsPage(onBack: () -> Unit) {
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val langOpts = listOf("auto" to "Otomatis", "id-ID" to "Indonesia", "en-US" to "English")
+                    val langOpts = listOf("auto" to "Auto", "id-ID" to "Indonesian", "en-US" to "English")
                     val langIdx = langOpts.indexOfFirst { it.first == voiceLang }.coerceAtLeast(0)
-                    Text("Bahasa dikte suara", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("Voice Dictation Language", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     V2SegmentedControl(
                         options = langOpts.map { it.second },
                         selectedIndex = langIdx,
@@ -510,11 +495,26 @@ fun SettingsPage(onBack: () -> Unit) {
             macros.flatMap { it.steps }.filter { it.kind == "sound" && it.v.isNotBlank() }.map { it.v }.distinct().size
         }
         val summary = buildString {
-            append("${apps.size} aplikasi · ${macros.size} macro · ${hotkeys.size} hotkey")
-            if (soundCount > 0) append(" · $soundCount suara")
+            append("${apps.size} apps · ${macros.size} macros · ${hotkeys.size} hotkeys")
+            if (soundCount > 0) append(" · $soundCount sounds")
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            V2SectionLabel("Backup & restore", Modifier.padding(horizontal = 4.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                V2SectionLabel("Backup & Restore")
+                Text(
+                    summary,
+                    color = Muted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                )
+            }
             GroupedCard(radius = 16.dp) {
                 if (backupBusy) {
                     Row(
@@ -524,7 +524,7 @@ fun SettingsPage(onBack: () -> Unit) {
                     ) {
                         CircularProgressIndicator(color = Accent, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text("Memproses…", color = Muted, fontSize = 14.sp)
+                        Text("Processing…", color = Muted, fontSize = 14.sp)
                     }
                 } else {
                     SettingsListRow(
@@ -545,17 +545,11 @@ fun SettingsPage(onBack: () -> Unit) {
                         Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Versi", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("AllDeck v25.2", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Version", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
+                        Text("AllDeck v25.3", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
-            Text(
-                summary,
-                color = Muted,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
         }
     }
 
@@ -566,7 +560,7 @@ fun SettingsPage(onBack: () -> Unit) {
             .background(Bg)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        // Header Pengaturan V2
+        // Settings Header V2
         Row(
             Modifier
                 .fillMaxWidth()
@@ -576,12 +570,12 @@ fun SettingsPage(onBack: () -> Unit) {
         ) {
             V2IconCircleBtn(
                 icon = Icons.Default.ArrowBack,
-                contentDescription = "Kembali",
+                contentDescription = "Back",
                 onClick = onBack,
                 size = 44.dp,
             )
             Text(
-                "Pengaturan",
+                "Settings",
                 color = Ink,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
@@ -635,7 +629,7 @@ fun SettingsPage(onBack: () -> Unit) {
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Ganti IP PC", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Change PC IP", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 V2TextField(
                     value = ipText,
                     onValueChange = { ipText = it.trim() },
@@ -653,10 +647,10 @@ fun SettingsPage(onBack: () -> Unit) {
                         .clickable { ipText = "127.0.0.1" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Pakai USB / ADB (127.0.0.1)", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("Use USB / ADB (127.0.0.1)", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
                 Text(
-                    "USB Tethering: masukkan IP USB PC. Kabel ADB: jalankan adb reverse tcp:45820 tcp:45820 lalu pilih 127.0.0.1.",
+                    "USB Tethering: enter your PC's USB IP. ADB Cable: run adb reverse tcp:45820 tcp:45820 then select 127.0.0.1.",
                     color = Muted,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
@@ -674,7 +668,7 @@ fun SettingsPage(onBack: () -> Unit) {
                             .clickable { editIp = false },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Batal", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Cancel", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                     val ok = ipText.isNotBlank()
                     Box(
@@ -686,12 +680,12 @@ fun SettingsPage(onBack: () -> Unit) {
                             .clickable(enabled = ok) {
                                 Core.conn.updateHost(ipText)
                                 savedHost = ipText
-                                Core.toasts.tryEmit("Menyambungkan ke $ipText…")
+                                Core.toasts.tryEmit("Connecting to $ipText…")
                                 editIp = false
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Sambungkan", color = if (ok) Ink else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Connect", color = if (ok) Ink else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -700,9 +694,9 @@ fun SettingsPage(onBack: () -> Unit) {
 
     if (confirmForget) {
         V2AlertDialog(
-            title = "Lupakan PC ini?",
-            message = "Perlu PIN ulang untuk menyambungkan kembali. Data aplikasi, macro, dan hotkey tetap tersimpan.",
-            confirmLabel = "Lupakan",
+            title = "Forget this PC?",
+            message = "You will need a new PIN to reconnect. Saved apps, macros, and hotkeys will be kept.",
+            confirmLabel = "Forget",
             confirmColor = DangerFill,
             onConfirm = {
                 confirmForget = false
@@ -718,8 +712,7 @@ fun SettingsPage(onBack: () -> Unit) {
 private fun SettingsListRow(
     label: String,
     icon: ImageVector,
-    subtitle: String? = null,
-    subtitleColor: androidx.compose.ui.graphics.Color = Muted,
+    statusDotColor: androidx.compose.ui.graphics.Color? = null,
     danger: Boolean = false,
     showChevron: Boolean = true,
     onClick: () -> Unit,
@@ -728,14 +721,18 @@ private fun SettingsListRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (subtitle != null) Modifier.padding(vertical = 10.dp) else Modifier.height(48.dp))
+            .height(48.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Icon(icon, null, tint = fg, modifier = Modifier.size(19.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
                 label,
                 color = fg,
@@ -744,14 +741,8 @@ private fun SettingsListRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (subtitle != null) {
-                Text(
-                    subtitle,
-                    color = subtitleColor,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (statusDotColor != null) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(statusDotColor))
             }
         }
         if (showChevron) {

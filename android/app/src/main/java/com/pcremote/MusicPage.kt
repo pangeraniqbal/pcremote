@@ -174,7 +174,7 @@ private val lyricsHttp = OkHttpClient.Builder()
     .readTimeout(5, TimeUnit.SECONDS)
     .build()
 
-private const val LYRICS_APP_UA = "AllDeck/25.2 (https://github.com/pangeraniqbal/pcremote)"
+private const val LYRICS_APP_UA = "AllDeck/25.3 (https://github.com/pangeraniqbal/pcremote)"
 private const val LYRICS_WEB_UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private val EXT_RX = Regex("(?i)\\.(mp3|flac|wav|m4a|ogg|aac|mp4|mkv|webm)$")
@@ -718,7 +718,7 @@ private suspend fun fetchLyrics(ctx: Context, rawTitle: String, rawArtist: Strin
     }
 
     val q = cleanTrack(rawTitle, rawArtist)
-    if (q.track.isBlank()) return LyricsState.Error("Lirik tidak ditemukan untuk lagu ini.") to 0f
+    if (q.track.isBlank()) return LyricsState.Error("Lyrics not found for this track.") to 0f
 
     val loaded = withContext(Dispatchers.IO) {
         // Tahap 1: LRCLIB (utama, cepat & presisi). Jika dapat lirik tersinkronisasi langsung tampilkan!
@@ -759,7 +759,7 @@ private suspend fun fetchLyrics(ctx: Context, rawTitle: String, rawArtist: Strin
         withContext(Dispatchers.IO) { LyricsDiskCache.write(ctx, key, loaded, 0f) }
         loaded to 0f
     } else {
-        LyricsState.Error("Lirik tidak ditemukan di semua sumber.") to 0f
+        LyricsState.Error("Lyrics not found across all sources.") to 0f
     }
 }
 
@@ -1051,7 +1051,7 @@ fun MusicPage() {
                                     ) {
                                         Text(st.msg, color = Muted, fontSize = if (narrow || ultraShort) 12.sp else 14.sp, textAlign = TextAlign.Center)
                                         TextButton(onClick = { retryTick++ }) {
-                                            Text("Coba lagi", color = AccentTint, fontSize = if (narrow || ultraShort) 12.sp else 14.sp)
+                                            Text("Retry", color = AccentTint, fontSize = if (narrow || ultraShort) 12.sp else 14.sp)
                                         }
                                     }
                                 }
@@ -1062,7 +1062,7 @@ fun MusicPage() {
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            if (narrow || ultraShort) st.source else if (st.synced) "${st.source} · Sinkron" else st.source,
+                                            if (narrow || ultraShort) st.source else if (st.synced) "${st.source} · Synced" else st.source,
                                             color = Muted,
                                             fontSize = if (narrow || ultraShort) 10.sp else 11.5.sp,
                                             fontWeight = FontWeight.Medium,
@@ -1231,7 +1231,7 @@ fun MusicPage() {
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = if (hasTrack) m.title else "Tidak ada media",
+                    text = if (hasTrack) m.title else "No media",
                     color = Ink,
                     fontSize = if (narrow) 16.sp else if (isTight) 19.sp else 23.sp,
                     fontWeight = FontWeight.Bold,
@@ -1241,7 +1241,7 @@ fun MusicPage() {
                 val canSwitchPlayer = m.sessions.size > 1
                 val shownSubtitle = when {
                     subtitle.isNotBlank() -> subtitle
-                    canSwitchPlayer -> "Pilih pemutar"
+                    canSwitchPlayer -> "Select player"
                     else -> ""
                 }
                 if (shownSubtitle.isNotBlank()) {
@@ -1268,12 +1268,12 @@ fun MusicPage() {
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (canSwitchPlayer) {
-                            Icon(Icons.Default.KeyboardArrowDown, "Ganti pemutar", tint = AccentTint, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.KeyboardArrowDown, "Switch player", tint = AccentTint, modifier = Modifier.size(16.dp))
                         }
                     }
                 } else if (!hasTrack) {
                     Text(
-                        text = "Putar musik di PC",
+                        text = "Play music on PC",
                         color = Muted,
                         fontSize = if (narrow) 12.sp else 14.sp,
                         maxLines = 1,
@@ -1296,7 +1296,7 @@ fun MusicPage() {
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Default.Subtitles, "Lirik", tint = Ink, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Subtitles, "Lyrics", tint = Ink, modifier = Modifier.size(18.dp))
                     }
                 } else {
                     Row(
@@ -1314,7 +1314,7 @@ fun MusicPage() {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(Icons.Default.Subtitles, null, tint = Ink, modifier = Modifier.size(if (isTight) 18.dp else 20.dp))
-                        Text("Lirik", color = Ink, fontSize = if (isTight) 14.sp else 15.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text("Lyrics", color = Ink, fontSize = if (isTight) 14.sp else 15.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }
@@ -1432,7 +1432,7 @@ fun MusicPage() {
                     )
                 }
                 Text(
-                    if (a.muted) "Bisu" else "$pct%",
+                    if (a.muted) "Muted" else "$pct%",
                     color = Ink,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1445,7 +1445,7 @@ fun MusicPage() {
     if (showSessions && m.sessions.isNotEmpty()) {
         V2BottomSheet(onDismiss = { showSessions = false }) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Sumber pemutar media", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Media Player Source", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 GroupedCard(radius = 16.dp, bg = Surf) {
                     m.sessions.forEachIndexed { idx, s ->
                         if (idx > 0) InsetDivider(startInset = 16.dp)
@@ -1456,7 +1456,7 @@ fun MusicPage() {
                                 .clickable {
                                     c.selectMediaSession(s.id)
                                     showSessions = false
-                                    Core.toasts.tryEmit("Pemutar: ${s.app}")
+                                    Core.toasts.tryEmit("Player: ${s.app}")
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1464,7 +1464,7 @@ fun MusicPage() {
                         ) {
                             Box(Modifier.size(8.dp).clip(CircleShape).background(if (s.playing) Good else Line))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(s.app.ifBlank { "Pemutar" }, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(s.app.ifBlank { "Player" }, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (s.title.isNotBlank()) {
                                     Text(s.title, color = Muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -1479,12 +1479,12 @@ fun MusicPage() {
                             .clickable {
                                 c.selectMediaSession("")
                                 showSessions = false
-                                Core.toasts.tryEmit("Pemutar: Otomatis")
+                                Core.toasts.tryEmit("Player: Auto")
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Otomatis (ikuti Windows)", color = AccentTint, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        Text("Auto (follow Windows)", color = AccentTint, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }

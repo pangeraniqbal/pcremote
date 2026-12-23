@@ -109,7 +109,7 @@ import kotlin.math.roundToInt
 
 private const val PAGE_COLS = 3
 private const val PAGE_ROWS = 3
-private val APP_QUICK_FOLDERS = listOf("Kerja", "Coding", "Desain", "Media", "Gaming")
+private val APP_QUICK_FOLDERS = listOf("Work", "Coding", "Design", "Media", "Gaming")
 
 private val iconBmpCache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
 
@@ -430,8 +430,8 @@ private fun <T> PagedLauncherGrid(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                                 ) {
-                                    Icon(Icons.Default.Add, "Tambah", tint = AccentTint, modifier = Modifier.size(24.dp))
-                                    Text("Tambah", color = AccentTint, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Icon(Icons.Default.Add, "Add", tint = AccentTint, modifier = Modifier.size(24.dp))
+                                    Text("Add", color = AccentTint, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
                             } else {
                                 Spacer(Modifier.weight(1f).fillMaxHeight())
@@ -498,17 +498,17 @@ private fun ActiveProgressStrip(
     }
 
     val isMacro = prog.running
-    val title = if (isMacro) prog.name.ifBlank { "Macro" } else soundProg.name.ifBlank { "Suara" }
+    val title = if (isMacro) prog.name.ifBlank { "Macro" } else soundProg.name.ifBlank { "Sound" }
     val statusText = if (isMacro) {
         when {
-            prog.totalLoops == 0 -> "Berjalan · ${prog.step}/${prog.totalSteps} · Loop ${prog.loop} (∞)"
-            prog.totalLoops > 1 -> "Berjalan · ${prog.step}/${prog.totalSteps} · ${prog.loop}/${prog.totalLoops}×"
-            else -> "Berjalan · ${prog.step}/${prog.totalSteps}"
+            prog.totalLoops == 0 -> "Running · ${prog.step}/${prog.totalSteps} · Loop ${prog.loop} (∞)"
+            prog.totalLoops > 1 -> "Running · ${prog.step}/${prog.totalSteps} · ${prog.loop}/${prog.totalLoops}×"
+            else -> "Running · ${prog.step}/${prog.totalSteps}"
         }
     } else {
         val elapsedSec = ((nowMs - soundProg.startedAt).coerceAtLeast(0L) / 1000.0)
         val durSec = soundProg.durMs / 1000.0
-        if (soundProg.durMs > 0) "Diputar · ${fmtTime(elapsedSec.coerceAtMost(durSec))} / ${fmtTime(durSec)}" else "Diputar"
+        if (soundProg.durMs > 0) "Playing · ${fmtTime(elapsedSec.coerceAtMost(durSec))} / ${fmtTime(durSec)}" else "Playing"
     }
 
     val fraction: Float? = if (isMacro) {
@@ -580,10 +580,10 @@ private fun ActiveProgressStrip(
                     .clickable {
                         if (isMacro) {
                             Core.conn.macroCancel()
-                            Core.toasts.tryEmit("Macro dihentikan")
+                            Core.toasts.tryEmit("Macro stopped")
                         } else {
                             Core.conn.stopSounds()
-                            Core.toasts.tryEmit("Suara dihentikan")
+                            Core.toasts.tryEmit("Sound stopped")
                         }
                     }
                     .padding(horizontal = if (narrow) 8.dp else 12.dp),
@@ -757,7 +757,7 @@ fun AppsPage() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "Seret ubin untuk mengubah urutan",
+                    "Drag tiles to reorder",
                     color = Ink,
                     fontSize = if (narrow) 12.sp else 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -777,7 +777,7 @@ fun AppsPage() {
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Selesai", color = Ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Done", color = Ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         } else {
@@ -786,7 +786,7 @@ fun AppsPage() {
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Pill("Semua", curFolder.isEmpty(), compact = compact) {
+                Pill("All", curFolder.isEmpty(), compact = compact) {
                     if (isAppsTab) curAppFolder = "" else curMacroFolder = ""
                 }
                 curFolders.forEach { f ->
@@ -817,7 +817,7 @@ fun AppsPage() {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 V2SegmentedControl(
-                    options = listOf("Aplikasi", "Macro"),
+                    options = listOf("Apps", "Macros"),
                     selectedIndex = activeTab,
                     onSelect = { idx ->
                         appReordering = false
@@ -831,7 +831,7 @@ fun AppsPage() {
             }
         } else {
             V2SegmentedControl(
-                options = listOf("Aplikasi", "Macro"),
+                options = listOf("Apps", "Macros"),
                 selectedIndex = activeTab,
                 onSelect = { idx ->
                     appReordering = false
@@ -867,10 +867,10 @@ fun AppsPage() {
                         tileRadius = tileRadius,
                         onTap = { a ->
                             if (Core.conn.state.value !is Conn.Online) {
-                                Core.toasts.tryEmit("Belum terhubung ke PC")
+                                Core.toasts.tryEmit("Not connected to PC")
                             } else {
                                 Core.conn.launch(a.id)
-                                Core.toasts.tryEmit("Membuka ${a.name} di PC…")
+                                Core.toasts.tryEmit("Opening ${a.name} on PC…")
                             }
                         },
                         onLongTap = { a -> appMenu = a },
@@ -909,14 +909,14 @@ fun AppsPage() {
                         tileRadius = tileRadius,
                         onTap = { m ->
                             if (Core.conn.state.value !is Conn.Online) {
-                                Core.toasts.tryEmit("Belum terhubung ke PC")
+                                Core.toasts.tryEmit("Not connected to PC")
                                 return@PagedLauncherGrid
                             }
                             val isRunning = prog.running && prog.id == m.id
                             val isPureSound = m.steps.size == 1 && m.steps[0].kind == "sound" && m.repeat == 1
                             if (isRunning && !isPureSound) {
                                 Core.conn.macroCancel()
-                                Core.toasts.tryEmit("Macro dihentikan")
+                                Core.toasts.tryEmit("Macro stopped")
                             } else {
                                 Core.conn.macroRun(m, macros)
                             }
@@ -984,8 +984,8 @@ fun AppsPage() {
     appMenu?.let { a ->
         ItemActionSheet(
             title = a.name,
-            subtitle = if (a.folder.isNotBlank()) "Folder: ${a.folder}" else "Tanpa folder",
-            primaryLabel = "Atur folder",
+            subtitle = if (a.folder.isNotBlank()) "Folder: ${a.folder}" else "No folder",
+            primaryLabel = "Set folder",
             primaryIcon = Icons.Default.Folder,
             onPrimary = {
                 appMenu = null
@@ -1019,7 +1019,7 @@ fun AppsPage() {
     macroMenu?.let { m ->
         ItemActionSheet(
             title = m.name,
-            subtitle = if (m.folder.isNotBlank()) "Folder: ${m.folder}" else "${m.steps.size} langkah",
+            subtitle = if (m.folder.isNotBlank()) "Folder: ${m.folder}" else if (m.steps.size == 1) "1 step" else "${m.steps.size} steps",
             primaryLabel = "Edit macro",
             primaryIcon = Icons.Default.Edit,
             onPrimary = {
@@ -1031,10 +1031,10 @@ fun AppsPage() {
                 macroMenu = null
                 val copy = m.copy(
                     id = java.util.UUID.randomUUID().toString(),
-                    name = "${m.name} (Salinan)",
+                    name = "${m.name} (Copy)",
                 )
                 Core.scope.launch { Core.store.upsertMacro(copy) }
-                Core.toasts.tryEmit("Macro diduplikat: ${copy.name}")
+                Core.toasts.tryEmit("Macro duplicated: ${copy.name}")
             },
             onReorder = {
                 macroMenu = null
@@ -1044,7 +1044,7 @@ fun AppsPage() {
             onDelete = {
                 macroMenu = null
                 Core.scope.launch { Core.store.deleteMacro(m.id) }
-                Core.toasts.tryEmit("Macro dihapus")
+                Core.toasts.tryEmit("Macro deleted")
             },
             onDismiss = { macroMenu = null },
         )
@@ -1076,12 +1076,12 @@ private fun ItemActionSheet(
                 ActionSheetRow(primaryLabel, primaryIcon, onClick = onPrimary)
                 if (onDuplicate != null) {
                     InsetDivider(startInset = 50.dp)
-                    ActionSheetRow("Duplikat macro", Icons.Default.ContentCopy, onClick = onDuplicate)
+                    ActionSheetRow("Duplicate macro", Icons.Default.ContentCopy, onClick = onDuplicate)
                 }
                 InsetDivider(startInset = 50.dp)
-                ActionSheetRow("Atur urutan (drag & drop)", Icons.Default.Tune, onClick = onReorder)
+                ActionSheetRow("Reorder (drag & drop)", Icons.Default.Tune, onClick = onReorder)
                 InsetDivider(startInset = 50.dp)
-                ActionSheetRow("Hapus", Icons.Default.Delete, danger = true, showChevron = false, onClick = onDelete)
+                ActionSheetRow("Delete", Icons.Default.Delete, danger = true, showChevron = false, onClick = onDelete)
             }
             Box(
                 Modifier
@@ -1092,7 +1092,7 @@ private fun ItemActionSheet(
                     .clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Batal", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Cancel", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1139,7 +1139,7 @@ private fun AppFolderSheet(
             V2TextField(
                 value = folder,
                 onValueChange = { folder = it.take(20) },
-                placeholder = "Nama folder (kosongkan untuk tanpa folder)",
+                placeholder = "Folder name (leave blank for none)",
                 bg = Surf,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1167,7 +1167,7 @@ private fun AppFolderSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (app.folder.isNotBlank()) "Hapus folder" else "Batal",
+                        if (app.folder.isNotBlank()) "Remove folder" else "Cancel",
                         color = if (app.folder.isNotBlank()) Danger else Ink,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1182,7 +1182,7 @@ private fun AppFolderSheet(
                         .clickable { onSave(folder.trim()) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Simpan", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Save", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1213,7 +1213,7 @@ private fun AppGridTile(app: AppItem, wide: Boolean, compact: Boolean, ghost: Bo
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    app.folder.ifBlank { "Aplikasi" },
+                    app.folder.ifBlank { "App" },
                     color = Muted,
                     fontSize = 11.5.sp,
                     lineHeight = 14.sp,
@@ -1279,12 +1279,12 @@ private fun MacroGridTile(macro: Macro, running: Boolean, wide: Boolean, compact
         else -> Ink
     }
     val sub = when {
-        running -> "Diputar"
+        running -> "Playing"
         isPureSound -> "${macro.steps[0].ms.coerceIn(0, 100)}%"
         else -> buildString {
-            append("${macro.steps.size} langkah")
+            append(if (macro.steps.size == 1) "1 step" else "${macro.steps.size} steps")
             if (macro.repeat == 0) append(" · ∞")
-            else if (macro.repeat > 1) append(" · ulang ${macro.repeat - 1}×")
+            else if (macro.repeat > 1) append(" · repeat ${macro.repeat - 1}×")
         }
     }
     val tileShape = RoundedCornerShape(tileRadius)
@@ -1364,11 +1364,11 @@ fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss:
 
     V2BottomSheet(onDismiss = onDismiss, scrollable = false) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Aplikasi di PC", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("PC Apps", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             V2TextField(
                 value = q,
                 onValueChange = { q = it },
-                placeholder = "Cari aplikasi…",
+                placeholder = "Search apps…",
                 bg = Surf,
                 height = 44.dp,
                 trailing = { Icon(Icons.Default.Search, null, tint = Muted, modifier = Modifier.size(18.dp)) },
@@ -1378,7 +1378,7 @@ fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss:
             when {
                 l == null && st != Conn.Online ->
                     Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text("Tidak terhubung ke PC.", color = Muted, fontSize = 14.sp)
+                        Text("Not connected to PC.", color = Muted, fontSize = 14.sp)
                     }
                 l == null ->
                     Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
@@ -1395,7 +1395,7 @@ fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss:
                                 .padding(20.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("Tidak ada aplikasi yang cocok.", color = Muted, fontSize = 13.5.sp)
+                            Text("No matching apps found.", color = Muted, fontSize = 13.5.sp)
                         }
                     } else {
                         LazyColumn(
@@ -1433,7 +1433,7 @@ fun AppPickerDialog(selected: Set<String>, onPick: (AppItem) -> Unit, onDismiss:
                     .clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Selesai", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Done", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

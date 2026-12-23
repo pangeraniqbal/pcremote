@@ -104,8 +104,8 @@ fun PcPage() {
     val selectedMin = timerSteps[timerStepIdx.coerceIn(0, timerSteps.lastIndex)]
     fun fmtMinLabel(m: Int): String = when {
         m < 60 -> "${m}m"
-        m % 60 == 0 -> "${m / 60}j"
-        else -> "${m / 60}j ${m % 60}m"
+        m % 60 == 0 -> "${m / 60}h"
+        else -> "${m / 60}h ${m % 60}m"
     }
 
     var confirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }  // aksi, judul, pesan
@@ -166,7 +166,7 @@ fun PcPage() {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Brightness6, null, tint = if (brightOk) Ink else Muted, modifier = Modifier.size(if (narrow) 18.dp else 19.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Kecerahan", color = Ink, fontSize = if (narrow) 13.5.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("Brightness", color = Ink, fontSize = if (narrow) 13.5.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                     Text(
                         when {
                             brightOk -> "$displayBright%"
@@ -212,7 +212,7 @@ fun PcPage() {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             if (a.muted || a.vol == 0) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                            contentDescription = "Mute volume PC",
+                            contentDescription = "Mute PC volume",
                             tint = if (a.muted) Danger else Ink,
                             modifier = Modifier
                                 .size(if (narrow) 18.dp else 19.dp)
@@ -222,9 +222,9 @@ fun PcPage() {
                                 },
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Volume PC", color = Ink, fontSize = if (narrow) 13.5.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("PC Volume", color = Ink, fontSize = if (narrow) 13.5.sp else 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         Text(
-                            if (a.muted) "Bisu" else "${volShown.toInt()}%",
+                            if (a.muted) "Muted" else "${volShown.toInt()}%",
                             color = if (a.muted) Danger else Muted,
                             fontSize = if (narrow) 13.sp else 14.sp,
                             fontWeight = FontWeight.Medium,
@@ -252,7 +252,7 @@ fun PcPage() {
                 }
                 V2IconCircleBtn(
                     icon = Icons.Default.Tune,
-                    contentDescription = "Volume aplikasi",
+                    contentDescription = "App volume",
                     onClick = { showMixer = true },
                     size = if (narrow) 40.dp else if (tight) 38.dp else 44.dp,
                     iconSize = if (narrow) 19.dp else 20.dp,
@@ -276,7 +276,7 @@ fun PcPage() {
                 radius = rad,
             ) {
                 when {
-                    sys.wifi == "none" -> Core.toasts.tryEmit("Wi-Fi tidak tersedia di PC")
+                    sys.wifi == "none" -> Core.toasts.tryEmit("Wi-Fi is not available on PC")
                     wifiOn -> confirmWifiOff = true
                     else -> c.toggleWifi()
                 }
@@ -289,19 +289,19 @@ fun PcPage() {
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 radius = rad,
             ) {
-                if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth tidak tersedia di PC")
+                if (sys.bt == "none") Core.toasts.tryEmit("Bluetooth is not available on PC")
                 else c.toggleBluetooth()
             }
         }
     }
 
-    // Kartu Timer otomatis V2 (4 aksi: Kunci / Sleep / Restart / Matikan + slider bebas 1 mnt – 6 jam)
+    // Kartu Timer otomatis V2 (4 aksi: Lock / Sleep / Restart / Shutdown + slider bebas 1 mnt – 6 jam)
     val timerCard: @Composable (Boolean, Modifier) -> Unit = { tight, mod ->
         val modeKeys = listOf("lock", "sleep", "restart", "shutdown")
-        val modeLabels = if (narrow) listOf("Kunci", "Sleep", "Reset", "Mati") else listOf("Kunci", "Sleep", "Restart", "Matikan")
+        val modeLabels = if (narrow) listOf("Lock", "Sleep", "Reset", "Off") else listOf("Lock", "Sleep", "Restart", "Shutdown")
         val modeIdx = modeKeys.indexOf(timerMode).coerceAtLeast(0)
         fun timerActionTitle(key: String): String = when (key) {
-            "lock" -> "Kunci"
+            "lock" -> "Lock"
             "restart" -> "Restart"
             "shutdown" -> "Shutdown"
             else -> "Sleep"
@@ -315,7 +315,7 @@ fun PcPage() {
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Timer otomatis",
+                    "Auto Timer",
                     color = Ink,
                     fontSize = if (narrow) 14.sp else 15.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -333,7 +333,7 @@ fun PcPage() {
                         modifier = Modifier.padding(end = 8.dp),
                     )
                     Text(
-                        "Batalkan",
+                        "Cancel",
                         color = Danger,
                         fontSize = if (narrow) 12.sp else 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -341,7 +341,7 @@ fun PcPage() {
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 c.setPowerTimer("", 0)
-                                Core.toasts.tryEmit("Timer dibatalkan")
+                                Core.toasts.tryEmit("Timer cancelled")
                             }
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
@@ -382,13 +382,13 @@ fun PcPage() {
                         .clickable(interactionSource = goInt, indication = LocalIndication.current) {
                             hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             c.setPowerTimer(timerMode, selectedMin)
-                            Core.toasts.tryEmit("Timer ${timerActionTitle(timerMode)}: ${fmtMinLabel(selectedMin)}")
+                            Core.toasts.tryEmit("${timerActionTitle(timerMode)} timer: ${fmtMinLabel(selectedMin)}")
                         }
                         .padding(horizontal = if (narrow) 12.dp else 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (timerActive) "Ubah" else "Mulai",
+                        if (timerActive) "Update" else "Start",
                         color = Ink,
                         fontSize = if (narrow) 12.5.sp else 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -402,42 +402,42 @@ fun PcPage() {
     // 4-tile horizontal PowerRow (dipakai di Landscape, Portrait + Layar, dan Landscape + Layar)
     val compactPowerRow: @Composable (Modifier) -> Unit = { mod ->
         Row(mod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 7.dp else 10.dp)) {
-            PowerGridTile("Kunci", Icons.Default.Lock, Ink, narrow, Modifier.weight(1f).fillMaxHeight()) {
+            PowerGridTile("Lock", Icons.Default.Lock, Ink, narrow, Modifier.weight(1f).fillMaxHeight()) {
                 c.power("lock")
-                Core.toasts.tryEmit("PC dikunci")
+                Core.toasts.tryEmit("PC locked")
             }
             PowerGridTile("Sleep", Icons.Default.Bedtime, Ink, narrow, Modifier.weight(1f).fillMaxHeight()) {
-                confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+                confirm = Triple("sleep", "Sleep PC?", "Connection will drop until PC wakes up.")
             }
             PowerGridTile("Restart", Icons.Default.RestartAlt, Warn, narrow, Modifier.weight(1f).fillMaxHeight()) {
-                confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
+                confirm = Triple("restart", "Restart PC?", "PC will restart. Save your work first.")
             }
             PowerGridTile("Shutdown", Icons.Default.PowerSettingsNew, Danger, narrow, Modifier.weight(1f).fillMaxHeight()) {
-                confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
+                confirm = Triple("shutdown", "Shutdown PC?", "PC will shut down in a few seconds.")
             }
         }
     }
 
-    // 2 kartu grup vertikal Daya (khusus Portrait tanpa layar — tinggi Kunci layar, Sleep, Restart, Shutdown 100% sama & konsisten)
+    // 2 kartu grup vertikal Daya (khusus Portrait tanpa layar — tinggi Lock Screen, Sleep, Restart, Shutdown 100% sama & konsisten)
     val portraitPowerCards: @Composable (androidx.compose.ui.unit.Dp, Modifier) -> Unit = { gap, mod ->
         Column(mod.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
             GroupedCard(Modifier.weight(1f), radius = 16.dp) {
-                PowerListRow("Kunci layar", Icons.Default.Lock, Ink, Modifier.weight(1f)) {
+                PowerListRow("Lock Screen", Icons.Default.Lock, Ink, Modifier.weight(1f)) {
                     c.power("lock")
-                    Core.toasts.tryEmit("PC dikunci")
+                    Core.toasts.tryEmit("PC locked")
                 }
                 InsetDivider(startInset = 50.dp)
                 PowerListRow("Sleep", Icons.Default.Bedtime, Ink, Modifier.weight(1f)) {
-                    confirm = Triple("sleep", "Tidurkan PC?", "Koneksi akan terputus sampai PC dibangunkan.")
+                    confirm = Triple("sleep", "Sleep PC?", "Connection will drop until PC wakes up.")
                 }
             }
             GroupedCard(Modifier.weight(1f), radius = 16.dp) {
                 PowerListRow("Restart", Icons.Default.RestartAlt, Warn, Modifier.weight(1f)) {
-                    confirm = Triple("restart", "Restart PC?", "PC akan dimulai ulang. Simpan pekerjaan lebih dulu.")
+                    confirm = Triple("restart", "Restart PC?", "PC will restart. Save your work first.")
                 }
                 InsetDivider(startInset = 50.dp)
                 PowerListRow("Shutdown", Icons.Default.PowerSettingsNew, Danger, Modifier.weight(1f)) {
-                    confirm = Triple("shutdown", "Matikan PC?", "PC akan mati dalam beberapa detik.")
+                    confirm = Triple("shutdown", "Shutdown PC?", "PC will shut down in a few seconds.")
                 }
             }
         }
@@ -521,9 +521,9 @@ fun PcPage() {
 
     if (confirmWifiOff) {
         V2AlertDialog(
-            title = "Matikan Wi-Fi PC?",
-            message = "Jika PC terhubung lewat Wi-Fi, koneksi ke HP akan terputus.",
-            confirmLabel = "Matikan",
+            title = "Turn off PC Wi-Fi?",
+            message = "If PC is connected over Wi-Fi, the connection to your phone will drop.",
+            confirmLabel = "Turn Off",
             confirmColor = DangerFill,
             onConfirm = {
                 c.toggleWifi()
@@ -538,9 +538,9 @@ fun PcPage() {
             title = title,
             message = msg,
             confirmLabel = when (action) {
-                "shutdown" -> "Matikan"
+                "shutdown" -> "Shutdown"
                 "restart" -> "Restart"
-                else -> "Tidurkan"
+                else -> "Sleep"
             },
             confirmColor = when (action) {
                 "shutdown" -> DangerFill

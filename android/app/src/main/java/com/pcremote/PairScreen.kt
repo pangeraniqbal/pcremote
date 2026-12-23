@@ -75,7 +75,7 @@ fun PairScreen(reason: String?) {
     var busy by remember { mutableStateOf(false) }
     var scanningQr by remember { mutableStateOf(false) }
     var showManualSheet by remember { mutableStateOf(false) }
-    var manualTitle by remember { mutableStateOf("Masukkan IP & PIN") }
+    var manualTitle by remember { mutableStateOf("Enter IP & PIN") }
     var restoreOk by remember { mutableStateOf<String?>(null) }
 
     val restoreLauncher = rememberLauncherForActivityResult(
@@ -88,15 +88,15 @@ fun PairScreen(reason: String?) {
             val res = runCatching {
                 val raw = withContext(Dispatchers.IO) {
                     ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                        ?: error("Tidak bisa membaca file backup")
+                        ?: error("Unable to read backup file")
                 }
                 Core.store.importBackupJson(raw).getOrThrow()
             }
             res.onSuccess { s ->
-                val soundPart = if (s.sounds > 0) ", ${s.sounds} suara" else ""
-                restoreOk = "Backup dipulihkan: ${s.apps} aplikasi, ${s.macros} macro, ${s.hotkeys} hotkey$soundPart"
+                val soundPart = if (s.sounds > 0) ", ${s.sounds} sounds" else ""
+                restoreOk = "Backup restored: ${s.apps} apps, ${s.macros} macros, ${s.hotkeys} hotkeys$soundPart"
             }.onFailure {
-                err = "Gagal restore: ${it.message ?: "format tidak valid"}"
+                err = "Restore failed: ${it.message ?: "invalid format"}"
             }
         }
     }
@@ -137,7 +137,7 @@ fun PairScreen(reason: String?) {
             onClose = { scanningQr = false },
             onManualPin = {
                 scanningQr = false
-                manualTitle = "Masukkan IP & PIN"
+                manualTitle = "Enter IP & PIN"
                 showManualSheet = true
             },
         )
@@ -150,13 +150,13 @@ fun PairScreen(reason: String?) {
     val discoverySection: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                "Hubungkan ke PC",
+                "Connect to PC",
                 color = Ink,
                 fontSize = if (landscape) 26.sp else 30.sp,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                "Pastikan HP dan PC di Wi-Fi yang sama.",
+                "Make sure your phone and PC are on the same Wi-Fi.",
                 color = Muted,
                 fontSize = 14.sp,
             )
@@ -189,7 +189,7 @@ fun PairScreen(reason: String?) {
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            V2SectionLabel("PC ditemukan", Modifier.weight(1f))
+            V2SectionLabel("Discovered PCs", Modifier.weight(1f))
             if (scanning) {
                 CircularProgressIndicator(Modifier.size(16.dp), color = AccentTint, strokeWidth = 2.dp)
             } else {
@@ -201,8 +201,8 @@ fun PairScreen(reason: String?) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(Icons.Default.Refresh, "Cari ulang", tint = AccentTint, modifier = Modifier.size(15.dp))
-                    Text("Cari ulang", color = AccentTint, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.Refresh, "Rescan", tint = AccentTint, modifier = Modifier.size(15.dp))
+                    Text("Rescan", color = AccentTint, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -235,13 +235,13 @@ fun PairScreen(reason: String?) {
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            if (scanning) "Mencari PC di jaringan…" else "Belum ada PC ditemukan",
+                            if (scanning) "Searching for PC on network…" else "No PC found yet",
                             color = Ink,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            if (scanning) "Buka AllDeck di Windows" else "Pindai QR atau masukkan IP & PIN manual",
+                            if (scanning) "Open AllDeck on Windows" else "Scan QR or enter IP & PIN manually",
                             color = Muted,
                             fontSize = 12.5.sp,
                         )
@@ -312,9 +312,9 @@ fun PairScreen(reason: String?) {
                             selectedPc?.let {
                                 host = it.host
                                 port = it.port
-                                manualTitle = "Hubungkan · ${it.name}"
+                                manualTitle = "Connect · ${it.name}"
                             } ?: run {
-                                manualTitle = "Masukkan IP & PIN"
+                                manualTitle = "Enter IP & PIN"
                             }
                             err = null
                             showManualSheet = true
@@ -324,7 +324,7 @@ fun PairScreen(reason: String?) {
                     if (busy) {
                         CircularProgressIndicator(Modifier.size(20.dp), color = Ink, strokeWidth = 2.dp)
                     } else {
-                        Text("Hubungkan", color = Ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Connect", color = Ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -350,41 +350,41 @@ fun PairScreen(reason: String?) {
         ) {
             if (busy) {
                 CircularProgressIndicator(Modifier.size(20.dp), color = Ink, strokeWidth = 2.dp)
-                Text("Menghubungkan…", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Connecting…", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             } else {
                 Icon(Icons.Default.QrCodeScanner, null, tint = AccentTint, modifier = Modifier.size(21.dp))
-                Text("Pindai QR dari PC", color = Ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Scan QR from PC", color = Ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
-        V2SectionLabel("Cara lain")
+        V2SectionLabel("Other methods")
 
         GroupedCard(radius = 16.dp) {
             PairMethodRow(
                 icon = Icons.Default.Keyboard,
-                label = "Masukkan IP & PIN",
+                label = "Enter IP & PIN",
                 compact = landscape,
             ) {
                 err = null
-                manualTitle = "Masukkan IP & PIN"
+                manualTitle = "Enter IP & PIN"
                 showManualSheet = true
             }
             InsetDivider(startInset = 52.dp)
             PairMethodRow(
                 icon = Icons.Default.Usb,
-                label = "Kabel USB (ADB)",
+                label = "USB Cable (ADB)",
                 compact = landscape,
             ) {
                 err = null
                 host = "127.0.0.1"
                 port = Discovery.PORT
-                manualTitle = "Kabel USB (ADB)"
+                manualTitle = "USB Cable (ADB)"
                 showManualSheet = true
             }
             InsetDivider(startInset = 52.dp)
             PairMethodRow(
                 icon = Icons.Default.Restore,
-                label = "Pulihkan dari backup",
+                label = "Restore from backup",
                 compact = landscape,
             ) {
                 restoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -434,11 +434,11 @@ fun PairScreen(reason: String?) {
             ) {
                 Text(manualTitle, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
 
-                V2SectionLabel("Alamat IP PC")
+                V2SectionLabel("PC IP Address")
                 V2TextField(
                     value = host,
                     onValueChange = { host = it.trim() },
-                    placeholder = "Contoh: 192.168.18.8",
+                    placeholder = "Example: 192.168.18.8",
                     bg = Surf,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
@@ -455,7 +455,7 @@ fun PairScreen(reason: String?) {
                     }
                 }
 
-                V2SectionLabel("PIN 6 digit dari PC")
+                V2SectionLabel("6-digit PIN from PC")
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -487,7 +487,7 @@ fun PairScreen(reason: String?) {
 
                 if (host == "127.0.0.1") {
                     Text(
-                        "Pastikan sudah menjalankan: adb reverse tcp:45820 tcp:45820",
+                        "Make sure you ran: adb reverse tcp:45820 tcp:45820",
                         color = Muted,
                         fontSize = 12.sp,
                     )
@@ -508,7 +508,7 @@ fun PairScreen(reason: String?) {
                             .clickable(enabled = !busy) { showManualSheet = false },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Batal", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Cancel", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                     val canSubmit = host.isNotBlank() && pin.length == 6 && !busy
                     Box(
@@ -536,7 +536,7 @@ fun PairScreen(reason: String?) {
                             CircularProgressIndicator(Modifier.size(20.dp), color = Ink, strokeWidth = 2.dp)
                         } else {
                             Text(
-                                "Hubungkan",
+                                "Connect",
                                 color = if (canSubmit) Ink else Muted,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,

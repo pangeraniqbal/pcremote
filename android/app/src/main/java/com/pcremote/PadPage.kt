@@ -195,11 +195,11 @@ class PadSender(private val c: ConnectionManager) {
 internal fun cycleVoiceDictationLang(current: String) {
     val (next, label) = when (current) {
         "id-ID" -> "en-US" to "English"
-        "en-US" -> "auto" to "Otomatis"
-        else -> "id-ID" to "Indonesia"
+        "en-US" -> "auto" to "Auto"
+        else -> "id-ID" to "Indonesian"
     }
     Core.scope.launch { Core.store.setVoiceLang(next) }
-    Core.toasts.tryEmit("Bahasa dikte: $label")
+    Core.toasts.tryEmit("Dictation language: $label")
 }
 
 /** Launcher dikte suara bersama (dipakai di PadPage maupun Fullscreen Keyboard Dock) dengan opsi ID / EN / Otomatis. */
@@ -224,9 +224,9 @@ internal fun rememberVoiceDictation(c: ConnectionManager): () -> Unit {
                     }
                     if (c.state.value is Conn.Online) {
                         c.typeText(0, spoken)
-                        Core.toasts.tryEmit("Mengetik: $spoken")
+                        Core.toasts.tryEmit("Typing: $spoken")
                     } else {
-                        Core.toasts.tryEmit("Tidak terhubung ke PC")
+                        Core.toasts.tryEmit("Not connected to PC")
                     }
                 }
             }
@@ -244,18 +244,18 @@ internal fun rememberVoiceDictation(c: ConnectionManager): () -> Unit {
                     putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak (English)…")
                 }
                 "auto" -> {
-                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara / Speak…")
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak…")
                 }
                 else -> {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
                     putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "id-ID")
-                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara (Indonesia)…")
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak (Indonesian)…")
                 }
             }
         }
         runCatching { voiceLauncher.launch(i) }.onFailure {
-            Core.toasts.tryEmit("Voice typing tidak tersedia di HP ini")
+            Core.toasts.tryEmit("Voice typing is not available on this phone")
         }
     }
 }
@@ -349,7 +349,7 @@ fun PadPage() {
         if (shouldRunGyro) {
             if (!gyroEngine.start()) {
                 gyroOn = false
-                Core.toasts.tryEmit("Sensor gyroscope tidak tersedia di HP ini")
+                Core.toasts.tryEmit("Gyroscope sensor is not available on this phone")
             }
         } else {
             gyroEngine.stop()
@@ -360,11 +360,11 @@ fun PadPage() {
     fun toggleGyro() {
         if (!gyroOn) {
             if (!hasGyro) {
-                Core.toasts.tryEmit("Sensor gyroscope tidak tersedia di HP ini")
+                Core.toasts.tryEmit("Gyroscope sensor is not available on this phone")
                 return
             }
             if (connState !is Conn.Online) {
-                Core.toasts.tryEmit("Belum terhubung ke PC")
+                Core.toasts.tryEmit("Not connected to PC")
                 return
             }
             gyroOn = true
@@ -375,7 +375,7 @@ fun PadPage() {
 
     fun recenterCursor() {
         if (connState !is Conn.Online) {
-            Core.toasts.tryEmit("Belum terhubung ke PC")
+            Core.toasts.tryEmit("Not connected to PC")
             return
         }
         gyroEngine.recenter()
@@ -423,8 +423,8 @@ fun PadPage() {
                     Modifier.fillMaxWidth().height(if (showPad) 48.dp else 44.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = !showPad)
-                    HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = !showPad)
+                    HoldButton("Left Click", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = !showPad)
+                    HoldButton("Right Click", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = !showPad)
                 }
                 Row(
                     Modifier.fillMaxWidth(),
@@ -456,8 +456,8 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(rowH),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = tight)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = tight)
+                HoldButton("Left Click", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("left") }, { pad.holdUp("left") }, compact = tight)
+                HoldButton("Right Click", Modifier.weight(1f).fillMaxHeight(), { pad.holdDown("right") }, { pad.holdUp("right") }, compact = tight)
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -494,10 +494,10 @@ fun PadPage() {
                 Modifier.width(264.dp).fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.fillMaxWidth().weight(1f), { btnDown("left") }, { btnUp("left") }, radius = 18.dp)
-                HoldButton("Klik kanan", Modifier.fillMaxWidth().weight(1f), { btnDown("right") }, { btnUp("right") }, radius = 18.dp)
+                HoldButton("Left Click", Modifier.fillMaxWidth().weight(1f), { btnDown("left") }, { btnUp("left") }, radius = 18.dp)
+                HoldButton("Right Click", Modifier.fillMaxWidth().weight(1f), { btnDown("right") }, { btnUp("right") }, radius = 18.dp)
                 Row(Modifier.fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight(), onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
+                    ToolPadBtn("Dictate", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight(), onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
                     ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
                 }
             }
@@ -530,8 +530,8 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(btnH),
                 horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
             ) {
-                HoldButton(if (narrow) "Kiri" else "Klik kiri", Modifier.weight(1f).fillMaxHeight(), { btnDown("left") }, { btnUp("left") }, compact = true, radius = 14.dp)
-                HoldButton(if (narrow) "Kanan" else "Klik kanan", Modifier.weight(1f).fillMaxHeight(), { btnDown("right") }, { btnUp("right") }, compact = true, radius = 14.dp)
+                HoldButton(if (narrow) "Left" else "Left Click", Modifier.weight(1f).fillMaxHeight(), { btnDown("left") }, { btnUp("left") }, compact = true, radius = 14.dp)
+                HoldButton(if (narrow) "Right" else "Right Click", Modifier.weight(1f).fillMaxHeight(), { btnDown("right") }, { btnUp("right") }, compact = true, radius = 14.dp)
                 IconBox(Icons.Default.Mic, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp, onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
                 IconBox(Icons.Default.Keyboard, false, Modifier.width(iconW).fillMaxHeight(), radius = 14.dp) { kb = true }
             }
@@ -562,14 +562,14 @@ fun PadPage() {
                 Modifier.fillMaxWidth().height(60.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HoldButton("Klik kiri", Modifier.weight(1f).fillMaxHeight(), { btnDown("left") }, { btnUp("left") }, radius = 18.dp)
-                HoldButton("Klik kanan", Modifier.weight(1f).fillMaxHeight(), { btnDown("right") }, { btnUp("right") }, radius = 18.dp)
+                HoldButton("Left Click", Modifier.weight(1f).fillMaxHeight(), { btnDown("left") }, { btnUp("left") }, radius = 18.dp)
+                HoldButton("Right Click", Modifier.weight(1f).fillMaxHeight(), { btnDown("right") }, { btnUp("right") }, radius = 18.dp)
             }
             Row(
                 Modifier.fillMaxWidth().height(52.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ToolPadBtn("Dikte", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight(), onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
+                ToolPadBtn("Dictate", Icons.Default.Mic, false, Modifier.weight(1f).fillMaxHeight(), onLongClick = { cycleVoiceDictationLang(voiceLang) }) { startVoice() }
                 ToolPadBtn("Keyboard", Icons.Default.Keyboard, false, Modifier.weight(1f).fillMaxHeight()) { kb = true }
             }
         }
@@ -951,9 +951,9 @@ private fun UnifiedTrackpadCard(
                             Box(Modifier.size(8.dp).clip(CircleShape).background(dotCol))
                             Text(
                                 text = when {
-                                    gyroCalibrating -> "Kalibrasi…"
-                                    activeAim -> if (compactBar) "Aktif" else "Gyro aktif"
-                                    else -> if (compactBar) "Jeda" else "Dijeda"
+                                    gyroCalibrating -> "Calibrating…"
+                                    activeAim -> if (compactBar) "Active" else "Gyro active"
+                                    else -> "Paused"
                                 },
                                 color = if (activeAim && !gyroCalibrating) Ink else Muted,
                                 fontSize = if (compactBar) 11.5.sp else 12.5.sp,
@@ -978,9 +978,9 @@ private fun UnifiedTrackpadCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(Icons.Default.CenterFocusStrong, "Tengah layar", tint = Ink, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Default.CenterFocusStrong, "Center cursor", tint = Ink, modifier = Modifier.size(15.dp))
                                 if (!iconOnlyPills) {
-                                    Text("Tengah", color = Ink, fontSize = pillFont, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text("Center", color = Ink, fontSize = pillFont, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
                             }
                         }
@@ -1010,7 +1010,7 @@ private fun UnifiedTrackpadCard(
                     ) {
                         Icon(
                             Icons.Default.ControlCamera,
-                            contentDescription = if (gyroOn) "Matikan Gyro" else "Aktifkan Gyro",
+                            contentDescription = if (gyroOn) "Disable Gyro" else "Enable Gyro",
                             tint = Ink,
                             modifier = Modifier.size(15.dp),
                         )
@@ -1281,7 +1281,7 @@ private fun LiveInputBox(state: LiveKeyboardState, compact: Boolean, modifier: M
         decorationBox = { inner ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
                 if (isEmptyPreview) {
-                    Text("Ketik langsung ke PC…", color = Muted, fontSize = if (compact) 14.sp else 15.sp, maxLines = 1)
+                    Text("Type directly to PC…", color = Muted, fontSize = if (compact) 14.sp else 15.sp, maxLines = 1)
                 }
                 inner()
             }
@@ -1390,7 +1390,7 @@ internal fun KeyboardPanel(
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Tutup", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Close", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

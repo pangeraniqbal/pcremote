@@ -7,7 +7,7 @@
 ; - Uninstall otomatis menghapus driver yang dipasang AllDeck, Task Scheduler Admin, & aturan Firewall
 
 #ifndef MyAppVersion
-  #define MyAppVersion "25.2"
+  #define MyAppVersion "25.3"
 #endif
 
 [Setup]
@@ -38,8 +38,8 @@ UninstallDisplayIcon={app}\AllDeck.exe
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Buat pintasan di Desktop"; GroupDescription: "Pintasan:"
-Name: "drivers"; Description: "Pasang otomatis Driver Mode Gamepad (ViGEmBus) && Layar Eksternal (Virtual Display)"; GroupDescription: "Fitur Tambahan (butuh internet, otomatis dihapus saat uninstall):"
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
+Name: "drivers"; Description: "Automatically install Gamepad Mode (ViGEmBus) && External Display (Virtual Display) drivers"; GroupDescription: "Extra Features (requires internet, automatically removed on uninstall):"
 
 [InstallDelete]
 ; Bersihkan executable & pintasan lama dari versi PC Remote agar tidak terjadi duplikat
@@ -56,18 +56,18 @@ Name: "{autodesktop}\AllDeck"; Filename: "{app}\AllDeck.exe"; Tasks: desktopicon
 
 [Run]
 ; Izinkan port AllDeck di Windows Firewall otomatis (bersihkan rule lama PCRemote bila ada)
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""PCRemote TCP"""; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""PCRemote UDP"""; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AllDeck TCP"""; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AllDeck UDP"""; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
-Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""AllDeck TCP"" dir=in action=allow protocol=TCP localport=45820 profile=any"; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
-Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""AllDeck UDP"" dir=in action=allow protocol=UDP localport=45820 profile=any"; Flags: runhidden waituntilterminated; StatusMsg: "Menyiapkan aturan Firewall..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""PCRemote TCP"""; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Firewall rules..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""PCRemote UDP"""; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Firewall rules..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AllDeck TCP"""; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Firewall rules..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AllDeck UDP"""; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Firewall rules..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""AllDeck TCP"" dir=in action=allow protocol=TCP localport=45820 profile=any"; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Firewall rules..."
+Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""AllDeck UDP"" dir=in action=allow protocol=UDP localport=45820 profile=any"; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Firewall rules..."
 ; Migrasikan auto-start Task Scheduler / Registry dari PC Remote ke AllDeck secara otomatis
-Filename: "{app}\AllDeck.exe"; Parameters: "--migrate-autostart"; Flags: runhidden waituntilterminated; StatusMsg: "Menyinkronkan pengaturan mulai otomatis..."
+Filename: "{app}\AllDeck.exe"; Parameters: "--migrate-autostart"; Flags: runhidden waituntilterminated; StatusMsg: "Syncing auto-start settings..."
 ; Pasang otomatis driver ViGEmBus & MttVDD jika belum terpasang (skip otomatis jika sudah ada!)
-Filename: "{app}\AllDeck.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Memasang driver Gamepad & Layar Eksternal (mungkin perlu 15-40 detik)..."
+Filename: "{app}\AllDeck.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Installing Gamepad & External Display drivers (may take 15-40 seconds)..."
 ; Jalankan AllDeck setelah pemasangan / update selesai (di sesi user normal)
-Filename: "{app}\AllDeck.exe"; Description: "Jalankan AllDeck"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\AllDeck.exe"; Description: "Launch AllDeck"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 ; Tutup AllDeck / PCRemote yang mungkin sedang berjalan lalu hapus driver yang dipasang AllDeck + Task Admin + Firewall

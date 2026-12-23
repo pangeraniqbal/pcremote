@@ -307,13 +307,13 @@ static class Launcher
     public static (bool Ok, string? Err) OpenFileOrScript(string opt, string target)
     {
         string v = (target ?? "").Trim();
-        if (v.Length == 0 || v.Length > 2048) return (false, "Path / perintah kosong");
+        if (v.Length == 0 || v.Length > 2048) return (false, "Path / command is empty");
         try
         {
             switch (opt)
             {
                 case "folder":
-                    if (!Directory.Exists(v)) return (false, $"Folder tidak ditemukan: {v}");
+                    if (!Directory.Exists(v)) return (false, $"Folder not found: {v}");
                     Process.Start(new ProcessStartInfo("explorer.exe", $"\"{v}\"") { UseShellExecute = false });
                     return (true, null);
                 case "ps_hidden":
@@ -328,22 +328,22 @@ static class Launcher
                     return (true, null);
                 default: // "open"
                     if (!File.Exists(v) && !Directory.Exists(v))
-                        return (false, $"File / folder tidak ditemukan: {v}");
+                        return (false, $"File / folder not found: {v}");
                     Process.Start(new ProcessStartInfo(v) { UseShellExecute = true });
                     return (true, null);
             }
         }
         catch (Exception ex)
         {
-            return (false, "Gagal membuka file/skrip: " + ex.Message);
+            return (false, "Failed to open file/script: " + ex.Message);
         }
     }
 }
 
-/// <summary>Akses Clipboard Windows aman (thread STA + retry) & ekspansi variabel dinamis untuk Macro.</summary>
+/// <summary>Akses Clipboard Windows aman (thread STA + retry) &amp; ekspansi variabel dinamis untuk Macro.</summary>
 static class ClipboardHelper
 {
-    static readonly string[] DaysId = { "Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu" };
+    static readonly string[] DaysEn = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
 
     public static string GetText()
     {
@@ -404,7 +404,7 @@ static class ClipboardHelper
         if (s.Contains("{datetime}", StringComparison.OrdinalIgnoreCase))
             s = s.Replace("{datetime}", now.ToString("yyyy-MM-dd HH:mm"), StringComparison.OrdinalIgnoreCase);
         if (s.Contains("{day}", StringComparison.OrdinalIgnoreCase))
-            s = s.Replace("{day}", DaysId[(int)now.DayOfWeek], StringComparison.OrdinalIgnoreCase);
+            s = s.Replace("{day}", DaysEn[(int)now.DayOfWeek], StringComparison.OrdinalIgnoreCase);
         if (s.Contains("{clipboard}", StringComparison.OrdinalIgnoreCase))
             s = s.Replace("{clipboard}", GetText(), StringComparison.OrdinalIgnoreCase);
         if (s.Contains("{enter}", StringComparison.OrdinalIgnoreCase))
@@ -451,57 +451,58 @@ sealed class MacroRunner
         var opt = J.Str(s, "opt") ?? "";
         return k switch
         {
-            "launch" => "Membuka " + (J.Str(s, "name") is { Length: > 0 } n ? n : "aplikasi"),
-            "url" => "Membuka URL",
-            "cmd" => "Menjalankan perintah",
-            "key" => "Menekan pintasan",
-            "text" => "Mengetik teks",
-            "sys" => "Kontrol sistem",
-            "sound" => "Memutar " + (J.Str(s, "name") is { Length: > 0 } sn ? sn : "suara"),
-            "delay" => $"Jeda {Math.Clamp(J.Int(s, "ms"), 0, 60000)} ms",
+            "launch" => "Opening " + (J.Str(s, "name") is { Length: > 0 } n ? n : "app"),
+            "url" => "Opening URL",
+            "cmd" => "Running command",
+            "key" => "Pressing hotkey",
+            "text" => "Typing text",
+            "sys" => "System control",
+            "sound" => "Playing " + (J.Str(s, "name") is { Length: > 0 } sn ? sn : "sound"),
+            "delay" => $"Delay {Math.Clamp(J.Int(s, "ms"), 0, 60000)} ms",
             "mouse" => opt switch
             {
-                "move" => "Pindah kursor",
-                "dclick" => "Klik ganda mouse",
-                "rclick" => "Klik kanan mouse",
-                "mclick" => "Klik tengah mouse",
-                "down" => "Tahan klik kiri",
-                "up" => "Lepas klik kiri",
-                "scroll" => "Scroll mouse",
-                _ => "Klik kiri mouse",
+                "move" => "Moving cursor",
+                "drag" => "Dragging cursor",
+                "dclick" => "Double click",
+                "rclick" => "Right click",
+                "mclick" => "Middle click",
+                "down" => "Holding left click",
+                "up" => "Releasing left click",
+                "scroll" => "Scrolling mouse",
+                _ => "Left click",
             },
             "window" => opt switch
             {
-                "focus" => "Fokus jendela",
-                "maximize" => "Maksimalkan jendela",
-                "minimize" => "Minimalkan jendela",
-                "snap_left" => "Snap jendela ke kiri",
-                "snap_right" => "Snap jendela ke kanan",
-                "kill" => "Tutup paksa aplikasi",
-                _ => "Tutup jendela",
+                "focus" => "Focusing window",
+                "maximize" => "Maximizing window",
+                "minimize" => "Minimizing window",
+                "snap_left" => "Snapping window left",
+                "snap_right" => "Snapping window right",
+                "kill" => "Force closing app",
+                _ => "Closing window",
             },
             "wait" => opt switch
             {
-                "win_close" => "Menunggu jendela tutup",
-                "sound_done" => "Menunggu suara selesai",
-                _ => "Menunggu aplikasi buka",
+                "win_close" => "Waiting for window close",
+                "sound_done" => "Waiting for sound",
+                _ => "Waiting for app",
             },
             "audio" => opt switch
             {
-                "output" => "Ganti output audio",
-                "app_vol" => "Atur volume aplikasi",
-                "app_mute" => "Mute aplikasi",
-                "app_unmute" => "Unmute aplikasi",
-                "vol_up" => "Naikkan volume PC",
-                "vol_down" => "Turunkan volume PC",
-                _ => "Kontrol audio",
+                "output" => "Switching audio output",
+                "app_vol" => "Setting app volume",
+                "app_mute" => "Muting app",
+                "app_unmute" => "Unmuting app",
+                "vol_up" => "Volume up",
+                "vol_down" => "Volume down",
+                _ => "Audio control",
             },
-            "clipboard" => opt == "copy" ? "Salin ke clipboard" : "Tempel teks instan",
-            "template" => "Teks dinamis",
-            "key_hold" => $"Tahan tombol ({Math.Clamp(J.Int(s, "ms", 500), 50, 15000)} ms)",
-            "file" => opt.StartsWith("ps") ? "Menjalankan PowerShell" : "Membuka file / folder",
+            "clipboard" => opt == "copy" ? "Copying to clipboard" : "Pasting text",
+            "template" => "Dynamic text",
+            "key_hold" => $"Holding key ({Math.Clamp(J.Int(s, "ms", 500), 50, 15000)} ms)",
+            "file" => opt.StartsWith("ps") ? "Running PowerShell" : "Opening file / folder",
             "http" => $"HTTP {(string.IsNullOrWhiteSpace(opt) ? "GET" : opt.ToUpperInvariant())}",
-            _ => "Menjalankan langkah",
+            _ => "Running step",
         };
     }
 
@@ -587,7 +588,7 @@ sealed class MacroRunner
                                 await Task.Delay(Math.Clamp(J.Int(s, "ms"), 0, 60000), ct);
                                 break;
                             case "mouse":
-                                ExecMouseStep(opt, J.Int(s, "x", 500), J.Int(s, "y", 500), J.Int(s, "ms", 0));
+                                await ExecMouseStepAsync(opt, J.Int(s, "x", 500), J.Int(s, "y", 500), J.Int(s, "x2", 700), J.Int(s, "y2", 500), J.Int(s, "ms", 0), ct);
                                 break;
                             case "window":
                             {
@@ -636,7 +637,7 @@ sealed class MacroRunner
                 }
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { onError("Macro gagal: " + ex.Message); }
+            catch (Exception ex) { onError("Macro failed: " + ex.Message); }
             finally
             {
                 Input.ReleaseAllHeldKeys();
@@ -647,8 +648,44 @@ sealed class MacroRunner
         });
     }
 
-    static void ExecMouseStep(string opt, int xPermille, int yPermille, int ms)
+    static async Task ExecMouseStepAsync(string opt, int xPermille, int yPermille, int x2Permille, int y2Permille, int ms, CancellationToken ct)
     {
+        if (opt == "drag")
+        {
+            double sx = Math.Clamp(xPermille, 0, 1000) / 1000.0;
+            double sy = Math.Clamp(yPermille, 0, 1000) / 1000.0;
+            double ex = Math.Clamp(x2Permille, 0, 1000) / 1000.0;
+            double ey = Math.Clamp(y2Permille, 0, 1000) / 1000.0;
+            int durMs = Math.Clamp(ms <= 0 ? 400 : ms, 50, 10000);
+
+            Input.MoveAbs(sx, sy, "move");
+            await Task.Delay(25, ct);
+            Input.Button("left", "down");
+            try
+            {
+                await Task.Delay(30, ct);
+                int steps = Math.Clamp(durMs / 10, 6, 400);
+                var sw = Stopwatch.StartNew();
+                for (int k = 1; k <= steps; k++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    double t = (double)k / steps;
+                    double smooth = t * t * (3.0 - 2.0 * t);
+                    double u = 0.35 * smooth + 0.65 * t;
+                    Input.MoveAbs(sx + (ex - sx) * u, sy + (ey - sy) * u, "move");
+                    long targetMs = (long)Math.Round(durMs * t);
+                    int wait = (int)(targetMs - sw.ElapsedMilliseconds);
+                    if (wait > 0) await Task.Delay(wait, ct);
+                }
+                Input.MoveAbs(ex, ey, "move");
+                await Task.Delay(30, ct);
+            }
+            finally
+            {
+                Input.Button("left", "up");
+            }
+            return;
+        }
         if (opt == "scroll")
         {
             if (xPermille >= 0 && yPermille >= 0)
@@ -660,11 +697,14 @@ sealed class MacroRunner
         string act = string.IsNullOrWhiteSpace(opt) ? "click" : opt;
         if (xPermille < 0 || yPermille < 0)
         {
-            // Aksi di posisi kursor saat ini tanpa memindahkan kursor
             switch (act)
             {
                 case "click": Input.Button("left", "click"); break;
-                case "dclick": Input.Button("left", "click"); Thread.Sleep(40); Input.Button("left", "click"); break;
+                case "dclick":
+                    Input.Button("left", "click");
+                    await Task.Delay(40, ct);
+                    Input.Button("left", "click");
+                    break;
                 case "rclick": Input.Button("right", "click"); break;
                 case "mclick": Input.Button("middle", "click"); break;
                 case "down": Input.Button("left", "down"); break;
@@ -705,17 +745,17 @@ sealed class MacroRunner
                 return r;
             }
             case "app_vol":
-                if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
+                if (string.IsNullOrWhiteSpace(target)) return (false, "Audio app name is empty");
                 AudioController.SetApp(0, target, null, Math.Clamp(val, 0, 100), null);
                 NotifyState("mixer");
                 return (true, null);
             case "app_mute":
-                if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
+                if (string.IsNullOrWhiteSpace(target)) return (false, "Audio app name is empty");
                 AudioController.SetApp(0, target, null, null, true);
                 NotifyState("mixer");
                 return (true, null);
             case "app_unmute":
-                if (string.IsNullOrWhiteSpace(target)) return (false, "Nama aplikasi audio kosong");
+                if (string.IsNullOrWhiteSpace(target)) return (false, "Audio app name is empty");
                 AudioController.SetApp(0, target, null, null, false);
                 NotifyState("mixer");
                 return (true, null);
@@ -789,7 +829,7 @@ sealed class MacroRunner
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            return (false, "URL HTTP harus diawali http:// atau https://");
+            return (false, "HTTP URL must start with http:// or https://");
         }
         try
         {
@@ -826,7 +866,7 @@ sealed class MacroRunner
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            return (false, "HTTP gagal: " + ex.Message);
+            return (false, "HTTP failed: " + ex.Message);
         }
     }
 
@@ -1142,8 +1182,8 @@ static class WindowControl
 
         if (act == "kill")
         {
-            if (q.Length == 0) return (false, "Nama aplikasi yang ingin ditutup kosong");
-            if (ProtectedProcs.Contains(q)) return (false, $"Proses sistem \"{q}\" dilindungi dan tidak boleh ditutup paksa");
+            if (q.Length == 0) return (false, "App name to close is empty");
+            if (ProtectedProcs.Contains(q)) return (false, $"System process \"{q}\" is protected and cannot be force-closed");
             int killed = 0;
             try
             {
@@ -1162,12 +1202,12 @@ static class WindowControl
                 }
             }
             catch { }
-            return killed > 0 ? (true, null) : (false, $"Aplikasi \"{q}\" tidak sedang berjalan");
+            return killed > 0 ? (true, null) : (false, $"App \"{q}\" is not currently running");
         }
 
         IntPtr hwnd = q.Length > 0 ? FindWindowByTarget(q) : ActiveRoot();
         if (hwnd == IntPtr.Zero)
-            return q.Length > 0 ? (false, $"Jendela \"{q}\" tidak ditemukan") : (false, "Tidak ada jendela aktif");
+            return q.Length > 0 ? (false, $"Window \"{q}\" not found") : (false, "No active window");
 
         switch (act)
         {
@@ -1287,7 +1327,7 @@ static class SystemControl
             var access = await Radio.RequestAccessAsync();
             Volatile.Write(ref radioAccessState, access == RadioAccessStatus.Allowed ? 1 : -1);
             if (access != RadioAccessStatus.Allowed)
-                return (false, $"Izin mengubah {label} ditolak Windows");
+                return (false, $"Windows denied permission to toggle {label}");
 
             var radios = await Radio.GetRadiosAsync();
             var list = new List<Radio>();
@@ -1295,7 +1335,7 @@ static class SystemControl
                 if (r.Kind == kind) list.Add(r);
 
             if (list.Count == 0)
-                return (false, $"{label} tidak tersedia di PC");
+                return (false, $"{label} is not available on this PC");
 
             bool anyOn = list.Any(r => r.State == RadioState.On);
             var target = anyOn ? RadioState.Off : RadioState.On;
@@ -1305,14 +1345,14 @@ static class SystemControl
                 var st = await r.SetStateAsync(target);
                 if (st == RadioAccessStatus.Allowed) ok = true;
             }
-            if (!ok) return (false, $"Gagal mengubah status {label}");
+            if (!ok) return (false, $"Failed to toggle {label}");
             InvalidateRadioCache();
             await Task.Delay(250);
             return (true, null);
         }
         catch (Exception ex)
         {
-            return (false, $"Gagal mengubah {label}: {ex.Message}");
+            return (false, $"Failed to toggle {label}: {ex.Message}");
         }
     }
 

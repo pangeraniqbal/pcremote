@@ -20,7 +20,7 @@ record AudioOutputDevice(string Id, string Name, bool IsDefault);
 /// </summary>
 static class AudioController
 {
-    public const string SystemSoundsName = "Suara Sistem";
+    public const string SystemSoundsName = "System Sounds";
     static readonly object NamesGate = new();
     static readonly Dictionary<int, (string Raw, string Friendly, long CheckedAt)> Names = new();
 
@@ -446,7 +446,7 @@ static class AudioController
     public static (bool Ok, string? Err) SetDefaultOutput(string? idOrName)
     {
         string target = (idOrName ?? "").Trim();
-        if (target.Length == 0) return (false, "Perangkat audio belum dipilih");
+        if (target.Length == 0) return (false, "No audio device selected");
 
         // Jalur instan: bila Android mengirim ID endpoint MMDevice ({0.0.0.00000000}.{...}), langsung set tanpa enumerasi ulang!
         if (target.StartsWith('{') && target.Contains("}.", StringComparison.Ordinal))
@@ -460,15 +460,15 @@ static class AudioController
         }
 
         var outputs = ListOutputs();
-        if (outputs.Count == 0) return (false, "Tidak ada perangkat output audio aktif");
+        if (outputs.Count == 0) return (false, "No active audio output devices found");
 
         var match = outputs.FirstOrDefault(x => string.Equals(x.Id, target, StringComparison.OrdinalIgnoreCase))
             ?? outputs.FirstOrDefault(x => string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase))
             ?? outputs.FirstOrDefault(x => x.Name.Contains(target, StringComparison.OrdinalIgnoreCase));
-        if (match == null) return (false, $"Perangkat audio \"{target}\" tidak ditemukan");
+        if (match == null) return (false, $"Audio device \"{target}\" not found");
 
         if (!TryApplyDefaultEndpoint(match.Id))
-            return (false, "Windows menolak perubahan perangkat output audio");
+            return (false, "Windows rejected the audio output device change");
 
         BumpDeviceEpoch();
         try { DefaultOutputChanged?.Invoke(match.Id); } catch { }
@@ -578,7 +578,7 @@ static class AudioController
     {
         bool wantSys = (pid == 0 && (string.IsNullOrWhiteSpace(appName) ||
             string.Equals(appName.Trim(), SystemSoundsName, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(appName.Trim(), "System Sounds", StringComparison.OrdinalIgnoreCase)));
+            string.Equals(appName.Trim(), "Suara Sistem", StringComparison.OrdinalIgnoreCase)));
         string targetName = !string.IsNullOrWhiteSpace(appName) ? appName.Trim() : ProcName(pid);
         var sm = d.AudioSessionManager;
         if (refreshFirst) sm.RefreshSessions();
@@ -1288,13 +1288,13 @@ static class Soundboard
     public static (bool Ok, string? Err) Save(string? id, string? ext, string? b64)
     {
         string cid = CleanId(id);
-        if (cid.Length == 0) return (false, "ID suara tidak valid");
-        if (string.IsNullOrWhiteSpace(b64)) return (false, "Data suara kosong");
+        if (cid.Length == 0) return (false, "Invalid sound ID");
+        if (string.IsNullOrWhiteSpace(b64)) return (false, "Empty sound data");
         try
         {
             byte[] bytes = Convert.FromBase64String(b64);
             if (bytes.Length == 0 || bytes.Length > 5 * 1024 * 1024)
-                return (false, "Ukuran file suara terlalu besar (maks 5 MB)");
+                return (false, "Sound file too large (max 5 MB)");
             Directory.CreateDirectory(Dir);
             foreach (var old in Directory.EnumerateFiles(Dir, cid + ".*"))
                 try { File.Delete(old); } catch { }
@@ -1304,7 +1304,7 @@ static class Soundboard
         }
         catch (Exception ex)
         {
-            return (false, "Gagal menyimpan suara: " + ex.Message);
+            return (false, "Failed to save sound: " + ex.Message);
         }
     }
 
@@ -1326,10 +1326,10 @@ static class Soundboard
     {
         playbackDone = Task.CompletedTask;
         string? path = ResolvePath(idOrPath);
-        if (path == null) return (false, "File suara belum tersedia di PC");
+        if (path == null) return (false, "Sound file is not available on PC");
         float vol = Math.Clamp(volumePct, 0, 100) / 100f;
         string cid = CleanId(idOrPath);
-        string clipName = !string.IsNullOrWhiteSpace(label) ? label.Trim() : (Path.GetFileNameWithoutExtension(path) ?? "Suara");
+        string clipName = !string.IsNullOrWhiteSpace(label) ? label.Trim() : (Path.GetFileNameWithoutExtension(path) ?? "Sound");
 
         // Monofonik ber-generasi: langsung hentikan suara lama dan cegah suara double/bertumpuk saat ditekan cepat
         long myGen = Interlocked.Increment(ref playGen);
@@ -1409,7 +1409,7 @@ static class Soundboard
             try { output?.Dispose(); } catch { }
             try { reader?.Dispose(); } catch { }
             EmitState(false, "", "", 0);
-            return (false, "Gagal memutar suara: " + ex.Message);
+            return (false, "Failed to play sound: " + ex.Message);
         }
     }
 

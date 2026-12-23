@@ -13,7 +13,6 @@ import android.view.Display
 import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -32,29 +31,29 @@ fun readDisplayRotation(ctx: Context): Int = runCatching {
 }.getOrDefault(Surface.ROTATION_0)
 
 /**
- * Filter One-Euro ultra-cepat khusus kecepatan sudut (Magic Remote tuning):
- * - Cutoff dasar tinggi (12 Hz -> jeda ~13 ms) dan naik instan ke > 60 Hz saat pergelangan bergerak.
- * - Dilengkapi snap instan saat berhenti / berbalik arah agar nol rasa kenyal dan nol overshoot.
+ * Filter kecepatan sudut adaptif khusus Gyro Pointer (Magic Remote tuning v25.3):
+ * - Memakai cutoff adaptif berbasis KECEPATAN sudut (bukan turunan/akselerasi) agar getaran mikro tangan
+ *   (5–12 Hz, ±0.015–0.025 rad/s) teredam kuat di ~2.8 Hz (-11 dB) saat diam/membidik tombol kecil,
+ *   lalu langsung terbuka mulus ke 13–250+ Hz (< 2 ms jeda) saat pergelangan digerakkan sengaja!
+ * - Reversal snap aktif hanya di atas 0.08 rad/s (x*xPrev < -0.0064f) sehingga getaran bolak-balik mikro
+ *   tidak mem-bypass filter, sementara balik arah sengaja tetap instan tanpa overshoot.
  */
 private class FastGyroFilter(
-    private val minCutoff: Float = 12.0f,
-    private val beta: Float = 6.0f,
-    private val dCutoff: Float = 8.0f,
+    private val minCutoff: Float = 2.8f,
+    private val speedKnee: Float = 0.022f,
+    private val speedGain: Float = 180.0f,
 ) {
     private var xPrev = 0f
-    private var dxPrev = 0f
     private var initialized = false
 
     fun reset() {
         initialized = false
         xPrev = 0f
-        dxPrev = 0f
     }
 
     fun snap(x: Float) {
         initialized = true
         xPrev = x
-        dxPrev = 0f
     }
 
     private fun smoothingFactor(cutoff: Float, dt: Float): Float {
@@ -62,26 +61,22 @@ private class FastGyroFilter(
         return 1f / (1f + tau / dt)
     }
 
-    fun filter(x: Float, dt: Float): Float {
+    fun filter(x: Float, dt: Float, speed2D: Float): Float {
         if (!initialized) {
             initialized = true
             xPrev = x
-            dxPrev = 0f
             return x
         }
-        if (x * xPrev < -0.0004f) {
+        // Balik arah cepat yang disengaja (>= 0.08 rad/s) langsung snap tanpa rasa kenyal/overshoot
+        if (x * xPrev < -0.0064f) {
             xPrev = x
-            dxPrev = 0f
             return x
         }
-        val dx = (x - xPrev) / dt
-        val aD = smoothingFactor(dCutoff, dt)
-        val dxHat = aD * dx + (1f - aD) * dxPrev
-        val cutoff = minCutoff + beta * abs(dxHat)
+        val excess = (speed2D - speedKnee).coerceAtLeast(0f)
+        val cutoff = (minCutoff + speedGain * excess).coerceAtMost(260f)
         val aX = smoothingFactor(cutoff, dt)
         val xHat = aX * x + (1f - aX) * xPrev
         xPrev = xHat
-        dxPrev = dxHat
         return xHat
     }
 }
@@ -566,29 +561,36 @@ class GyroPointerEngine(
         }
         val rawWy = -(gx * rx + gy * ry + gz * rz)
 
-        // Snap instan saat tangan berhenti -> nol ekor inersia / nol overshoot
+        // Snap instan saat tangan benar-benar diam -> nol ekor inersia / nol overshoot
         val rawSpeed = hypot(rawWx, rawWy)
-        if (rawSpeed < 0.006f) {
+        if (rawSpeed < 0.010f) {
             filterX.snap(0f)
             filterY.snap(0f)
+            remX *= 0.72f
+            remY *= 0.72f
             return
         }
 
-        val fx = filterX.filter(rawWx, dt)
-        val fy = filterY.filter(rawWy, dt)
+        val fx = filterX.filter(rawWx, dt, rawSpeed)
+        val fy = filterY.filter(rawWy, dt, rawSpeed)
 
-        // Precision Tightening kontinu (nol lag & nol lonjakan di ambang deadzone):
-        // - 0.006..0.090 rad/s (~0.3°–5.2°/s): getaran mikro tangan diredam mulus dari 0× ke 1× agar bidik ikon kecil mantap.
-        // - >= 0.090 rad/s: 100% 1:1 LINEAR murni gaya Magic Remote (nol distorsi akselerasi).
+        // Precision Tightening kontinu + redaman getaran mikro (nol lag & nol rasa aneh):
+        // - <= 0.014 rad/s (~0.8°/s): getaran diam tangan diredam total.
+        // - 0.014..0.115 rad/s (~0.8°–6.6°/s): kurva halus menahan tremor saat hover tombol kecil.
+        // - >= 0.115 rad/s: 100% 1:1 LINEAR murni gaya Magic Remote TV (feel identik, nol distorsi).
         val speed = hypot(fx, fy)
-        val deadzone = 0.006f
-        if (speed <= deadzone) return
-        val tightZone = 0.090f
+        val deadzone = 0.014f
+        if (speed <= deadzone) {
+            remX *= 0.80f
+            remY *= 0.80f
+            return
+        }
+        val tightZone = 0.115f
         val gainMul = if (speed >= tightZone) {
             1.0f
         } else {
             val t = ((speed - deadzone) / (tightZone - deadzone)).coerceIn(0f, 1f)
-            t * (0.45f + 0.55f * t)
+            t * t * (0.35f + 0.65f * t)
         }
         val vx = fx * gainMul
         val vy = fy * gainMul
@@ -601,6 +603,14 @@ class GyroPointerEngine(
         val stepY = vy * dt * pxPerRadY
         remX += stepX
         remY += stepY
+
+        // Jangkar mikro saat hampir diam (< 0.036 rad/s): tahan osilasi sub-piksel < 1.35 px agar kursor tidak bergetar 1 px
+        if (speed < 0.036f && hypot(remX, remY) < 1.35f) {
+            remX *= 0.85f
+            remY *= 0.85f
+            return
+        }
+
         if (clutchTouching) {
             clutchTravelPx += hypot(stepX, stepY)
             if (clutchTravelPx >= 8f) movedSinceClutch = true

@@ -76,7 +76,7 @@ class PinTrust(expected: String?) : X509TrustManager {
         val exp = expected
         if (exp != null && !exp.equals(fp, ignoreCase = true)) {
             mismatch = true
-            throw CertificateException("Sidik jari sertifikat PC berubah")
+            throw CertificateException("PC certificate fingerprint changed")
         }
     }
 
@@ -756,9 +756,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck di Windows masih versi lama — pasang AllDeck v25.2 di PC")
+                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v25.3 on PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck di Windows masih v${r.ver} (mode JPEG aman) — update ke v25.2 untuk H.264 tajam")
+                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v25.3 for crisp H.264")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -933,7 +933,7 @@ class ConnectionManager(
                         }
                         AudioStreamService.stop(ctx)
                         store.clearSaved()
-                        state.value = Conn.Unpaired("PC tidak mengenali HP ini lagi. Pasangkan ulang dengan PIN.")
+                        state.value = Conn.Unpaired("PC no longer recognizes this phone. Please pair again with PIN.")
                         return
                     }
                     fails++
@@ -952,7 +952,7 @@ class ConnectionManager(
                     }
                     AudioStreamService.stop(ctx)
                     store.clearSaved()
-                    state.value = Conn.Unpaired("Identitas PC berubah (sertifikat baru). Pasangkan ulang dengan PIN.")
+                    state.value = Conn.Unpaired("PC identity changed (new certificate). Please pair again with PIN.")
                     return
                 }
 
@@ -1071,10 +1071,10 @@ class ConnectionManager(
                     else Open.Denied(reason, o.optInt("retry"))
                 )
                 if (!ok && reason == "bad_token" && state.value is Conn.Online) {
-                    handleUnpaired("PC tidak mengenali HP ini lagi. Pasangkan ulang dengan PIN.")
+                    handleUnpaired("PC no longer recognizes this phone. Please pair again with PIN.")
                 }
             }
-            "unpaired" -> handleUnpaired("Perangkat dihapus dari PC. Pasangkan ulang dengan PIN.")
+            "unpaired" -> handleUnpaired("Device was removed from PC. Please pair again with PIN.")
             "udp.ok" -> {
                 udpReady = true
                 udpMouseReady.value = true
@@ -1272,7 +1272,7 @@ class ConnectionManager(
         fallbackHosts: List<String> = emptyList(),
     ): PairResult {
         val candidates = (listOf(host) + fallbackHosts).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (candidates.isEmpty()) return PairResult.Err("Alamat IP PC kosong.")
+        if (candidates.isEmpty()) return PairResult.Err("PC IP address is empty.")
 
         val msg = JSONObject().put("t", "pair").put("pin", pin).put("id", store.deviceId()).put("name", Build.MODEL)
         var lastBadCert = false
@@ -1285,16 +1285,16 @@ class ConnectionManager(
             o.ws.cancel()
             when (val r = o.res) {
                 is Open.Ok -> {
-                    if (r.token.isEmpty()) return PairResult.Err("Respons PC tidak valid")
+                    if (r.token.isEmpty()) return PairResult.Err("Invalid PC response")
                     store.save(Saved(r.serverId, r.name, h, port, r.token, o.trust.seen ?: expectedFp.orEmpty()))
                     start()
                     return PairResult.Ok
                 }
                 is Open.Denied -> return PairResult.Err(
                     when (r.reason) {
-                        "bad_pin" -> "PIN salah atau QR sudah kadaluarsa. Periksa PIN/QR terbaru di PC."
-                        "locked" -> "Terlalu banyak percobaan. Coba lagi dalam ${r.retry} detik (PIN/QR di PC sudah diganti)."
-                        else -> "Pairing ditolak PC."
+                        "bad_pin" -> "Incorrect PIN or expired QR code. Check the latest PIN/QR on PC."
+                        "locked" -> "Too many attempts. Try again in ${r.retry} seconds (PIN/QR on PC has changed)."
+                        else -> "Pairing rejected by PC."
                     }
                 )
                 is Open.BadCert -> lastBadCert = true
@@ -1302,10 +1302,10 @@ class ConnectionManager(
             }
         }
         return if (lastBadCert) {
-            PairResult.Err("Sidik jari sertifikat PC tidak cocok dengan kode QR. Tampilkan ulang QR di PC.")
+            PairResult.Err("PC certificate fingerprint does not match QR code. Show QR again on PC.")
         } else {
             PairResult.Err(
-                "Tidak bisa terhubung ke ${candidates.first()}. Pastikan HP & PC satu Wi-Fi/USB, AllDeck berjalan di Windows, dan firewall sudah diizinkan."
+                "Cannot connect to ${candidates.first()}. Make sure phone & PC are on the same Wi-Fi/USB, AllDeck is running on Windows, and firewall is allowed."
             )
         }
     }
@@ -1699,7 +1699,7 @@ class ConnectionManager(
         if (id in pcSounds) return true
         val pair = store.readSoundBase64(id)
         if (pair == null) {
-            errors.tryEmit("File suara tidak ditemukan di HP")
+            errors.tryEmit("Sound file not found on phone")
             return false
         }
         val waiter = CompletableDeferred<Boolean>()
@@ -1728,7 +1728,7 @@ class ConnectionManager(
     fun playSoundTest(id: String, vol: Int = 100, name: String = "") {
         if (id.isBlank()) return
         if (ws == null) {
-            errors.tryEmit("Belum terhubung ke PC")
+            errors.tryEmit("Not connected to PC")
             return
         }
         scope.launch(Dispatchers.IO) {
@@ -1776,7 +1776,7 @@ class ConnectionManager(
 
     fun macroRun(m: Macro, allMacros: List<Macro> = emptyList()) {
         if (ws == null) {
-            errors.tryEmit("Belum terhubung ke PC")
+            errors.tryEmit("Not connected to PC")
             return
         }
         // Jalur instan soundboard: 1 langkah suara langsung diputar monofonik & tampil di progres bar suara
@@ -1794,7 +1794,7 @@ class ConnectionManager(
             m.steps
         }
         if (flatSteps.isEmpty()) {
-            errors.tryEmit("Macro tidak memiliki langkah yang valid")
+            errors.tryEmit("Macro has no valid steps")
             return
         }
         val missingSounds = flatSteps.filter { it.kind == "sound" && it.v.isNotBlank() && it.v !in pcSounds }

@@ -94,18 +94,18 @@ import kotlin.math.abs
 private data class ExtResPreset(val label: String, val w: Int, val h: Int)
 
 private val EXT_RES_PRESETS = listOf(
-    ExtResPreset("20:9 Tajam", 2400, 1080),
-    ExtResPreset("20:9 Penuh", 1800, 810),
-    ExtResPreset("20:9 Ringan", 1600, 720),
+    ExtResPreset("20:9 Sharp", 2400, 1080),
+    ExtResPreset("20:9 Full", 1800, 810),
+    ExtResPreset("20:9 Light", 1600, 720),
     ExtResPreset("Full HD", 1920, 1080),
     ExtResPreset("HD 720p", 1280, 720),
 )
 
 private val EXT_SIDES = listOf(
-    "right" to "Kanan",
-    "left" to "Kiri",
-    "top" to "Atas",
-    "bottom" to "Bawah",
+    "right" to "Right",
+    "left" to "Left",
+    "top" to "Top",
+    "bottom" to "Bottom",
 )
 
 /**
@@ -239,7 +239,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
             ) {
                 Icon(Icons.Default.DesktopWindows, null, tint = AccentTint, modifier = Modifier.size(38.dp))
                 Text(
-                    "Layar Eksternal belum tersedia",
+                    "External Display unavailable",
                     color = Ink,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -265,7 +265,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             .clickable { leave() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Keluar", color = Danger, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Exit", color = Danger, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Box(
                         Modifier
@@ -279,7 +279,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Coba lagi", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Retry", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -344,7 +344,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                 if (f != null) {
                     Image(
                         bitmap = f.image,
-                        contentDescription = "Layar Eksternal",
+                        contentDescription = "External Display",
                         contentScale = ContentScale.FillBounds,
                         filterQuality = if (scale > 1.02f) FilterQuality.Medium else FilterQuality.Low,
                         modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -362,9 +362,9 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(color = Accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                         Text(
-                            if (connState !is Conn.Online) "Menunggu PC…"
-                            else if (!extInfo.active) "Memperluas layar Windows…"
-                            else "Memuat Monitor #2…",
+                            if (connState !is Conn.Online) "Waiting for PC…"
+                            else if (!extInfo.active) "Extending Windows display…"
+                            else "Loading Monitor #2…",
                             color = Muted,
                             fontSize = 13.sp,
                         )
@@ -609,7 +609,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.Tune, "Kontrol layar eksternal", tint = Ink, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Tune, "External display controls", tint = Ink, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -657,7 +657,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(Icons.Default.TouchApp, null, tint = Ink, modifier = Modifier.size(16.dp))
-                            Text(if (directTouch) "Sentuh" else "Pad", color = Ink, fontSize = pillFs, fontWeight = FontWeight.SemiBold)
+                            Text(if (directTouch) "Touch" else "Pad", color = Ink, fontSize = pillFs, fontWeight = FontWeight.SemiBold)
                         }
 
                         // Keyboard
@@ -692,10 +692,10 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Default.OpenWith, "Posisi", tint = Ink, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.OpenWith, "Position", tint = Ink, modifier = Modifier.size(15.dp))
                             if (landscape) {
                                 Text(
-                                    EXT_SIDES.firstOrNull { it.first == side }?.second ?: "Kanan",
+                                    EXT_SIDES.firstOrNull { it.first == side }?.second ?: "Right",
                                     color = Ink,
                                     fontSize = pillFs,
                                     fontWeight = FontWeight.SemiBold,
@@ -718,7 +718,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Default.AspectRatio, "Resolusi", tint = Ink, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.AspectRatio, "Resolution", tint = Ink, modifier = Modifier.size(15.dp))
                             if (landscape) {
                                 Text(EXT_RES_PRESETS[resIdx].label, color = Ink, fontSize = pillFs, fontWeight = FontWeight.SemiBold)
                             }
@@ -743,7 +743,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Default.ScreenRotation, "Putar layar", tint = Ink, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Default.ScreenRotation, "Rotate display", tint = Ink, modifier = Modifier.size(17.dp))
                         }
 
                         if (scale > 1.02f) {
@@ -775,7 +775,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("Keluar", color = Danger, fontSize = pillFs, fontWeight = FontWeight.SemiBold)
+                            Text("Exit", color = Danger, fontSize = pillFs, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -789,7 +789,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Posisi:", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(end = 2.dp))
+                            Text("Position:", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(end = 2.dp))
                             EXT_SIDES.forEach { (key, lbl) ->
                                 val sel = side == key
                                 Box(
@@ -895,7 +895,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        if (connState is Conn.Online) "Menyambung…" else "Terputus",
+                        if (connState is Conn.Online) "Connecting…" else "Disconnected",
                         color = Muted,
                         fontSize = 12.sp,
                     )

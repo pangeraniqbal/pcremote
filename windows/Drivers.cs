@@ -198,7 +198,7 @@ static class DriverManager
         bool hadSingleMonitor = Screen.AllScreens.Length <= 1;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/25.2 (Windows)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/25.3 (Windows)");
 
         if (installVigem && !IsViGEmInstalled())
         {
@@ -220,7 +220,7 @@ static class DriverManager
         }
 
         if (errs.Count == 0)
-            return (true, "Driver Gamepad & Layar Eksternal siap digunakan.");
+            return (true, "Gamepad & External Display drivers are ready.");
         return (false, string.Join("\n", errs));
     }
 
@@ -241,13 +241,13 @@ static class DriverManager
                 UseShellExecute = false,
                 CreateNoWindow = true,
             });
-            if (p == null) return (false, "Gagal memulai installer ViGEmBus.");
+            if (p == null) return (false, "Failed to start ViGEmBus installer.");
             p.WaitForExit(120_000);
 
             // Beri waktu 1.5 dtk agar layanan driver terdaftar
             for (int i = 0; i < 15 && !IsViGEmInstalled(); i++) Thread.Sleep(150);
             if (IsViGEmInstalled()) return (true, "");
-            return (false, $"Installer keluar dengan kode {p.ExitCode}.");
+            return (false, $"Installer exited with code {p.ExitCode}.");
         }
         catch (Exception ex)
         {
@@ -278,7 +278,7 @@ static class DriverManager
 
             string? infPath = Directory.GetFiles(extractDir, "MttVDD.inf", SearchOption.AllDirectories).FirstOrDefault();
             if (string.IsNullOrEmpty(infPath))
-                return (false, "File MttVDD.inf tidak ditemukan dalam arsip driver.");
+                return (false, "MttVDD.inf not found in driver archive.");
 
             // Tulis konfigurasi resolusi HP (20:9 & 16:9 @ 60 Hz) sebelum driver dimuat agar langsung terbaca!
             EnsureVddSettingsXml(overwriteIfMissingOnly: false);
@@ -287,7 +287,7 @@ static class DriverManager
             if (!FindMttVddPresent(presentOnly: false))
             {
                 if (!CreateRootMttVddNode(out int createErr))
-                    return (false, $"Gagal mendaftarkan node perangkat virtual (Win32 {createErr}).");
+                    return (false, $"Failed to register virtual device node (Win32 {createErr}).");
             }
 
             // Pasang driver resmi bertanda tangan SignPath/GlobalSign ke node Root\MttVDD
@@ -297,7 +297,7 @@ static class DriverManager
                 // Cadangan: staging via pnputil lalu coba ulang 1x
                 RunQuiet("pnputil.exe", $"/add-driver \"{infPath}\" /install", 45_000);
                 if (!IsVddInstalled() && !UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, VddHwId, infPath, INSTALLFLAG_FORCE, out _))
-                    return (false, $"UpdateDriver gagal (Win32 {err}).");
+                    return (false, $"UpdateDriver failed (Win32 {err}).");
             }
 
             // Tunggu driver UMDF aktif lalu kembalikan ke 1 layar (Internal) bila laptop awalnya 1 layar
@@ -308,7 +308,7 @@ static class DriverManager
                 DisplayManager.ApplyInternalOnly();
             }
 
-            return IsVddInstalled() ? (true, "") : (false, "Perangkat Virtual Display belum aktif.");
+            return IsVddInstalled() ? (true, "") : (false, "Virtual Display device is not active yet.");
         }
         catch (Exception ex)
         {
@@ -484,7 +484,7 @@ static class DriverManager
             catch { }
         }
 
-        return (true, "Pembersihan driver selesai.");
+        return (true, "Driver cleanup completed.");
     }
 
     static void UninstallVdd()

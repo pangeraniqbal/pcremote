@@ -157,13 +157,13 @@ private val windowsDeck = DeckProfile(
     title = "Windows",
     acts = listOf(
         Act("File Explorer", Icons.Default.Folder, "E", listOf("win")),
-        Act("Cari di PC", Icons.Default.Search, "S", listOf("win")),
+        Act("Search PC", Icons.Default.Search, "S", listOf("win")),
         Act("Clipboard", Icons.Default.ContentPaste, "V", listOf("win")),
         Act("Emoji", Icons.Default.EmojiEmotions, ".", listOf("win")),
         Act("Task Manager", Icons.Default.Dashboard, "Esc", listOf("ctrl", "shift")),
         Act("Settings", Icons.Default.Settings, "I", listOf("win")),
-        Act("Folder Baru", Icons.Default.CreateNewFolder, "N", listOf("ctrl", "shift")),
-        Act("Kunci PC", Icons.Default.Lock, "L", listOf("win")),
+        Act("New Folder", Icons.Default.CreateNewFolder, "N", listOf("ctrl", "shift")),
+        Act("Lock PC", Icons.Default.Lock, "L", listOf("win")),
     ),
 )
 
@@ -172,15 +172,15 @@ private val mediaDeck = DeckProfile(
     title = "Media",
     acts = listOf(
         Act("Play / Pause", Icons.Default.PlayCircle, "Space", span = 2, primary = true),
-        Act("Mundur", Icons.Default.FastRewind, "Left"),
-        Act("Maju", Icons.Default.FastForward, "Right"),
+        Act("Rewind", Icons.Default.FastRewind, "Left"),
+        Act("Forward", Icons.Default.FastForward, "Right"),
         Act("Volume -", Icons.Default.VolumeDown, "Down"),
         Act("Volume +", Icons.Default.VolumeUp, "Up"),
-        Act("Layar Penuh", Icons.Default.Fullscreen, "F"),
+        Act("Fullscreen", Icons.Default.Fullscreen, "F"),
         Act("Mini Player", Icons.Default.PictureInPictureAlt, "I"),
         Act("Subtitle", Icons.Default.Subtitles, "C"),
         Act("Mute Video", Icons.Default.VolumeOff, "M"),
-        Act("Video Berikut", Icons.Default.SkipNext, "N", listOf("shift"), span = 2),
+        Act("Next Video", Icons.Default.SkipNext, "N", listOf("shift"), span = 2),
     ),
 )
 
@@ -188,31 +188,31 @@ private val browserDeck = DeckProfile(
     id = "browser",
     title = "Browser",
     acts = listOf(
-        Act("Tab Sebelum", Icons.Default.ArrowBack, "Tab", listOf("ctrl", "shift")),
-        Act("Tab Berikut", Icons.Default.ArrowForward, "Tab", listOf("ctrl")),
-        Act("Tab Baru", Icons.Default.OpenInNew, "T", listOf("ctrl"), primary = true),
-        Act("Tutup Tab", Icons.Default.Close, "W", listOf("ctrl"), danger = true),
+        Act("Prev Tab", Icons.Default.ArrowBack, "Tab", listOf("ctrl", "shift")),
+        Act("Next Tab", Icons.Default.ArrowForward, "Tab", listOf("ctrl")),
+        Act("New Tab", Icons.Default.OpenInNew, "T", listOf("ctrl"), primary = true),
+        Act("Close Tab", Icons.Default.Close, "W", listOf("ctrl"), danger = true),
         Act("Refresh", Icons.Default.Refresh, "R", listOf("ctrl")),
         Act("Address Bar", Icons.Default.Search, "L", listOf("ctrl")),
-        Act("Buka Kembali", Icons.Default.Restore, "T", listOf("ctrl", "shift")),
-        Act("Cari Halaman", Icons.Default.FindReplace, "F", listOf("ctrl")),
+        Act("Reopen Tab", Icons.Default.Restore, "T", listOf("ctrl", "shift")),
+        Act("Find in Page", Icons.Default.FindReplace, "F", listOf("ctrl")),
         Act("Downloads", Icons.Default.Download, "J", listOf("ctrl")),
-        Act("Riwayat", Icons.Default.History, "H", listOf("ctrl")),
+        Act("History", Icons.Default.History, "H", listOf("ctrl")),
     ),
 )
 
 private val presentDeck = DeckProfile(
     id = "present",
-    title = "Presentasi",
+    title = "Presentation",
     acts = listOf(
-        Act("Slide Sebelum", Icons.Default.ArrowBack, "Left"),
-        Act("Slide Berikut", Icons.Default.ArrowForward, "Right", primary = true),
-        Act("Mulai Slide", Icons.Default.Slideshow, "F5"),
-        Act("Dari Slide Ini", Icons.Default.PlayArrow, "F5", listOf("shift")),
+        Act("Prev Slide", Icons.Default.ArrowBack, "Left"),
+        Act("Next Slide", Icons.Default.ArrowForward, "Right", primary = true),
+        Act("Start Slide", Icons.Default.Slideshow, "F5"),
+        Act("From Current", Icons.Default.PlayArrow, "F5", listOf("shift")),
         Act("Laser", Icons.Default.Edit, "L", listOf("ctrl")),
-        Act("Akhiri Slide", Icons.Default.Stop, "Esc", danger = true),
-        Act("Layar Hitam", Icons.Default.DarkMode, "B"),
-        Act("Layar Putih", Icons.Default.LightMode, "W"),
+        Act("End Slide", Icons.Default.Stop, "Esc", danger = true),
+        Act("Black Screen", Icons.Default.DarkMode, "B"),
+        Act("White Screen", Icons.Default.LightMode, "W"),
     ),
 )
 
@@ -221,14 +221,14 @@ private val codeDeck = DeckProfile(
     title = "VS Code",
     acts = listOf(
         Act("Run / Debug", Icons.Default.PlayArrow, "F5", primary = true),
-        Act("Simpan", Icons.Default.Save, "S", listOf("ctrl")),
-        Act("Format Kode", Icons.Default.AutoFixHigh, "F", listOf("shift", "alt")),
+        Act("Save", Icons.Default.Save, "S", listOf("ctrl")),
+        Act("Format Code", Icons.Default.AutoFixHigh, "F", listOf("shift", "alt")),
         Act("Terminal", Icons.Default.Terminal, "`", listOf("ctrl")),
-        Act("Komentar", Icons.Default.Comment, "/", listOf("ctrl")),
-        Act("Buka Cepat", Icons.Default.Search, "P", listOf("ctrl")),
+        Act("Comment", Icons.Default.Comment, "/", listOf("ctrl")),
+        Act("Quick Open", Icons.Default.Search, "P", listOf("ctrl")),
         Act("Command", Icons.Default.Build, "P", listOf("ctrl", "shift")),
-        Act("Cari di File", Icons.Default.FindReplace, "F", listOf("ctrl", "shift")),
-        Act("Duplikat Baris", Icons.Default.ContentCopy, "Down", listOf("shift", "alt")),
+        Act("Find in Files", Icons.Default.FindReplace, "F", listOf("ctrl", "shift")),
+        Act("Duplicate Line", Icons.Default.ContentCopy, "Down", listOf("shift", "alt")),
         Act("Sidebar", Icons.Default.Dashboard, "B", listOf("ctrl")),
     ),
 )
@@ -246,55 +246,55 @@ private val editingDeck = DeckProfile(
         Act("Redo", Icons.Default.Redo, "Z", listOf("ctrl", "shift")),
         Act("Zoom Out", Icons.Default.ZoomOut, "-"),
         Act("Zoom In", Icons.Default.ZoomIn, "="),
-        Act("Hapus Klip", Icons.Default.Delete, "Delete", span = 2, danger = true),
+        Act("Delete Clip", Icons.Default.Delete, "Delete", span = 2, danger = true),
     ),
 )
 
 private val designDeck = DeckProfile(
     id = "design",
-    title = "Desain",
+    title = "Design",
     acts = listOf(
         Act("Undo", Icons.Default.Undo, "Z", listOf("ctrl")),
         Act("Redo", Icons.Default.Redo, "Z", listOf("ctrl", "shift")),
-        Act("Duplikat", Icons.Default.ContentCopy, "D", listOf("ctrl")),
-        Act("Batal Pilih", Icons.Default.Close, "Esc"),
+        Act("Duplicate", Icons.Default.ContentCopy, "D", listOf("ctrl")),
+        Act("Deselect", Icons.Default.Close, "Esc"),
         Act("Zoom Out", Icons.Default.ZoomOut, "-", listOf("ctrl")),
         Act("Zoom In", Icons.Default.ZoomIn, "=", listOf("ctrl")),
         Act("Group", Icons.Default.Folder, "G", listOf("ctrl")),
         Act("Ungroup", Icons.Default.OpenInNew, "G", listOf("ctrl", "shift")),
         Act("Reset Zoom", Icons.Default.FitScreen, "0", listOf("ctrl")),
-        Act("Simpan", Icons.Default.Save, "S", listOf("ctrl"), primary = true),
+        Act("Save", Icons.Default.Save, "S", listOf("ctrl"), primary = true),
     ),
 )
 
 private val commsDeck = DeckProfile(
     id = "comms",
-    title = "Komunikasi",
+    title = "Communication",
     acts = listOf(
-        Act("Mic PC", Icons.Default.MicOff, "", span = 2, cmd = "mic.toggle", primary = true),
+        Act("PC Mic", Icons.Default.MicOff, "", span = 2, cmd = "mic.toggle", primary = true),
         Act("Mic", Icons.Default.Mic, "A", listOf("alt"), hint = "Zoom"),
-        Act("Kamera", Icons.Default.Videocam, "V", listOf("alt"), hint = "Zoom"),
+        Act("Camera", Icons.Default.Videocam, "V", listOf("alt"), hint = "Zoom"),
         Act("Mic", Icons.Default.MicOff, "D", listOf("ctrl"), hint = "Meet"),
-        Act("Kamera", Icons.Default.Videocam, "E", listOf("ctrl"), hint = "Meet"),
+        Act("Camera", Icons.Default.Videocam, "E", listOf("ctrl"), hint = "Meet"),
         Act("Mic", Icons.Default.MicOff, "M", listOf("ctrl", "shift"), hint = "Discord / Teams"),
         Act("Deafen", Icons.Default.VolumeOff, "D", listOf("ctrl", "shift"), hint = "Discord"),
-        Act("Share Layar", Icons.Default.ScreenShare, "S", listOf("alt"), hint = "Zoom"),
-        Act("Cari Chat", Icons.Default.Search, "K", listOf("ctrl")),
+        Act("Share Screen", Icons.Default.ScreenShare, "S", listOf("alt"), hint = "Zoom"),
+        Act("Search Chat", Icons.Default.Search, "K", listOf("ctrl")),
     ),
 )
 
 private val officeDeck = DeckProfile(
     id = "office",
-    title = "Dokumen",
+    title = "Documents",
     acts = listOf(
-        Act("Simpan", Icons.Default.Save, "S", listOf("ctrl"), primary = true),
-        Act("Cari", Icons.Default.Search, "F", listOf("ctrl")),
+        Act("Save", Icons.Default.Save, "S", listOf("ctrl"), primary = true),
+        Act("Find", Icons.Default.Search, "F", listOf("ctrl")),
         Act("Bold", Icons.Default.FormatBold, "B", listOf("ctrl")),
         Act("Italic", Icons.Default.FormatItalic, "I", listOf("ctrl")),
         Act("Underline", Icons.Default.FormatUnderlined, "U", listOf("ctrl")),
-        Act("Pilih Semua", Icons.Default.SelectAll, "A", listOf("ctrl")),
-        Act("Ganti Teks", Icons.Default.FindReplace, "H", listOf("ctrl")),
-        Act("Cetak", Icons.Default.Print, "P", listOf("ctrl")),
+        Act("Select All", Icons.Default.SelectAll, "A", listOf("ctrl")),
+        Act("Replace Text", Icons.Default.FindReplace, "H", listOf("ctrl")),
+        Act("Print", Icons.Default.Print, "P", listOf("ctrl")),
     ),
 )
 
@@ -514,12 +514,12 @@ private fun AppsDeckTab() {
             ) { a ->
                 val isMic = a.cmd == "mic.toggle"
                 val subLabel = when {
-                    isMic -> if (micOff) "Mati" else "Aktif"
+                    isMic -> if (micOff) "Muted" else "Active"
                     !a.hint.isNullOrBlank() -> a.hint
                     else -> null
                 }
                 DeckKeycap(
-                    label = if (isMic && micOff) "Mic Mati" else a.label,
+                    label = if (isMic && micOff) "Mic Muted" else a.label,
                     icon = if (isMic && !micOff) Icons.Default.Mic else a.icon,
                     sub = subLabel,
                     modifier = Modifier.height(tileH),
@@ -581,7 +581,7 @@ private fun ShortcutsTab() {
         ) {
             Icon(Icons.Default.OpenWith, null, tint = Ink, modifier = Modifier.size(14.dp))
             Text(
-                if (showDpad) "D-Pad aktif" else "Tampil D-Pad",
+                if (showDpad) "D-Pad On" else "Show D-Pad",
                 color = Ink,
                 fontSize = if (narrow) 11.5.sp else 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -593,7 +593,7 @@ private fun ShortcutsTab() {
     val captureRow: @Composable (Modifier) -> Unit = { rowMod ->
         Row(rowMod.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
             ShortcutMiniTile(
-                label = if (micOff) "Mic Mati" else (if (narrow) "Mic" else "Mikrofon"),
+                label = if (micOff) "Mic Muted" else (if (narrow) "Mic" else "Microphone"),
                 icon = if (micOff) Icons.Default.MicOff else Icons.Default.Mic,
                 active = micOff,
                 dotColor = if (audio.mic == "on") Good else if (micOff) Danger else null,
@@ -609,7 +609,7 @@ private fun ShortcutsTab() {
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             ) { Core.conn.combo("S", "win", "shift") }
             ShortcutMiniTile(
-                label = "Rekam",
+                label = "Record",
                 icon = Icons.Default.FiberManualRecord,
                 compact = compact || narrow,
                 radius = cardRad,
@@ -663,7 +663,7 @@ private fun ShortcutsTab() {
         ) {
             Icon(Icons.Default.Close, null, tint = btnFg, modifier = Modifier.size(18.dp))
             Text(
-                if (closeArmed) (if (narrow) "Ketuk lagi" else "Ketuk lagi untuk tutup") else "Tutup aplikasi aktif",
+                if (closeArmed) (if (narrow) "Tap again" else "Tap again to close") else "Close active app",
                 color = btnFg,
                 fontSize = if (narrow) 13.5.sp else 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -688,15 +688,15 @@ private fun ShortcutsTab() {
                 val showNavLabel = !(compact && !narrow)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        NavWinCard("Ganti window", Icons.Default.FlipToFront, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                        NavWinCard("Switch Window", Icons.Default.FlipToFront, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                             Core.conn.combo("Tab", "alt")
                         }
-                        NavWinCard("Ganti tab", Icons.Default.Tab, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                        NavWinCard("Switch Tab", Icons.Default.Tab, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                             Core.conn.combo("Tab", "ctrl")
                         }
                     }
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        NavWinCard("Semua window", Icons.Default.Dashboard, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
+                        NavWinCard("All Windows", Icons.Default.Dashboard, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
                             Core.conn.combo("Tab", "win")
                         }
                         NavWinCard("Desktop", Icons.Default.DesktopWindows, showNavLabel, narrow, cardRad, Modifier.weight(1f).fillMaxHeight()) {
@@ -708,18 +708,18 @@ private fun ShortcutsTab() {
                 // 3×3 DPadGrid V2: 4 sudut hanya ikon (tanpa tulisan Window/Tab/Semua/Desktop), Enter di tengah biru
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        DpadCell("Ganti window", Icons.Default.FlipToFront, showLabel = false, compact = compact, radius = cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Tab", "alt") }
-                        DpadArrowCell(Icons.Default.KeyboardArrowUp, "Atas", compact && !narrow, cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Up") }
-                        DpadCell("Ganti tab", Icons.Default.Tab, showLabel = false, compact = compact, radius = cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Tab", "ctrl") }
+                        DpadCell("Switch Window", Icons.Default.FlipToFront, showLabel = false, compact = compact, radius = cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Tab", "alt") }
+                        DpadArrowCell(Icons.Default.KeyboardArrowUp, "Up", compact && !narrow, cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Up") }
+                        DpadCell("Switch Tab", Icons.Default.Tab, showLabel = false, compact = compact, radius = cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Tab", "ctrl") }
                     }
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        DpadArrowCell(Icons.Default.KeyboardArrowLeft, "Kiri", compact && !narrow, cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Left") }
+                        DpadArrowCell(Icons.Default.KeyboardArrowLeft, "Left", compact && !narrow, cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Left") }
                         DpadCell("Enter", Icons.Default.KeyboardReturn, showLabel = !compact, compact = compact, radius = cardRad, primary = true, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Enter") }
-                        DpadArrowCell(Icons.Default.KeyboardArrowRight, "Kanan", compact && !narrow, cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Right") }
+                        DpadArrowCell(Icons.Default.KeyboardArrowRight, "Right", compact && !narrow, cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Right") }
                     }
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        DpadCell("Semua window", Icons.Default.Dashboard, showLabel = false, compact = compact, radius = cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Tab", "win") }
-                        DpadArrowCell(Icons.Default.KeyboardArrowDown, "Bawah", compact && !narrow, cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Down") }
+                        DpadCell("All Windows", Icons.Default.Dashboard, showLabel = false, compact = compact, radius = cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Tab", "win") }
+                        DpadArrowCell(Icons.Default.KeyboardArrowDown, "Down", compact && !narrow, cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("Down") }
                         DpadCell("Desktop", Icons.Default.DesktopWindows, showLabel = false, compact = compact, radius = cardRad, modifier = Modifier.weight(1f).fillMaxHeight()) { Core.conn.combo("D", "win") }
                     }
                 }
@@ -728,7 +728,7 @@ private fun ShortcutsTab() {
     }
 
     if (wide) {
-        // Landscape tanpa layar V2: 2 kolom seimbang, tanpa label "Tangkap & ketik" / "Edit" agar area tombol maksimal
+        // Landscape tanpa layar V2: 2 kolom seimbang, tanpa label "Capture & Type" / "Edit" agar area tombol maksimal
         Row(
             Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -746,7 +746,7 @@ private fun ShortcutsTab() {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    V2SectionLabel("Navigasi", Modifier.weight(1f))
+                    V2SectionLabel("Navigation", Modifier.weight(1f))
                     dpadTogglePill()
                 }
                 navGridBlock(Modifier.weight(1f))
@@ -763,7 +763,7 @@ private fun ShortcutsTab() {
             captureRow(Modifier.height(62.dp))
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                V2SectionLabel("Navigasi", Modifier.weight(1f))
+                V2SectionLabel("Navigation", Modifier.weight(1f))
                 dpadTogglePill()
             }
             navGridBlock(Modifier.height(if (showDpad) 190.dp else 148.dp))
@@ -783,11 +783,11 @@ private fun ShortcutsTab() {
             Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
         ) {
-            if (!compact) V2SectionLabel("Tangkap & ketik")
+            if (!compact) V2SectionLabel("Capture & Type")
             captureRow(Modifier.height(miniRowH))
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                V2SectionLabel("Navigasi", Modifier.weight(1f))
+                V2SectionLabel("Navigation", Modifier.weight(1f))
                 dpadTogglePill()
             }
             navGridBlock(Modifier.weight(1f))
@@ -1003,7 +1003,7 @@ private fun CustomHotkeysSheet(
     val hf = LocalHapticFeedback.current
     V2BottomSheet(onDismiss = onDismiss, scrollable = false) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Hotkey kustom", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("Custom Hotkeys", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             if (keys.isEmpty()) {
                 Box(
                     Modifier
@@ -1013,7 +1013,7 @@ private fun CustomHotkeysSheet(
                         .padding(vertical = 22.dp, horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Belum ada hotkey kustom tersimpan.", color = Muted, fontSize = 13.5.sp)
+                    Text("No custom hotkeys saved yet.", color = Muted, fontSize = 13.5.sp)
                 }
             } else {
                 LazyColumn(
@@ -1042,7 +1042,7 @@ private fun CustomHotkeysSheet(
                                 Text(comboText(h.mods, h.key), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             IconButton(onClick = { onEdit(h) }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.Edit, "Ubah hotkey", tint = Muted, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Edit, "Edit hotkey", tint = Muted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -1059,7 +1059,7 @@ private fun CustomHotkeysSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Default.Add, null, tint = Ink, modifier = Modifier.size(18.dp))
-                Text("Hotkey baru", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("New Hotkey", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
             Box(
                 Modifier
@@ -1070,7 +1070,7 @@ private fun CustomHotkeysSheet(
                     .clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Tutup", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Close", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

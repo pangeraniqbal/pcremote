@@ -287,15 +287,15 @@ sealed class MainForm : Form
     readonly PinGuard pin = new();
     readonly RemoteServer server;
     readonly NotifyIcon tray = new();
-    readonly ToolStripMenuItem trayStatusItem = new("●  Siap") { Enabled = false };
+    readonly ToolStripMenuItem trayStatusItem = new("●  Ready") { Enabled = false };
     readonly Label status = new(), pinLabel = new(), addrLink = new(), devCount = new();
     readonly Label emptyTitle = new(), emptySub = new();
     readonly ListBox list = new();
     readonly ToggleSwitch auto = new();
     readonly ToggleSwitch autoAdmin = new();
     bool syncingAuto;
-    readonly GroupedRowButton removeRow = new("Hapus perangkat") { CenterText = true, RightText = "" };
-    readonly GroupedRowButton driverRow = new("Driver Gamepad & Layar") { RightText = "Memeriksa…" };
+    readonly GroupedRowButton removeRow = new("Remove device") { CenterText = true, RightText = "" };
+    readonly GroupedRowButton driverRow = new("Gamepad & Display Drivers") { RightText = "Checking…" };
     readonly GroupedRowButton refreshNetRow = new("Refresh IP");
     bool driverBusy;
     DriverStatus lastDriverStatus = new(false, false, false, false);
@@ -354,7 +354,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v25.2", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v25.3", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -373,7 +373,7 @@ sealed class MainForm : Form
         var pinCard = new RoundedPanel { Size = new Size(376, 156), FillColor = Panel, Radius = 16 };
         var pinCap = new Label
         {
-            Text = "PIN untuk HP", AutoSize = true, Location = new Point(16, 12),
+            Text = "PIN for Phone", AutoSize = true, Location = new Point(16, 12),
             ForeColor = Muted, Font = new Font("Segoe UI Semibold", 8.5f), BackColor = Panel,
         };
         pinLabel.AutoSize = true;
@@ -393,15 +393,15 @@ sealed class MainForm : Form
         addrLink.Cursor = Cursors.Hand;
         addrLink.Click += (_, _) => CopyIp();
 
-        var qrBtn = new PillButton("Tampilkan QR")
+        var qrBtn = new PillButton("Show QR")
         {
             Size = new Size(167, 38), Location = new Point(16, 104),
             FillColor = Accent, HoverColor = AccentHover, TextColor = Ink, Radius = 12,
         };
-        tip.SetToolTip(qrBtn, "Tampilkan kode QR untuk dipindai dari AllDeck di HP");
+        tip.SetToolTip(qrBtn, "Show QR code to scan from AllDeck on your phone");
         qrBtn.Click += (_, _) => ShowQrDialog();
 
-        var newPinBtn = new PillButton("PIN baru")
+        var newPinBtn = new PillButton("New PIN")
         {
             Size = new Size(167, 38), Location = new Point(193, 104),
             FillColor = Surf2, HoverColor = Color.FromArgb(62, 62, 66), TextColor = Ink, Radius = 12,
@@ -423,11 +423,11 @@ sealed class MainForm : Form
         pinCard.Controls.AddRange(new Control[] { pinCap, pinLabel, addrLink, qrBtn, newPinBtn });
         AddRow(pinCard, 10);
 
-        // ---- Card 2: Perangkat (Grouped List + Empty State + Hapus perangkat)
+        // ---- Card 2: Devices (Grouped List + Empty State + Remove device)
         var devHdr = new Panel { Size = new Size(376, 22), BackColor = Bg };
         devHdr.Controls.Add(new Label
         {
-            Text = "Perangkat", AutoSize = true, Location = new Point(4, 2),
+            Text = "Devices", AutoSize = true, Location = new Point(4, 2),
             ForeColor = Muted, Font = new Font("Segoe UI Semibold", 8.8f), BackColor = Bg,
         });
         devCount.AutoSize = false;
@@ -454,7 +454,7 @@ sealed class MainForm : Form
         list.DrawItem += DrawDeviceItem;
         list.SelectedIndexChanged += (_, _) => removeRow.Enabled = list.SelectedItem is Item;
 
-        emptyTitle.Text = "Belum ada HP terhubung";
+        emptyTitle.Text = "No phone connected yet";
         emptyTitle.AutoSize = false;
         emptyTitle.Size = new Size(344, 24);
         emptyTitle.Location = new Point(16, 48);
@@ -464,7 +464,7 @@ sealed class MainForm : Form
         emptyTitle.BackColor = Panel;
         emptyTitle.Font = new Font("Segoe UI Semibold", 9.8f);
 
-        emptySub.Text = "Pindai QR atau masukkan PIN di HP";
+        emptySub.Text = "Scan QR or enter PIN on your phone";
         emptySub.AutoSize = false;
         emptySub.Size = new Size(344, 22);
         emptySub.Location = new Point(16, 74);
@@ -486,11 +486,11 @@ sealed class MainForm : Form
         devCard.Controls.AddRange(new Control[] { emptyTitle, emptySub, list, removeRow });
         AddRow(devCard, 6);
 
-        // ---- Card 3: Pengaturan (iOS Grouped 4-Row Card)
+        // ---- Card 3: Settings (iOS Grouped Row Card)
         var setHdr = new Panel { Size = new Size(376, 22), BackColor = Bg };
         setHdr.Controls.Add(new Label
         {
-            Text = "Pengaturan", AutoSize = true, Location = new Point(4, 2),
+            Text = "Settings", AutoSize = true, Location = new Point(4, 2),
             ForeColor = Muted, Font = new Font("Segoe UI Semibold", 8.8f), BackColor = Bg,
         });
         AddRow(setHdr, 12);
@@ -505,7 +505,7 @@ sealed class MainForm : Form
         };
         var autoLbl = new Label
         {
-            Text = "Mulai otomatis", AutoSize = true, Location = new Point(10, 10),
+            Text = "Start automatically", AutoSize = true, Location = new Point(10, 10),
             ForeColor = Ink, BackColor = Panel, Font = new Font("Segoe UI", 9.5f), Cursor = Cursors.Hand,
         };
         auto.Location = new Point(306, 7);
@@ -600,13 +600,13 @@ sealed class MainForm : Form
         };
         var autoAdminLbl = new Label
         {
-            Text = "Mulai otomatis (Admin)", AutoSize = true, Location = new Point(10, 10),
+            Text = "Start automatically (Admin)", AutoSize = true, Location = new Point(10, 10),
             ForeColor = Ink, BackColor = Panel, Font = new Font("Segoe UI", 9.5f), Cursor = Cursors.Hand,
         };
         autoAdmin.Location = new Point(306, 7);
         autoAdmin.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        tip.SetToolTip(autoAdminRow, "Jalankan otomatis sebagai Administrator saat login (via Task Scheduler, tanpa pop-up UAC)");
-        tip.SetToolTip(autoAdminLbl, "Jalankan otomatis sebagai Administrator saat login (via Task Scheduler, tanpa pop-up UAC)");
+        tip.SetToolTip(autoAdminRow, "Run automatically as Administrator at logon (via Task Scheduler, no UAC prompt)");
+        tip.SetToolTip(autoAdminLbl, "Run automatically as Administrator at logon (via Task Scheduler, no UAC prompt)");
         autoAdmin.CheckedChanged += (_, _) =>
         {
             if (syncingAuto) return;
@@ -636,20 +636,20 @@ sealed class MainForm : Form
         autoAdminRow.Controls.AddRange(new Control[] { autoAdminLbl, autoAdmin });
 
         bool elevated = IsElevated();
-        var adminRow = new GroupedRowButton("Mode Admin")
+        var adminRow = new GroupedRowButton("Admin Mode")
         {
             Location = new Point(6, 86), Size = new Size(364, 40),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            RightText = elevated ? "Aktif ✓" : "›",
+            RightText = elevated ? "Active ✓" : "›",
             RightTextColor = elevated ? Good : Muted,
             Cursor = elevated ? Cursors.Default : Cursors.Hand,
         };
         tip.SetToolTip(adminRow, elevated
-            ? "Berjalan sebagai Administrator (kursor & shortcut aktif di Task Manager / jendela Admin)"
-            : "Jalankan ulang sekarang sebagai Administrator agar kursor & shortcut bekerja di Task Manager / jendela Admin");
+            ? "Running as Administrator (cursor & shortcuts work in Task Manager / Admin windows)"
+            : "Restart as Administrator so cursor & shortcuts work in Task Manager / Admin windows");
         if (!elevated) adminRow.Click += (_, _) => RestartAsAdmin();
 
-        var fwRow = new GroupedRowButton("Izinkan di Firewall")
+        var fwRow = new GroupedRowButton("Allow in Firewall")
         {
             Location = new Point(6, 126), Size = new Size(364, 40),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
@@ -706,7 +706,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "AllDeck v25.2";
+        tray.Text = "AllDeck v25.3";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -720,13 +720,13 @@ sealed class MainForm : Form
         trayStatusItem.Font = new Font("Segoe UI Semibold", 9.2f);
         menu.Items.Add(trayStatusItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Buka AllDeck", null, (_, _) => ShowWindow());
-        menu.Items.Add("Tampilkan QR", null, (_, _) => { ShowWindow(); ShowQrDialog(); });
-        menu.Items.Add("PIN baru", null, (_, _) => pin.Regenerate());
-        menu.Items.Add("Refresh jaringan", null, (_, _) => RefreshNetwork());
-        if (!elevated) menu.Items.Add("Mode Admin", null, (_, _) => RestartAsAdmin());
+        menu.Items.Add("Open AllDeck", null, (_, _) => ShowWindow());
+        menu.Items.Add("Show QR", null, (_, _) => { ShowWindow(); ShowQrDialog(); });
+        menu.Items.Add("New PIN", null, (_, _) => pin.Regenerate());
+        menu.Items.Add("Refresh Network", null, (_, _) => RefreshNetwork());
+        if (!elevated) menu.Items.Add("Admin Mode", null, (_, _) => RestartAsAdmin());
         menu.Items.Add(new ToolStripSeparator());
-        var exitItem = new ToolStripMenuItem("Keluar", null, (_, _) => { quitting = true; Close(); })
+        var exitItem = new ToolStripMenuItem("Exit", null, (_, _) => { quitting = true; Close(); })
         {
             ForeColor = Danger,
             Font = new Font("Segoe UI Semibold", 9.3f),
@@ -756,7 +756,7 @@ sealed class MainForm : Form
         try { server.Start(); }
         catch (Exception ex)
         {
-            MessageBox.Show($"Server gagal dijalankan di port {RemoteServer.Port}:\n{ex.Message}", "AllDeck");
+            MessageBox.Show($"Failed to start server on port {RemoteServer.Port}:\n{ex.Message}", "AllDeck");
         }
 
         timer.Tick += (_, _) => { pin.RegenerateIfOld(TimeSpan.FromMinutes(10)); UpdateAddr(); };
@@ -823,15 +823,15 @@ sealed class MainForm : Form
         {
             Clipboard.SetText(primaryIp);
             copyFeedback = true;
-            addrLink.Text = $"{primaryIp} : {RemoteServer.Port}  ·  Tersalin ✓";
+            addrLink.Text = $"{primaryIp} : {RemoteServer.Port}  ·  Copied ✓";
             addrLink.ForeColor = Good;
             _ = Task.Delay(1400).ContinueWith(_ => Post(() =>
             {
                 copyFeedback = false;
                 addrLink.ForeColor = AccentTint;
                 addrLink.Text = string.IsNullOrEmpty(primaryIp)
-                    ? "Tidak ada jaringan lokal"
-                    : $"{primaryIp} : {RemoteServer.Port}  ·  Salin";
+                    ? "No local network"
+                    : $"{primaryIp} : {RemoteServer.Port}  ·  Copy";
             }));
         }
         catch { }
@@ -841,7 +841,7 @@ sealed class MainForm : Form
     {
         server.ResetNetwork(killClients: false, force: true);
         UpdateAddr();
-        refreshNetRow.RightText = "Diperbarui ✓";
+        refreshNetRow.RightText = "Updated ✓";
         refreshNetRow.RightTextColor = Good;
         _ = Task.Delay(1400).ContinueWith(_ => Post(() =>
         {
@@ -854,12 +854,12 @@ sealed class MainForm : Form
     {
         var ips = GetLocalIps();
         primaryIp = ips.FirstOrDefault() ?? "";
-        fullAddrText = ips.Count == 0 ? "Tidak ada jaringan lokal" : string.Join(" / ", ips) + $" :{RemoteServer.Port}";
+        fullAddrText = ips.Count == 0 ? "No local network" : string.Join(" / ", ips) + $" :{RemoteServer.Port}";
         if (!copyFeedback)
         {
             addrLink.Text = string.IsNullOrEmpty(primaryIp)
-                ? "Tidak ada jaringan lokal"
-                : $"{primaryIp} : {RemoteServer.Port}  ·  Salin";
+                ? "No local network"
+                : $"{primaryIp} : {RemoteServer.Port}  ·  Copy";
             addrLink.ForeColor = string.IsNullOrEmpty(primaryIp) ? Muted : AccentTint;
             addrLink.Cursor = string.IsNullOrEmpty(primaryIp) ? Cursors.Default : Cursors.Hand;
         }
@@ -925,11 +925,11 @@ sealed class MainForm : Form
         var streamInfo = server.StreamSummary();
         bool hasConn = names.Count > 0;
         status.Text = hasConn
-            ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
-            : "●  Siap, menunggu HP";
+            ? "●  Connected · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
+            : "●  Ready, waiting for phone";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "AllDeck — Terhubung" : "AllDeck v25.2";
-        trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
+        tray.Text = hasConn ? "AllDeck — Connected" : "AllDeck v25.3";
+        trayStatusItem.Text = hasConn ? "●  Connected · " + string.Join(", ", names) : "●  Ready";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 
         var p = pin.Pin;
@@ -999,7 +999,7 @@ sealed class MainForm : Form
     void RemoveSelected()
     {
         if (list.SelectedItem is not Item it) return;
-        if (MessageBox.Show($"Hapus \"{it.D.Name}\"?", "AllDeck",
+        if (MessageBox.Show($"Remove \"{it.D.Name}\"?", "AllDeck",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         cfg.Remove(it.D.Id);
         server.Revoke(it.D.Id);
@@ -1213,22 +1213,22 @@ sealed class MainForm : Form
         if (driverBusy) return;
         if (st.AllInstalled)
         {
-            driverRow.RightText = "Siap ✓";
+            driverRow.RightText = "Ready ✓";
             driverRow.RightTextColor = Good;
-            tip.SetToolTip(driverRow, "ViGEmBus (Gamepad Xbox 360) & Virtual Display (Layar Eksternal) terpasang. Klik untuk opsi hapus.");
+            tip.SetToolTip(driverRow, "ViGEmBus (Xbox 360 Gamepad) & Virtual Display (External Display) installed. Click for removal options.");
         }
         else if (st.ViGEmInstalled || st.VddInstalled)
         {
-            string missing = !st.ViGEmInstalled ? "Gamepad" : "Layar";
-            driverRow.RightText = $"Pasang {missing} ›";
+            string missing = !st.ViGEmInstalled ? "Gamepad" : "Display";
+            driverRow.RightText = $"Install {missing} ›";
             driverRow.RightTextColor = AccentTint;
-            tip.SetToolTip(driverRow, "Klik untuk memasang driver yang belum lengkap secara otomatis (butuh internet & UAC).");
+            tip.SetToolTip(driverRow, "Click to automatically install missing drivers (requires internet & UAC).");
         }
         else
         {
-            driverRow.RightText = "Pasang ›";
+            driverRow.RightText = "Install ›";
             driverRow.RightTextColor = AccentTint;
-            tip.SetToolTip(driverRow, "Pasang otomatis ViGEmBus (Gamepad Xbox 360) & Virtual Display Driver (Layar Eksternal).");
+            tip.SetToolTip(driverRow, "Automatically install ViGEmBus (Xbox 360 Gamepad) & Virtual Display Driver (External Display).");
         }
     }
 
@@ -1239,16 +1239,16 @@ sealed class MainForm : Form
         if (!cur.AllInstalled)
         {
             if (MessageBox.Show(
-                    "Pasang otomatis driver Mode Gamepad (ViGEmBus) dan Mode Layar Eksternal (Virtual Display)?\n\n" +
-                    "• Memerlukan koneksi internet & 1× konfirmasi Administrator (UAC).\n" +
-                    "• Saat tidak dipakai, beban CPU/GPU = 0%.\n" +
-                    "• Akan terhapus otomatis saat AllDeck di-uninstall.",
-                    "AllDeck — Pasang Driver",
+                    "Automatically install Gamepad Mode (ViGEmBus) and External Display Mode (Virtual Display) drivers?\n\n" +
+                    "• Requires an internet connection & 1× Administrator (UAC) confirmation.\n" +
+                    "• When idle, CPU/GPU usage = 0%.\n" +
+                    "• Automatically removed when AllDeck is uninstalled.",
+                    "AllDeck — Install Drivers",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
             driverBusy = true;
-            driverRow.RightText = "Memasang…";
+            driverRow.RightText = "Installing…";
             driverRow.RightTextColor = Muted;
             _ = Task.Run(() =>
             {
@@ -1260,22 +1260,22 @@ sealed class MainForm : Form
                     ApplyDriverStatusUi(after);
                     server.NotifyDriversChanged();
                     if (after.AllInstalled)
-                        MessageBox.Show("Driver Gamepad & Layar Eksternal berhasil dipasang dan siap dipakai!", "AllDeck");
+                        MessageBox.Show("Gamepad & External Display drivers installed and ready!", "AllDeck");
                     else if (!ok)
-                        MessageBox.Show("Pemasangan dibatalkan atau gagal. Pastikan internet aktif dan izinkan prompt Administrator.", "AllDeck");
+                        MessageBox.Show("Installation cancelled or failed. Check internet connection and approve the Administrator prompt.", "AllDeck");
                 });
             });
         }
         else
         {
             if (MessageBox.Show(
-                    "Driver Gamepad (ViGEmBus) & Layar Eksternal (Virtual Display) sudah aktif.\n\nIngin menghapus kedua driver tersebut sekarang?",
-                    "AllDeck — Driver Terpasang",
+                    "Gamepad (ViGEmBus) & External Display (Virtual Display) drivers are installed.\n\nDo you want to remove both drivers now?",
+                    "AllDeck — Drivers Installed",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
             driverBusy = true;
-            driverRow.RightText = "Menghapus…";
+            driverRow.RightText = "Removing…";
             driverRow.RightTextColor = Muted;
             _ = Task.Run(() =>
             {
@@ -1286,7 +1286,7 @@ sealed class MainForm : Form
                     driverBusy = false;
                     ApplyDriverStatusUi(after);
                     server.NotifyDriversChanged();
-                    MessageBox.Show("Pembersihan driver selesai.", "AllDeck");
+                    MessageBox.Show("Driver cleanup completed.", "AllDeck");
                 });
             });
         }
@@ -1309,7 +1309,7 @@ sealed class MainForm : Form
             };
             if (!IsElevated()) psi.Verb = "runas";
             Process.Start(psi);
-            MessageBox.Show($"Firewall diizinkan (port {p}).", "AllDeck");
+            MessageBox.Show($"Firewall allowed (port {p}).", "AllDeck");
         }
         catch { /* UAC dibatalkan */ }
     }
@@ -1384,7 +1384,7 @@ sealed class QrPairForm : Form
 
     public QrPairForm(Icon? appIcon, Action onNewPin)
     {
-        Text = "Pindai QR";
+        Text = "Scan QR";
         if (appIcon != null) Icon = appIcon;
         BackColor = Bg;
         ForeColor = Ink;
@@ -1429,7 +1429,7 @@ sealed class QrPairForm : Form
         infoLbl.ForeColor = Muted;
         infoLbl.BackColor = Bg;
 
-        var newPinBtn = new PillButton("PIN baru")
+        var newPinBtn = new PillButton("New PIN")
         {
             Size = new Size(117, 42),
             Location = new Point(32, 356),
@@ -1440,7 +1440,7 @@ sealed class QrPairForm : Form
         };
         newPinBtn.Click += (_, _) => onNewPin();
 
-        var doneBtn = new PillButton("Selesai")
+        var doneBtn = new PillButton("Done")
         {
             Size = new Size(117, 42),
             Location = new Point(159, 356),
@@ -1476,8 +1476,8 @@ sealed class QrPairForm : Form
     {
         pinLbl.Text = formattedPin;
         infoLbl.Text = string.IsNullOrEmpty(ipText)
-            ? "Tidak ada jaringan lokal"
-            : $"Pindai dari AllDeck di HP · {ipText}";
+            ? "No local network"
+            : $"Scan from AllDeck on phone · {ipText}";
 
         if (payload == lastPayload) return;
         lastPayload = payload;

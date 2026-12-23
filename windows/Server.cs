@@ -117,7 +117,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "25.2";
+    public const string AppVersion = "25.3";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -331,7 +331,7 @@ sealed class RemoteServer : IDisposable
         string sm = screenStream.ActiveMode;
         if (!string.IsNullOrEmpty(sm)) parts.Add(sm);
         string em = extScreenStream.ActiveMode;
-        if (!string.IsNullOrEmpty(em)) parts.Add("Layar #2 " + em);
+        if (!string.IsNullOrEmpty(em)) parts.Add("Display #2 " + em);
         string gm = gamepad.ActiveModeLabel;
         if (!string.IsNullOrEmpty(gm)) parts.Add(gm);
         long now = Environment.TickCount64;
@@ -1145,7 +1145,7 @@ sealed class RemoteServer : IDisposable
             case "mic.toggle":
                 _ = Task.Run(async () =>
                 {
-                    if (!AudioController.ToggleMic()) await SendAsync(c, new { t = "err", msg = "Tidak ada mikrofon aktif di PC" });
+                    if (!AudioController.ToggleMic()) await SendAsync(c, new { t = "err", msg = "No active microphone found on PC" });
                     Kick();
                 });
                 break;
@@ -1226,7 +1226,7 @@ sealed class RemoteServer : IDisposable
                 _ = Task.Run(async () =>
                 {
                     try { Launcher.Launch(id); Kick(500); }
-                    catch (Exception ex) { await SendAsync(c, new { t = "err", msg = "Gagal membuka aplikasi: " + ex.Message }); }
+                    catch (Exception ex) { await SendAsync(c, new { t = "err", msg = "Failed to launch app: " + ex.Message }); }
                 });
                 break;
             }
@@ -1374,7 +1374,7 @@ sealed class RemoteServer : IDisposable
                     if (ok) await SendAsync(c, new { t = "sound.saved", id = sid });
                     else
                     {
-                        await SendAsync(c, new { t = "sound.err", id = sid, msg = err ?? "Gagal menyimpan suara" });
+                        await SendAsync(c, new { t = "sound.err", id = sid, msg = err ?? "Failed to save sound" });
                         if (err != null) await SendAsync(c, new { t = "err", msg = err });
                     }
                 });
