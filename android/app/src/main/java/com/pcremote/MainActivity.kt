@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (isFinishing) {
-            if (Core.gamepadMode.value) Core.conn.closeGamepad()
+            if (Core.gamepadMode.value || Core.conn.gamepadKeepAlive.value) Core.conn.closeGamepad()
             if (Core.extDisplayMode.value) Core.conn.stopExtDisplay()
             Core.conn.setScreenStream(false)
             Core.conn.setPhoneSpeaker(false)

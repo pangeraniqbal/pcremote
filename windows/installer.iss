@@ -6,7 +6,7 @@
 ; - Uninstall otomatis menghapus driver yang dipasang PC Remote, Task Scheduler Admin, & aturan Firewall
 
 #ifndef MyAppVersion
-  #define MyAppVersion "24.0"
+  #define MyAppVersion "24.2"
 #endif
 
 [Setup]

@@ -16,6 +16,9 @@ import android.view.TextureView
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,7 +51,9 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +64,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,12 +86,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
@@ -110,7 +120,7 @@ private val XboxX = Color(0xFF0A84FF)
 private val XboxY = Color(0xFFFFD60A)
 private val AmberWarn = Color(0xFFFF9F0A)
 
-/** Pengelola state gamepad bebas-alokasi dengan pengiriman UDP instan + keepalive ringan saat tombol ditahan. */
+/** Pengelola state gamepad bebas-alokasi & bebas tabrakan hash dengan pengiriman UDP instan + keepalive ringan. */
 private class GamepadStateHolder(private val conn: ConnectionManager) {
     private val lock = Object()
     private var buttons = 0
@@ -122,7 +132,15 @@ private class GamepadStateHolder(private val conn: ConnectionManager) {
     private var rt = 0
     private var ltLocked = false
     private var rtLocked = false
-    private var lastSentHash = 0
+
+    private var hasSent = false
+    private var lastButtons = 0
+    private var lastLx = 0
+    private var lastLy = 0
+    private var lastRx = 0
+    private var lastRy = 0
+    private var lastLt = 0
+    private var lastRt = 0
 
     fun setBit(mask: Int, down: Boolean) {
         synchronized(lock) {
@@ -205,18 +223,28 @@ private class GamepadStateHolder(private val conn: ConnectionManager) {
     }
 
     private fun flushLocked(force: Boolean) {
-        val h = buttons xor (lx shl 1) xor (ly shl 3) xor (rx shl 5) xor (ry shl 7) xor (lt shl 9) xor (rt shl 17)
-        if (!force && h == lastSentHash) return
-        lastSentHash = h
+        if (!force && hasSent &&
+            buttons == lastButtons && lx == lastLx && ly == lastLy &&
+            rx == lastRx && ry == lastRy && lt == lastLt && rt == lastRt
+        ) return
+        hasSent = true
+        lastButtons = buttons
+        lastLx = lx
+        lastLy = ly
+        lastRx = rx
+        lastRy = ry
+        lastLt = lt
+        lastRt = rt
         conn.sendGamepadState(buttons, lx, ly, rx, ry, lt, rt)
     }
 }
 
 /**
- * Mode Gamepad Fullscreen Landscape (v24.0):
- * - Controller Xbox 360 (ViGEmBus) asli + umpan balik getar (Rumble) real-time, dengan fallback otomatis Keyboard/Mouse.
- * - Multi-touch penuh independen (4-5 jari serentak tanpa bentrok).
- * - 3 Preset (Xbox Penuh, Retro/Simpel, Racing + Gyro Setir) & opsi Layar Overlay (Remote Play).
+ * Mode Gamepad Fullscreen Landscape (v24.2):
+ * - Controller Xbox 360 (ViGEmBus + XInput) asli + umpan balik getar (Rumble) real-time, dengan opsi pindah cepat ke mode KB/Mouse.
+ * - Multi-touch penuh independen (4-5 jari serentak), ukuran responsif proporsional untuk semua rasio layar landscape.
+ * - Analog kanan dengan kurva kamera anti-deadzone (halus & langsung menggeser kamera di Roblox/FPS/TPS) + sensitivitas & Invert Y.
+ * - Opsi "Tahan Xbox" agar controller virtual tetap tersambung saat keluar sejenak untuk membuka/klik jendela game di PC.
  */
 @Composable
 fun GamepadPage(onExit: () -> Unit) {
@@ -224,9 +252,16 @@ fun GamepadPage(onExit: () -> Unit) {
     val hf = LocalHapticFeedback.current
     val connState by Core.conn.state.collectAsStateWithLifecycle()
     val gpStatus by Core.conn.gamepadStatus.collectAsStateWithLifecycle()
+    val keepAlive by Core.conn.gamepadKeepAlive.collectAsStateWithLifecycle()
 
     val state = remember { GamepadStateHolder(Core.conn) }
     var preset by remember { mutableIntStateOf(0) } // 0 = Xbox, 1 = Retro, 2 = Racing
+    var preferXbox by remember { mutableStateOf(true) }
+    var openNonce by remember { mutableIntStateOf(0) }
+    var kbRmbLook by remember { mutableStateOf(true) } // Default ON untuk mode KB/Mouse agar kamera Roblox 3rd-person langsung jalan
+    var camSensPreset by remember { mutableIntStateOf(1) } // 0 = Halus, 1 = Normal, 2 = Cepat
+    var invertY by remember { mutableStateOf(false) }
+    var showOptions by remember { mutableStateOf(false) }
     var gyroSteer by remember { mutableStateOf(true) }
     var gyroAngleNorm by remember { mutableFloatStateOf(0f) }
     var rumbleOn by remember { mutableStateOf(true) }
@@ -235,17 +270,28 @@ fun GamepadPage(onExit: () -> Unit) {
 
     val screenWasOnBefore = remember { Core.conn.screenStream.value }
     var overlayScreen by remember { mutableStateOf(false) }
+    val latestKeepAlive = rememberUpdatedState(keepAlive)
+    val latestOverlay = rememberUpdatedState(overlayScreen)
+    var leftViaButton by remember { mutableStateOf(false) }
 
     fun leave() {
+        leftViaButton = true
         state.resetAll()
         if (overlayScreen && !screenWasOnBefore) {
             Core.conn.setScreenStream(false)
         }
-        Core.conn.closeGamepad()
+        if (!keepAlive) {
+            Core.conn.closeGamepad()
+        } else {
+            Core.toasts.tryEmit("Xbox 360 tetap tersambung di latar")
+        }
         onExit()
     }
 
-    BackHandler { leave() }
+    BackHandler {
+        if (showOptions) showOptions = false
+        else leave()
+    }
 
     // Kunci Landscape selama bermain & lepaskan otomatis saat keluar (system bar imersif dikelola terpusat oleh App.kt)
     DisposableEffect(ctx) {
@@ -254,15 +300,22 @@ fun GamepadPage(onExit: () -> Unit) {
         act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose {
             state.resetAll()
-            Core.conn.closeGamepad()
+            if (!leftViaButton) {
+                if (latestOverlay.value && !screenWasOnBefore) {
+                    Core.conn.setScreenStream(false)
+                }
+                if (!latestKeepAlive.value) {
+                    Core.conn.closeGamepad()
+                }
+            }
             act?.requestedOrientation = prevOrient
         }
     }
 
-    // Buka controller virtual di Windows saat masuk / saat koneksi pulih
-    LaunchedEffect(connState) {
+    // Buka / sinkronkan controller virtual di Windows saat masuk, ganti mode, atau saat koneksi pulih
+    LaunchedEffect(connState, preferXbox, openNonce) {
         if (connState is Conn.Online) {
-            Core.conn.openGamepad(preferXbox = true)
+            Core.conn.openGamepad(preferXbox = preferXbox, kbRmb = kbRmbLook)
         }
     }
 
@@ -274,12 +327,16 @@ fun GamepadPage(onExit: () -> Unit) {
         }
     }
 
-    // Reset netral saat ganti preset agar tidak ada tombol/trigger tertinggal
+    // Reset netral saat ganti preset (skip saat pertama kali masuk agar tidak spam sebelum gamepad.open selesai)
+    var prevPreset by remember { mutableIntStateOf(0) }
     LaunchedEffect(preset) {
-        ltLock = false
-        rtLock = false
-        gyroAngleNorm = 0f
-        state.resetAll()
+        if (preset != prevPreset) {
+            prevPreset = preset
+            ltLock = false
+            rtLock = false
+            gyroAngleNorm = 0f
+            state.resetAll()
+        }
     }
 
     // Real PC Game Rumble -> Android Vibrator
@@ -329,10 +386,9 @@ fun GamepadPage(onExit: () -> Unit) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ctx.display?.rotation
                         else @Suppress("DEPRECATION") (ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
                     }.getOrNull() ?: Surface.ROTATION_90
-                    // Komponen gravitasi sepanjang sumbu panjang HP (gy = g * sin(theta)) bebas pengaruh sudut dongak/rebahan!
                     val signedGy = if (rot == Surface.ROTATION_270) -gy else gy
                     val tiltRad = asin((signedGy / 9.81f).coerceIn(-1f, 1f))
-                    val maxAngle = 0.72f // ~41 derajat untuk belok penuh
+                    val maxAngle = 0.72f
                     val raw = (tiltRad / maxAngle).coerceIn(-1f, 1f)
                     val dead = 0.08f
                     val shaped = if (abs(raw) < dead) 0f else sign(raw) * ((abs(raw) - dead) / (1f - dead))
@@ -353,14 +409,18 @@ fun GamepadPage(onExit: () -> Unit) {
         }
     }
 
-    val ctrlAlpha = if (overlayScreen) 0.62f else 1f
+    val ctrlAlpha = if (overlayScreen) 0.65f else 1f
+    val camScale = when (camSensPreset) {
+        0 -> 0.75f
+        2 -> 1.35f
+        else -> 1.0f
+    }
 
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        // Opsional: latar layar PC real-time (mode Remote Play handheld)
         if (overlayScreen) {
             GamepadScreenBackdrop(Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
@@ -373,269 +433,379 @@ fun GamepadPage(onExit: () -> Unit) {
                 .windowInsetsPadding(WindowInsets.displayCutout)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            val compactW = maxWidth < 740.dp
-            val compactH = maxHeight < 350.dp
-            val stickSize = if (compactW || compactH) 128.dp else 150.dp
-            val rightStickSize = if (compactW || compactH) 114.dp else 132.dp
-            val dpadSize = if (compactW || compactH) 104.dp else 120.dp
-            val abxySize = if (compactW || compactH) 136.dp else 156.dp
-            val shoulderW = if (compactW) 80.dp else 94.dp
-            val shoulderH = if (compactH) 38.dp else 44.dp
-
-            // ---- Baris atas: LT/LB kiri · HUD tengah · RB/RT kanan ----
-            Row(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Bahu Kiri
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.alpha(ctrlAlpha),
-                ) {
-                    if (preset == 0) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            GpHoldButton(
-                                label = "LT",
-                                width = shoulderW,
-                                height = shoulderH,
-                                accentActive = ltLock,
-                                onStateChange = { d ->
-                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.setLeftTrigger(if (d) 1f else 0f)
-                                },
-                            )
-                            Box(
-                                Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(if (ltLock) Accent else Surf2)
-                                    .clickable {
-                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        ltLock = !ltLock
-                                        state.setTriggerLocks(ltLock, rtLock)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    if (ltLock) Icons.Default.Lock else Icons.Default.LockOpen,
-                                    "Kunci LT",
-                                    tint = Ink,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
-                        GpHoldButton(
-                            label = "LB",
-                            width = shoulderW - 14.dp,
-                            height = shoulderH,
-                            onStateChange = { d ->
-                                if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.setBit(GP_LB, d)
-                            },
-                        )
-                    } else {
-                        GpHoldButton(
-                            label = if (preset == 2) "Gigi -" else "LB",
-                            width = shoulderW + 10.dp,
-                            height = shoulderH,
-                            onStateChange = { d ->
-                                if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.setBit(GP_LB, d)
-                            },
-                        )
+            // Tunggu transisi rotasi Portrait -> Landscape selesai (~120 ms) agar stick/D-pad TIDAK PERNAH terukur 0 px!
+            if (maxWidth < maxHeight) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(color = Accent, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+                        Text("Menyiapkan Mode Gamepad…", color = Muted, fontSize = 13.sp)
                     }
                 }
+                return@BoxWithConstraints
+            }
 
-                // HUD Pil Mengambang Tengah
+            // Skala proporsional dijamin muat lega di semua lebar/tinggi layar landscape tanpa pernah memotong Right Stick / ABXY!
+            val scaleF = minOf(maxWidth.value / 780f, maxHeight.value / 370f).coerceIn(0.72f, 1.08f)
+            val compactW = maxWidth < 730.dp
+            val stickSize = (148f * scaleF).dp
+            val rightStickSize = (142f * scaleF).dp
+            val dpadSize = (114f * scaleF).dp
+            val abxySize = (152f * scaleF).dp
+            val sideGap = (10f * scaleF).dp
+            val shoulderW = (88f * scaleF).dp.coerceIn(66.dp, 96.dp)
+            val shoulderH = (42f * scaleF).dp.coerceIn(34.dp, 46.dp)
+            val centerBtnW = (52f * scaleF).dp.coerceIn(44.dp, 58.dp)
+
+            val isXboxLive = gpStatus.active && gpStatus.mode == "xbox"
+            val dotColor = when {
+                connState !is Conn.Online -> Danger
+                isXboxLive -> Good
+                gpStatus.active -> AmberWarn
+                else -> Muted
+            }
+            val modeText = when {
+                connState !is Conn.Online -> "Putus"
+                isXboxLive -> if (gpStatus.slot >= 0) "Xbox #${gpStatus.slot + 1}" else "Xbox 360"
+                gpStatus.active -> if (compactW) "KB" else "KB/Mouse"
+                else -> "Siap…"
+            }
+
+            // ---- Baris atas: LT/LB kiri · HUD tengah · RB/RT kanan (zIndex tinggi agar Opsi Popover selalu di depan) ----
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(10f)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Row(
-                    Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Surf.copy(alpha = 0.92f))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    // Status controller
-                    val dotColor = when {
-                        connState !is Conn.Online -> Danger
-                        gpStatus.mode == "xbox" -> Good
-                        gpStatus.active -> AmberWarn
-                        else -> Muted
-                    }
+                    // Bahu Kiri
                     Row(
-                        Modifier.padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.alpha(ctrlAlpha),
                     ) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-                        if (!compactW) {
-                            Text(
-                                when {
-                                    connState !is Conn.Online -> "Terputus"
-                                    gpStatus.mode == "xbox" -> "Xbox 360"
-                                    gpStatus.active -> "KB/Mouse"
-                                    else -> "Siap…"
+                        if (preset == 0) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                GpHoldButton(
+                                    label = "LT",
+                                    width = shoulderW,
+                                    height = shoulderH,
+                                    accentActive = ltLock,
+                                    onStateChange = { d ->
+                                        if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.setLeftTrigger(if (d) 1f else 0f)
+                                    },
+                                )
+                                Box(
+                                    Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(if (ltLock) Accent else Surf2)
+                                        .clickable {
+                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            ltLock = !ltLock
+                                            state.setTriggerLocks(ltLock, rtLock)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (ltLock) Icons.Default.Lock else Icons.Default.LockOpen,
+                                        "Kunci LT",
+                                        tint = Ink,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                            GpHoldButton(
+                                label = "LB",
+                                width = (shoulderW - 14.dp).coerceAtLeast(52.dp),
+                                height = shoulderH,
+                                onStateChange = { d ->
+                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.setBit(GP_LB, d)
                                 },
+                            )
+                        } else {
+                            GpHoldButton(
+                                label = if (preset == 2) "Gigi -" else "LB",
+                                width = shoulderW + 8.dp,
+                                height = shoulderH,
+                                onStateChange = { d ->
+                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.setBit(GP_LB, d)
+                                },
+                            )
+                        }
+                    }
+
+                    // HUD Pil Mengambang Tengah (selalu menampilkan status Xbox/KB dengan jelas, anti mendorong bahu kanan!)
+                    Row(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .padding(horizontal = 6.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Surf.copy(alpha = 0.94f))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 5.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Pil status mode (bisa diketuk untuk membuka Opsi Mode / Kamera / Tahan Xbox)
+                        Row(
+                            Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (showOptions) Accent else Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showOptions = !showOptions
+                                }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                            Text(
+                                modeText,
                                 color = Ink,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
+                            Icon(Icons.Default.Tune, "Opsi Gamepad", tint = Ink.copy(alpha = 0.85f), modifier = Modifier.size(13.dp))
                         }
-                    }
 
-                    // 3 Preset
-                    listOf("Xbox", "Retro", "Racing").forEachIndexed { idx, name ->
-                        val sel = preset == idx
-                        Box(
-                            Modifier
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) Accent else Surf2)
-                                .clickable {
-                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    preset = idx
-                                }
-                                .padding(horizontal = if (compactW) 8.dp else 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(name, color = Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                    }
-
-                    if (preset == 2) {
-                        Box(
-                            Modifier
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (gyroSteer) Accent else Surf2)
-                                .clickable {
-                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    gyroSteer = !gyroSteer
-                                    state.setLeftX(0f)
-                                }
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Icon(Icons.Default.ScreenRotation, "Gyro Setir", tint = Ink, modifier = Modifier.size(14.dp))
-                                Text("Gyro", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-
-                    // Layar Overlay toggle
-                    Box(
-                        Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (overlayScreen) Accent else Surf2)
-                            .clickable {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val next = !overlayScreen
-                                overlayScreen = next
-                                if (next) Core.conn.setScreenStream(true)
-                                else if (!screenWasOnBefore) Core.conn.setScreenStream(false)
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Default.DesktopWindows, "Layar overlay", tint = Ink, modifier = Modifier.size(15.dp))
-                    }
-
-                    // Getar / Rumble toggle
-                    Box(
-                        Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (rumbleOn) Accent else Surf2)
-                            .clickable {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                rumbleOn = !rumbleOn
-                                if (!rumbleOn) runCatching { vibrator?.cancel() }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Default.Vibration, "Getar Rumble", tint = Ink, modifier = Modifier.size(15.dp))
-                    }
-
-                    // Keluar
-                    Box(
-                        Modifier
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Surf2)
-                            .clickable {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                leave()
-                            }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Keluar", color = Danger, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                // Bahu Kanan
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.alpha(ctrlAlpha),
-                ) {
-                    if (preset == 0) {
-                        GpHoldButton(
-                            label = "RB",
-                            width = shoulderW - 14.dp,
-                            height = shoulderH,
-                            onStateChange = { d ->
-                                if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.setBit(GP_RB, d)
-                            },
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // 3 Preset
+                        listOf("Xbox", "Retro", "Racing").forEachIndexed { idx, name ->
+                            val sel = preset == idx
                             Box(
                                 Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(if (rtLock) Accent else Surf2)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) Accent else Surf2)
                                     .clickable {
                                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        rtLock = !rtLock
-                                        state.setTriggerLocks(ltLock, rtLock)
-                                    },
+                                        preset = idx
+                                    }
+                                    .padding(horizontal = if (compactW) 7.dp else 9.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    if (rtLock) Icons.Default.Lock else Icons.Default.LockOpen,
-                                    "Kunci RT",
-                                    tint = Ink,
-                                    modifier = Modifier.size(14.dp),
-                                )
+                                Text(name, color = Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
+                        }
+
+                        if (preset == 2) {
+                            Box(
+                                Modifier
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (gyroSteer) Accent else Surf2)
+                                    .clickable {
+                                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        gyroSteer = !gyroSteer
+                                        state.setLeftX(0f)
+                                    }
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Icon(Icons.Default.ScreenRotation, "Gyro Setir", tint = Ink, modifier = Modifier.size(14.dp))
+                                    Text("Gyro", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
+                        // Layar Overlay toggle
+                        Box(
+                            Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (overlayScreen) Accent else Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val next = !overlayScreen
+                                    overlayScreen = next
+                                    if (next) Core.conn.setScreenStream(true)
+                                    else if (!screenWasOnBefore) Core.conn.setScreenStream(false)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.DesktopWindows, "Layar overlay", tint = Ink, modifier = Modifier.size(15.dp))
+                        }
+
+                        // Getar / Rumble toggle
+                        Box(
+                            Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (rumbleOn) Accent else Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    rumbleOn = !rumbleOn
+                                    if (!rumbleOn) runCatching { vibrator?.cancel() }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Vibration, "Getar Rumble", tint = Ink, modifier = Modifier.size(15.dp))
+                        }
+
+                        // Keluar
+                        Box(
+                            Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    leave()
+                                }
+                                .padding(horizontal = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Keluar", color = Danger, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    // Bahu Kanan
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.alpha(ctrlAlpha),
+                    ) {
+                        if (preset == 0) {
                             GpHoldButton(
-                                label = "RT",
-                                width = shoulderW,
+                                label = "RB",
+                                width = (shoulderW - 14.dp).coerceAtLeast(52.dp),
                                 height = shoulderH,
-                                accentActive = rtLock,
                                 onStateChange = { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.setRightTrigger(if (d) 1f else 0f)
+                                    state.setBit(GP_RB, d)
+                                },
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(
+                                    Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(if (rtLock) Accent else Surf2)
+                                        .clickable {
+                                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            rtLock = !rtLock
+                                            state.setTriggerLocks(ltLock, rtLock)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (rtLock) Icons.Default.Lock else Icons.Default.LockOpen,
+                                        "Kunci RT",
+                                        tint = Ink,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                                GpHoldButton(
+                                    label = "RT",
+                                    width = shoulderW,
+                                    height = shoulderH,
+                                    accentActive = rtLock,
+                                    onStateChange = { d ->
+                                        if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.setRightTrigger(if (d) 1f else 0f)
+                                    },
+                                )
+                            }
+                        } else {
+                            GpHoldButton(
+                                label = if (preset == 2) "Gigi +" else "RB",
+                                width = shoulderW + 8.dp,
+                                height = shoulderH,
+                                onStateChange = { d ->
+                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.setBit(GP_RB, d)
                                 },
                             )
                         }
-                    } else {
-                        GpHoldButton(
-                            label = if (preset == 2) "Gigi +" else "RB",
-                            width = shoulderW + 10.dp,
-                            height = shoulderH,
-                            onStateChange = { d ->
-                                if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.setBit(GP_RB, d)
-                            },
-                        )
+                    }
+                }
+
+                // Panel Opsi Cepat Gamepad (muncul saat mengetuk pil status mode)
+                AnimatedVisibility(visible = showOptions, enter = fadeIn(), exit = fadeOut()) {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Surf.copy(alpha = 0.96f))
+                            .border(1.dp, Line, RoundedCornerShape(16.dp))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Pilih / sambung ulang Xbox 360 atau KB/Mouse
+                        GpOptionChip(
+                            label = "Xbox 360",
+                            active = isXboxLive,
+                            activeColor = Good,
+                        ) {
+                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            preferXbox = true
+                            openNonce++
+                        }
+                        GpOptionChip(
+                            label = "KB/Mouse",
+                            active = gpStatus.active && !isXboxLive,
+                            activeColor = AmberWarn,
+                        ) {
+                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            preferXbox = false
+                            openNonce++
+                        }
+
+                        // Pembatas tipis
+                        Box(Modifier.width(1.dp).height(18.dp).background(Line))
+
+                        // Kecepatan Kamera (Stick Kanan)
+                        Text("Kamera:", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        listOf("Halus", "Normal", "Cepat").forEachIndexed { idx, lbl ->
+                            GpOptionChip(label = lbl, active = camSensPreset == idx) {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                camSensPreset = idx
+                            }
+                        }
+
+                        GpOptionChip(label = "Invert Y", active = invertY) {
+                            hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            invertY = !invertY
+                        }
+
+                        Box(Modifier.width(1.dp).height(18.dp).background(Line))
+
+                        if (isXboxLive) {
+                            // Tahan Xbox tetap tersambung saat keluar sejenak ke Launcher/Pad (penting untuk Roblox!)
+                            GpOptionChip(label = "Tahan Xbox", active = keepAlive) {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val next = !keepAlive
+                                Core.conn.gamepadKeepAlive.value = next
+                                Core.toasts.tryEmit(
+                                    if (next) "Xbox 360 tetap tersambung saat keluar Mode Gamepad"
+                                    else "Xbox 360 akan dicabut saat keluar Mode Gamepad"
+                                )
+                            }
+                        } else {
+                            // Mode KB/Mouse: tahan Klik Kanan otomatis saat geser analog kanan (untuk kamera Roblox tanpa ShiftLock!)
+                            GpOptionChip(label = "Kamera RMB", active = kbRmbLook) {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                kbRmbLook = !kbRmbLook
+                                Core.conn.configGamepad(kbRmb = kbRmbLook)
+                            }
+                        }
                     }
                 }
             }
@@ -657,21 +827,23 @@ fun GamepadPage(onExit: () -> Unit) {
                         // Sisi Kiri: Floating Left Stick + D-Pad & L3
                         Row(
                             verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(if (compactW) 8.dp else 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(sideGap),
                         ) {
-                            Box(Modifier.padding(bottom = if (compactH) 12.dp else 26.dp)) {
+                            Box(Modifier.padding(bottom = (18f * scaleF).dp)) {
                                 GpAnalogStick(
                                     label = "L",
                                     size = stickSize,
+                                    antiDeadzone = 0.12f,
+                                    curveExp = 1.15f,
                                     onMove = { x, y -> state.setLeftStick(x, y) },
                                 )
                             }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
                                 modifier = Modifier.padding(bottom = 4.dp),
                             ) {
-                                GpHoldButton("L3", width = 52.dp, height = 30.dp, onStateChange = { d ->
+                                GpHoldButton("L3", width = 48.dp, height = 28.dp, fontSize = 11.5f, onStateChange = { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_L3, d)
                                 })
@@ -681,11 +853,11 @@ fun GamepadPage(onExit: () -> Unit) {
 
                         // Tengah Bawah: Back · Guide · Start
                         Row(
-                            Modifier.padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Modifier.padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            GpHoldButton("BACK", width = 56.dp, height = 34.dp, fontSize = 10.5f, onStateChange = { d ->
+                            GpHoldButton("BACK", width = centerBtnW, height = 32.dp, fontSize = 10f, onStateChange = { d ->
                                 if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 state.setBit(GP_BACK, d)
                             })
@@ -693,33 +865,37 @@ fun GamepadPage(onExit: () -> Unit) {
                                 if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 state.setBit(GP_GUIDE, d)
                             })
-                            GpHoldButton("START", width = 58.dp, height = 34.dp, fontSize = 10.5f, onStateChange = { d ->
+                            GpHoldButton("START", width = centerBtnW + 2.dp, height = 32.dp, fontSize = 10f, onStateChange = { d ->
                                 if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 state.setBit(GP_START, d)
                             })
                         }
 
-                        // Sisi Kanan: Right Stick & R3 + ABXY Diamond
+                        // Sisi Kanan: Right Stick (Kamera) & R3 + ABXY Diamond
                         Row(
                             verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(if (compactW) 8.dp else 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(sideGap),
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
                                 modifier = Modifier.padding(bottom = 4.dp),
                             ) {
-                                GpHoldButton("R3", width = 52.dp, height = 30.dp, onStateChange = { d ->
+                                GpHoldButton("R3", width = 48.dp, height = 28.dp, fontSize = 11.5f, onStateChange = { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_R3, d)
                                 })
                                 GpAnalogStick(
                                     label = "R",
                                     size = rightStickSize,
+                                    antiDeadzone = 0.16f, // Menembus deadzone bawaan Roblox (~20%) secara halus tanpa tersendat
+                                    curveExp = 1.25f,
+                                    gain = camScale,
+                                    invertY = invertY,
                                     onMove = { x, y -> state.setRightStick(x, y) },
                                 )
                             }
-                            Box(Modifier.padding(bottom = if (compactH) 10.dp else 22.dp)) {
+                            Box(Modifier.padding(bottom = (16f * scaleF).dp)) {
                                 GpAbxyCluster(
                                     size = abxySize,
                                     onButton = { bit, d ->
@@ -734,7 +910,7 @@ fun GamepadPage(onExit: () -> Unit) {
 
                 1 -> {
                     // RETRO / SIMPEL (D-Pad besar + ABXY besar)
-                    val bigSize = if (compactH) 156.dp else 184.dp
+                    val bigSize = (176f * scaleF).dp.coerceIn(144.dp, 192.dp)
                     Row(
                         Modifier
                             .align(Alignment.BottomCenter)
@@ -793,22 +969,24 @@ fun GamepadPage(onExit: () -> Unit) {
                                 label = "REM",
                                 sub = "LT",
                                 fillColor = XboxB,
-                                width = if (compactW) 86.dp else 102.dp,
-                                height = if (compactH) 170.dp else 210.dp,
+                                width = (96f * scaleF).dp.coerceIn(76.dp, 106.dp),
+                                height = (196f * scaleF).dp.coerceIn(150.dp, 214.dp),
                                 onValue = { v -> state.setLeftTrigger(v) },
                             )
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                GpHoldButton("Kamera", width = 78.dp, height = 42.dp, fontSize = 12f, onStateChange = { d ->
+                                GpHoldButton("Kamera", width = 76.dp, height = 40.dp, fontSize = 12f, onStateChange = { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_Y, d)
                                 })
                                 if (!gyroSteer) {
                                     GpAnalogStick(
                                         label = "SETIR",
-                                        size = if (compactH) 124.dp else 142.dp,
+                                        size = (136f * scaleF).dp.coerceIn(112.dp, 146.dp),
+                                        antiDeadzone = 0.08f,
+                                        curveExp = 1.15f,
                                         onMove = { x, y -> state.setLeftStick(x, y) },
                                     )
                                 }
@@ -824,15 +1002,15 @@ fun GamepadPage(onExit: () -> Unit) {
                             if (gyroSteer) {
                                 GpSteeringIndicator(
                                     norm = gyroAngleNorm,
-                                    width = if (compactW) 170.dp else 220.dp,
+                                    width = (204f * scaleF).dp.coerceIn(148.dp, 224.dp),
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GpHoldButton("BACK", width = 66.dp, height = 36.dp, fontSize = 11f, onStateChange = { d ->
+                                GpHoldButton("BACK", width = 64.dp, height = 36.dp, fontSize = 11f, onStateChange = { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_BACK, d)
                                 })
-                                GpHoldButton("START", width = 66.dp, height = 36.dp, fontSize = 11f, onStateChange = { d ->
+                                GpHoldButton("START", width = 64.dp, height = 36.dp, fontSize = 11f, onStateChange = { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_START, d)
                                 })
@@ -848,11 +1026,11 @@ fun GamepadPage(onExit: () -> Unit) {
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                GpColorCircleButton("X", "Nitro", XboxX, 58.dp) { d ->
+                                GpColorCircleButton("X", "Nitro", XboxX, (56f * scaleF).dp.coerceIn(48.dp, 62.dp)) { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_X, d)
                                 }
-                                GpColorCircleButton("A", "Rem Tgn", XboxA, 64.dp) { d ->
+                                GpColorCircleButton("A", "Rem Tgn", XboxA, (62f * scaleF).dp.coerceIn(54.dp, 68.dp)) { d ->
                                     if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.setBit(GP_A, d)
                                 }
@@ -861,8 +1039,8 @@ fun GamepadPage(onExit: () -> Unit) {
                                 label = "GAS",
                                 sub = "RT",
                                 fillColor = XboxA,
-                                width = if (compactW) 92.dp else 110.dp,
-                                height = if (compactH) 186.dp else 226.dp,
+                                width = (104f * scaleF).dp.coerceIn(82.dp, 114.dp),
+                                height = (212f * scaleF).dp.coerceIn(164.dp, 230.dp),
                                 onValue = { v -> state.setRightTrigger(v) },
                             )
                         }
@@ -870,6 +1048,32 @@ fun GamepadPage(onExit: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GpOptionChip(
+    label: String,
+    active: Boolean,
+    activeColor: Color = Accent,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (active) activeColor else Surf2)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (active && (activeColor == Good || activeColor == AmberWarn)) Color.Black else Ink,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 
@@ -942,33 +1146,48 @@ private fun GamepadScreenBackdrop(modifier: Modifier = Modifier) {
     }
 }
 
-/** Floating Analog Stick responsif dengan deadzone radial & visual halus. */
+/**
+ * Floating Analog Stick responsif:
+ * - Membaca ukuran live `this.size` di DALAM setiap gestur (100% bebas bug ukuran Portrait basi setelah rotasi!).
+ * - Kurva anti-deadzone & sensitivitas halus agar kamera Roblox & game 3D langsung responsif tanpa area mati.
+ */
 @Composable
 private fun GpAnalogStick(
     label: String,
     size: Dp,
+    antiDeadzone: Float = 0.12f,
+    curveExp: Float = 1.2f,
+    gain: Float = 1f,
+    invertY: Boolean = false,
     onMove: (Float, Float) -> Unit,
 ) {
     var active by remember { mutableStateOf(false) }
     var baseCenter by remember { mutableStateOf<Offset?>(null) }
     var knobOffset by remember { mutableStateOf(Offset.Zero) }
 
+    val latestAntiDz = rememberUpdatedState(antiDeadzone)
+    val latestCurve = rememberUpdatedState(curveExp)
+    val latestGain = rememberUpdatedState(gain)
+    val latestInvertY = rememberUpdatedState(invertY)
+    val latestOnMove = rememberUpdatedState(onMove)
+
     Box(
         Modifier
             .size(size)
-            .pointerInput(Unit) {
-                val w = this.size.width.toFloat()
-                val h = this.size.height.toFloat()
-                val maxR = minOf(w, h) * 0.36f
-                val defaultCenter = Offset(w / 2f, h / 2f)
-
+            .pointerInput(size) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    val w = this.size.width.toFloat()
+                    val h = this.size.height.toFloat()
+                    if (w < 8f || h < 8f) return@awaitEachGesture
+
                     val pid = down.id
-                    // Floating base: jangkar lembut di dekat ibu jari namun tetap aman di dalam area
+                    val maxR = (minOf(w, h) * 0.36f).coerceAtLeast(16f)
+                    val defaultCenter = Offset(w / 2f, h / 2f)
+                    val pad = (maxR * 0.85f).coerceAtMost(minOf(w, h) * 0.45f)
                     val anchor = Offset(
-                        down.position.x.coerceIn(maxR * 0.85f, w - maxR * 0.85f),
-                        down.position.y.coerceIn(maxR * 0.85f, h - maxR * 0.85f),
+                        down.position.x.coerceIn(pad, (w - pad).coerceAtLeast(pad)),
+                        down.position.y.coerceIn(pad, (h - pad).coerceAtLeast(pad)),
                     )
                     baseCenter = anchor
                     knobOffset = Offset.Zero
@@ -991,15 +1210,20 @@ private fun GpAnalogStick(
                             knobOffset = clamped
 
                             val normDist = (dist / maxR).coerceIn(0f, 1f)
-                            val dead = 0.08f
-                            if (normDist <= dead) {
-                                onMove(0f, 0f)
+                            val dead = 0.06f
+                            if (normDist <= dead || dist <= 0.001f) {
+                                latestOnMove.value(0f, 0f)
                             } else {
-                                val rescaled = (normDist - dead) / (1f - dead)
+                                val t = ((normDist - dead) / (1f - dead)).coerceIn(0f, 1f)
+                                val boost = latestAntiDz.value.coerceIn(0f, 0.28f)
+                                val curved = t.toDouble().pow(latestCurve.value.toDouble()).toFloat()
+                                val mag = ((boost + (1f - boost) * curved) * latestGain.value).coerceIn(0f, 1f)
                                 val ux = delta.x / dist
                                 val uy = delta.y / dist
-                                // XInput +Y = atas, layar Android -Y = atas -> balik sumbu Y!
-                                onMove((ux * rescaled).coerceIn(-1f, 1f), (-uy * rescaled).coerceIn(-1f, 1f))
+                                // XInput +Y = atas, layar Android -Y = atas -> balik sumbu Y (kecuali Invert Y aktif)
+                                val outX = (ux * mag).coerceIn(-1f, 1f)
+                                val outY = ((if (latestInvertY.value) uy else -uy) * mag).coerceIn(-1f, 1f)
+                                latestOnMove.value(outX, outY)
                             }
                             ch.consume()
                         }
@@ -1007,7 +1231,7 @@ private fun GpAnalogStick(
                         active = false
                         baseCenter = defaultCenter
                         knobOffset = Offset.Zero
-                        onMove(0f, 0f)
+                        latestOnMove.value(0f, 0f)
                     }
                 }
             },
@@ -1015,15 +1239,20 @@ private fun GpAnalogStick(
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val c = if (active) (baseCenter ?: center) else center
-            val outerR = minOf(this.size.width, this.size.height) * 0.44f
-            val knobR = outerR * 0.44f
+            val outerR = minOf(this.size.width, this.size.height) * 0.45f
+            val knobR = outerR * 0.42f
             drawCircle(
-                color = if (active) Surf2.copy(alpha = 0.9f) else Surf.copy(alpha = 0.85f),
+                color = if (active) Surf2.copy(alpha = 0.92f) else Surf.copy(alpha = 0.86f),
                 radius = outerR,
                 center = c,
             )
+            // Garis arah halus di dasar stick agar terasa presisi seperti controller asli
+            val crossR = outerR * 0.24f
+            val guideCol = Line.copy(alpha = if (active) 0.55f else 0.35f)
+            drawLine(guideCol, Offset(c.x - crossR, c.y), Offset(c.x + crossR, c.y), strokeWidth = 1.5f)
+            drawLine(guideCol, Offset(c.x, c.y - crossR), Offset(c.x, c.y + crossR), strokeWidth = 1.5f)
             drawCircle(
-                color = if (active) AccentTint.copy(alpha = 0.8f) else Line,
+                color = if (active) AccentTint.copy(alpha = 0.85f) else Line,
                 radius = outerR,
                 center = c,
                 style = Stroke(width = if (active) 3f else 2f),
@@ -1035,7 +1264,7 @@ private fun GpAnalogStick(
                 center = knobPos,
             )
             drawCircle(
-                color = Ink.copy(alpha = if (active) 0.55f else 0.25f),
+                color = Ink.copy(alpha = if (active) 0.6f else 0.25f),
                 radius = knobR * 0.72f,
                 center = knobPos,
                 style = Stroke(width = 2f),
@@ -1047,40 +1276,42 @@ private fun GpAnalogStick(
     }
 }
 
-/** D-Pad 8-arah (mendukung diagonal mulus) berbasis posisi sentuh tunggal yang akurat. */
+/** D-Pad 8-arah (mendukung diagonal mulus) membaca ukuran live di setiap sentuhan. */
 @Composable
 private fun GpDpad(
     size: Dp,
     onChange: (Int) -> Unit,
 ) {
     var mask by remember { mutableIntStateOf(0) }
+    val latestOnChange = rememberUpdatedState(onChange)
 
     Box(
         Modifier
             .size(size)
-            .pointerInput(Unit) {
-                val cx = this.size.width / 2f
-                val cy = this.size.height / 2f
-                val dead = minOf(cx, cy) * 0.18f
-
-                fun evalMask(pos: Offset): Int {
-                    val dx = pos.x - cx
-                    val dy = pos.y - cy
-                    if (hypot(dx, dy) < dead) return 0
-                    val deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble()))
-                    var m = 0
-                    if (deg in -157.5..-22.5) m = m or GP_UP
-                    if (deg in 22.5..157.5) m = m or GP_DOWN
-                    if (deg in -67.5..67.5) m = m or GP_RIGHT
-                    if (deg >= 112.5 || deg <= -112.5) m = m or GP_LEFT
-                    return m
-                }
-
+            .pointerInput(size) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    val cx = this.size.width / 2f
+                    val cy = this.size.height / 2f
+                    if (cx < 4f || cy < 4f) return@awaitEachGesture
+                    val dead = minOf(cx, cy) * 0.18f
+
+                    fun evalMask(pos: Offset): Int {
+                        val dx = pos.x - cx
+                        val dy = pos.y - cy
+                        if (hypot(dx, dy) < dead) return 0
+                        val deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble()))
+                        var m = 0
+                        if (deg in -157.5..-22.5) m = m or GP_UP
+                        if (deg in 22.5..157.5) m = m or GP_DOWN
+                        if (deg in -67.5..67.5) m = m or GP_RIGHT
+                        if (deg >= 112.5 || deg <= -112.5) m = m or GP_LEFT
+                        return m
+                    }
+
                     val pid = down.id
                     mask = evalMask(down.position)
-                    onChange(mask)
+                    latestOnChange.value(mask)
                     down.consume()
                     try {
                         while (true) {
@@ -1090,13 +1321,13 @@ private fun GpDpad(
                             val nm = evalMask(ch.position)
                             if (nm != mask) {
                                 mask = nm
-                                onChange(nm)
+                                latestOnChange.value(nm)
                             }
                             ch.consume()
                         }
                     } finally {
                         mask = 0
-                        onChange(0)
+                        latestOnChange.value(0)
                     }
                 }
             },
@@ -1104,10 +1335,8 @@ private fun GpDpad(
     ) {
         val arm = size * 0.34f
         val baseShape = RoundedCornerShape(10.dp)
-        // Palang Vertikal & Horizontal
         Box(Modifier.width(arm).height(size).clip(baseShape).background(Surf).border(1.dp, Line, baseShape))
         Box(Modifier.width(size).height(arm).clip(baseShape).background(Surf).border(1.dp, Line, baseShape))
-        // Sorotan arah aktif
         if ((mask and GP_UP) != 0) {
             Box(Modifier.align(Alignment.TopCenter).width(arm).height(size * 0.42f).clip(baseShape).background(Accent))
         }
@@ -1133,7 +1362,7 @@ private fun GpAbxyCluster(
     size: Dp,
     onButton: (Int, Boolean) -> Unit,
 ) {
-    val btnSize = size * 0.34f
+    val btnSize = size * 0.36f
     Box(Modifier.size(size)) {
         GpFaceButton("Y", XboxY, btnSize, Modifier.align(Alignment.TopCenter)) { onButton(GP_Y, it) }
         GpFaceButton("A", XboxA, btnSize, Modifier.align(Alignment.BottomCenter)) { onButton(GP_A, it) }
@@ -1151,6 +1380,7 @@ private fun GpFaceButton(
     onStateChange: (Boolean) -> Unit,
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val latestChange = rememberUpdatedState(onStateChange)
     Box(
         modifier
             .size(size)
@@ -1162,7 +1392,7 @@ private fun GpFaceButton(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pid = down.id
                     pressed = true
-                    onStateChange(true)
+                    latestChange.value(true)
                     down.consume()
                     try {
                         while (true) {
@@ -1172,7 +1402,7 @@ private fun GpFaceButton(
                         }
                     } finally {
                         pressed = false
-                        onStateChange(false)
+                        latestChange.value(false)
                     }
                 }
             },
@@ -1197,6 +1427,7 @@ private fun GpHoldButton(
     onStateChange: (Boolean) -> Unit,
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val latestChange = rememberUpdatedState(onStateChange)
     val lit = pressed || accentActive
     Box(
         Modifier
@@ -1210,7 +1441,7 @@ private fun GpHoldButton(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pid = down.id
                     pressed = true
-                    onStateChange(true)
+                    latestChange.value(true)
                     down.consume()
                     try {
                         while (true) {
@@ -1220,7 +1451,7 @@ private fun GpHoldButton(
                         }
                     } finally {
                         pressed = false
-                        onStateChange(false)
+                        latestChange.value(false)
                     }
                 }
             },
@@ -1233,9 +1464,10 @@ private fun GpHoldButton(
 @Composable
 private fun GpCenterIconButton(onStateChange: (Boolean) -> Unit) {
     var pressed by remember { mutableStateOf(false) }
+    val latestChange = rememberUpdatedState(onStateChange)
     Box(
         Modifier
-            .size(38.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(if (pressed) Accent else Surf)
             .border(1.5.dp, if (pressed) AccentTint else Line, CircleShape)
@@ -1244,7 +1476,7 @@ private fun GpCenterIconButton(onStateChange: (Boolean) -> Unit) {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pid = down.id
                     pressed = true
-                    onStateChange(true)
+                    latestChange.value(true)
                     down.consume()
                     try {
                         while (true) {
@@ -1254,13 +1486,13 @@ private fun GpCenterIconButton(onStateChange: (Boolean) -> Unit) {
                         }
                     } finally {
                         pressed = false
-                        onStateChange(false)
+                        latestChange.value(false)
                     }
                 }
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Default.SportsEsports, "Guide", tint = Ink, modifier = Modifier.size(19.dp))
+        Icon(Icons.Default.SportsEsports, "Guide", tint = Ink, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -1273,6 +1505,7 @@ private fun GpColorCircleButton(
     onStateChange: (Boolean) -> Unit,
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val latestChange = rememberUpdatedState(onStateChange)
     Box(
         Modifier
             .size(size)
@@ -1284,7 +1517,7 @@ private fun GpColorCircleButton(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pid = down.id
                     pressed = true
-                    onStateChange(true)
+                    latestChange.value(true)
                     down.consume()
                     try {
                         while (true) {
@@ -1294,7 +1527,7 @@ private fun GpColorCircleButton(
                         }
                     } finally {
                         pressed = false
-                        onStateChange(false)
+                        latestChange.value(false)
                     }
                 }
             },
@@ -1307,7 +1540,7 @@ private fun GpColorCircleButton(
     }
 }
 
-/** Pedal Gas / Rem analog (geser vertikal untuk 0–100% progresif, tekan bagian atas langsung 100%). */
+/** Pedal Gas / Rem analog (geser vertikal untuk 0–100% progresif, membaca tinggi live di setiap sentuhan). */
 @Composable
 private fun GpAnalogPedal(
     label: String,
@@ -1318,6 +1551,7 @@ private fun GpAnalogPedal(
     onValue: (Float) -> Unit,
 ) {
     var level by remember { mutableFloatStateOf(0f) }
+    val latestOnValue = rememberUpdatedState(onValue)
     val shape = RoundedCornerShape(18.dp)
 
     Box(
@@ -1327,18 +1561,17 @@ private fun GpAnalogPedal(
             .clip(shape)
             .background(Surf)
             .border(1.5.dp, if (level > 0.05f) fillColor else Line, shape)
-            .pointerInput(Unit) {
-                val h = this.size.height.toFloat().coerceAtLeast(1f)
-                fun eval(y: Float): Float {
-                    // Tekan di bagian atas = 100%, bawah = 25%..100% agar selalu responsif seperti pedal
-                    val frac = 1f - (y / h).coerceIn(0f, 1f)
-                    return (0.28f + frac * 0.72f).coerceIn(0f, 1f)
-                }
+            .pointerInput(height) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    val h = this.size.height.toFloat().coerceAtLeast(1f)
+                    fun eval(y: Float): Float {
+                        val frac = 1f - (y / h).coerceIn(0f, 1f)
+                        return (0.28f + frac * 0.72f).coerceIn(0f, 1f)
+                    }
                     val pid = down.id
                     level = eval(down.position.y)
-                    onValue(level)
+                    latestOnValue.value(level)
                     down.consume()
                     try {
                         while (true) {
@@ -1346,12 +1579,12 @@ private fun GpAnalogPedal(
                             val ch = ev.changes.firstOrNull { it.id == pid } ?: break
                             if (!ch.pressed) { ch.consume(); break }
                             level = eval(ch.position.y)
-                            onValue(level)
+                            latestOnValue.value(level)
                             ch.consume()
                         }
                     } finally {
                         level = 0f
-                        onValue(0f)
+                        latestOnValue.value(0f)
                     }
                 }
             },

@@ -117,7 +117,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "24.1";
+    public const string AppVersion = "24.2";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -132,6 +132,7 @@ sealed class RemoteServer : IDisposable
     readonly ScreenStreamer screenStream = new(0);
     readonly ScreenStreamer extScreenStream = new(1);
     readonly GamepadManager gamepad = new();
+    long gamepadOpGen;
     int extOwnerClientId;
     long extAbandonedAt;
     AudioEndpointWatcher? audioWatcher;
@@ -252,7 +253,7 @@ sealed class RemoteServer : IDisposable
         Raise();
     }
 
-    static object DriversMsg()
+    object DriversMsg()
     {
         var d = DriverManager.GetStatus();
         var ext = DisplayManager.GetSnapshot();
@@ -263,6 +264,8 @@ sealed class RemoteServer : IDisposable
             vdd = d.VddInstalled,
             extActive = ext.Active,
             monitors = ext.MonitorCount,
+            gamepadActive = gamepad.IsActive,
+            gamepadMode = gamepad.ActiveModeCode,
         };
     }
 
@@ -447,7 +450,12 @@ sealed class RemoteServer : IDisposable
         var asink = Interlocked.Exchange(ref c.AudioSink, null);
         asink?.Dispose();
         if (wasScreen) StreamFor(screenMon).Unregister(c.Id);
-        bool closedGp = !wasScreen && !wasAudio && gamepad.Close(c.Id);
+        bool closedGp = false;
+        if (!wasScreen && !wasAudio && gamepad.IsOwnedBy(c.Id))
+        {
+            Interlocked.Increment(ref gamepadOpGen);
+            closedGp = gamepad.Close(c.Id);
+        }
         if (!wasScreen && !wasAudio && Volatile.Read(ref extOwnerClientId) == c.Id && DisplayManager.IsActive)
         {
             Volatile.Write(ref extAbandonedAt, Environment.TickCount64);
@@ -954,21 +962,36 @@ sealed class RemoteServer : IDisposable
             case "gamepad.open":
             {
                 bool preferXbox = !r.TryGetProperty("xbox", out var xb) || xb.ValueKind != JsonValueKind.False;
+                bool kbRmb = J.Bool(r, "kbRmb");
+                long myGen = Interlocked.Increment(ref gamepadOpGen);
                 _ = Task.Run(async () =>
                 {
-                    var (ok, mode, warn) = gamepad.Open(c.Id, preferXbox, (cid, lo, hi) =>
+                    var (ok, mode, slot, warn) = gamepad.Open(c.Id, preferXbox, kbRmb, (cid, lo, hi) =>
                     {
                         if (clients.TryGetValue(cid, out var cl) && cl.Authed)
                             _ = SendAsync(cl, new { t = "gamepad.rumble", lo = (int)lo, hi = (int)hi });
                     });
-                    await SendAsync(c, new { t = "gamepad.ok", active = ok, mode, warn });
+                    if (Volatile.Read(ref gamepadOpGen) != myGen || Volatile.Read(ref c.Closed) != 0)
+                    {
+                        gamepad.Close(c.Id);
+                        return;
+                    }
+                    await SendAsync(c, new { t = "gamepad.ok", active = ok, mode, slot, warn });
+                    Broadcast(DriversMsg());
                     Raise();
                 });
                 break;
             }
+            case "gamepad.config":
+            {
+                gamepad.SetKbOptions(c.Id, J.Bool(r, "kbRmb"));
+                break;
+            }
             case "gamepad.close":
+                Interlocked.Increment(ref gamepadOpGen);
                 gamepad.Close(c.Id);
-                _ = SendAsync(c, new { t = "gamepad.ok", active = false, mode = "", warn = "" });
+                _ = SendAsync(c, new { t = "gamepad.ok", active = false, mode = "", slot = -1, warn = "" });
+                Broadcast(DriversMsg());
                 Raise();
                 break;
             case "gamepad.state":

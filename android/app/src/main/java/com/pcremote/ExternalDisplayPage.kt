@@ -134,7 +134,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
     pad.natural = natural
     pad.density = localDensity.density
 
-    var resIdx by remember { mutableIntStateOf(0) } // default 20:9 Penuh (1800x810)
+    var resIdx by remember { mutableIntStateOf(0) } // default 20:9 Tajam (2400x1080)
     var side by remember { mutableStateOf("right") }
     var portrait by remember { mutableStateOf(false) }
     var directTouch by remember { mutableStateOf(true) } // Default Sentuh Langsung seperti touchscreen eksternal!

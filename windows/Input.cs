@@ -374,6 +374,7 @@ static class Input
     static double remX, remY;
     static double fracX, fracY;
     static double linFracX, linFracY;
+    static double relFracX, relFracY;
     static int linPrevX, linPrevY, linTargetX, linTargetY;
     static long linLastAt;
     static int moveThreadStarted;
@@ -411,9 +412,30 @@ static class Input
             remX = 0; remY = 0;
             fracX = 0; fracY = 0;
             linFracX = 0; linFracY = 0;
+            relFracX = 0; relFracY = 0;
             linLastAt = 0;
         }
         RawMove(ix, iy);
+    }
+
+    /// <summary>
+    /// Gerak mouse relatif murni (MOUSEEVENTF_MOVE tanpa MOUSEEVENTF_ABSOLUTE dan tanpa smoother) dengan akumulator sub-piksel.
+    /// Wajib untuk kamera 3D game (Roblox, FPS, TPS) saat memakai mode fallback Gamepad Keyboard/Mouse.
+    /// </summary>
+    public static void MoveRelativeRaw(double dx, double dy)
+    {
+        if (dx == 0 && dy == 0) return;
+        int ix, iy;
+        lock (MoveGate)
+        {
+            relFracX += dx;
+            relFracY += dy;
+            ix = (int)Math.Truncate(relFracX);
+            iy = (int)Math.Truncate(relFracY);
+            relFracX -= ix;
+            relFracY -= iy;
+        }
+        if (ix != 0 || iy != 0) RawMove(ix, iy);
     }
 
     /// <summary>

@@ -91,6 +91,8 @@ fun SettingsPage(onBack: () -> Unit) {
     val gyroHold by Core.store.gyroHoldMode.collectAsStateWithLifecycle(initialValue = true)
     val voiceLang by Core.store.voiceLang.collectAsStateWithLifecycle(initialValue = "id-ID")
     val drivers by Core.conn.drivers.collectAsStateWithLifecycle()
+    val gpStatus by Core.conn.gamepadStatus.collectAsStateWithLifecycle()
+    val gpKeepAlive by Core.conn.gamepadKeepAlive.collectAsStateWithLifecycle()
     val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
 
     var savedHost by remember { mutableStateOf("") }
@@ -254,10 +256,14 @@ fun SettingsPage(onBack: () -> Unit) {
 
     val extraModesSection: @Composable () -> Unit = {
         val online = st is Conn.Online
+        val gpHeld = online && (drivers.gamepadActive || gpKeepAlive || gpStatus.active)
         val gpSub = when {
             !online -> "Perlu terhubung ke PC"
+            gpHeld && (drivers.gamepadMode == "xbox" || gpStatus.mode == "xbox") ->
+                if (gpStatus.slot >= 0) "Xbox #${gpStatus.slot + 1} aktif di latar ✓" else "Xbox 360 aktif di latar ✓"
+            gpHeld -> "Gamepad KB/Mouse aktif di latar"
             drivers.vigem -> "Xbox 360 + Getar siap ✓"
-            drivers.loaded -> "Mode Keyboard/Mouse · pasang ViGEm di PC untuk Xbox"
+            drivers.loaded -> "Mode KB/Mouse · pasang ViGEm di PC untuk Xbox"
             else -> "Controller layar penuh"
         }
         val extSub = when {
@@ -270,20 +276,44 @@ fun SettingsPage(onBack: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             V2SectionLabel("Mode tambahan", Modifier.padding(horizontal = 4.dp))
             GroupedCard(radius = 16.dp) {
-                SettingsListRow(
-                    label = "Mode Gamepad",
-                    subtitle = gpSub,
-                    subtitleColor = if (online && drivers.vigem) Good else Muted,
-                    icon = Icons.Default.SportsEsports,
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (!online) {
-                        Core.toasts.tryEmit("Belum terhubung ke PC")
-                    } else {
-                        Core.padKb.value = false
-                        Core.padGyro.value = false
-                        Core.screenFullscreen.value = false
-                        Core.showSettings.value = false
-                        Core.gamepadMode.value = true
+                    Box(Modifier.weight(1f)) {
+                        SettingsListRow(
+                            label = "Mode Gamepad",
+                            subtitle = gpSub,
+                            subtitleColor = if (online && (drivers.vigem || gpHeld)) Good else Muted,
+                            icon = Icons.Default.SportsEsports,
+                        ) {
+                            if (!online) {
+                                Core.toasts.tryEmit("Belum terhubung ke PC")
+                            } else {
+                                Core.padKb.value = false
+                                Core.padGyro.value = false
+                                Core.screenFullscreen.value = false
+                                Core.showSettings.value = false
+                                Core.gamepadMode.value = true
+                            }
+                        }
+                    }
+                    if (gpHeld) {
+                        Box(
+                            Modifier
+                                .padding(end = 12.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Surf2)
+                                .clickable {
+                                    Core.conn.closeGamepad()
+                                    Core.toasts.tryEmit("Controller virtual dicabut")
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Cabut", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
                 InsetDivider(startInset = 16.dp)
@@ -493,7 +523,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Versi", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("PC Remote v24.1", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("PC Remote v24.2", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

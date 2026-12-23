@@ -104,11 +104,14 @@ data class DriversStatus(
     val vdd: Boolean = false,
     val extActive: Boolean = false,
     val monitors: Int = 1,
+    val gamepadActive: Boolean = false,
+    val gamepadMode: String = "",
     val loaded: Boolean = false,
 )
 data class GamepadStatus(
     val active: Boolean = false,
     val mode: String = "",        // "xbox" | "kb" | ""
+    val slot: Int = -1,           // XInput slot 0..3 (-1 bila belum terverifikasi / mode KB)
     val warn: String = "",
 )
 data class ExtDisplayInfo(

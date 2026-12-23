@@ -128,6 +128,7 @@ class ConnectionManager(
     val extScreenActive = MutableStateFlow(false)
     val drivers = MutableStateFlow(DriversStatus())
     val gamepadStatus = MutableStateFlow(GamepadStatus())
+    val gamepadKeepAlive = MutableStateFlow(false)
     val gamepadRumble = MutableSharedFlow<Pair<Int, Int>>(extraBufferCapacity = 8)
     val extDisplay = MutableStateFlow(ExtDisplayInfo())
     val macroProg = MutableStateFlow(MacroProgress())
@@ -581,6 +582,7 @@ class ConnectionManager(
             audioStreamMode.value = ""
             screenStream.value = false
             extScreenActive.value = false
+            gamepadKeepAlive.value = false
             gamepadStatus.value = GamepadStatus()
             extDisplay.value = ExtDisplayInfo()
             AudioStreamService.stop(ctx)
@@ -645,6 +647,7 @@ class ConnectionManager(
             audioStream.value = false
             screenStream.value = false
             extScreenActive.value = false
+            gamepadKeepAlive.value = false
             gamepadStatus.value = GamepadStatus()
             extDisplay.value = ExtDisplayInfo()
             AudioStreamService.stop(ctx)
@@ -717,7 +720,7 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v24.1")
+                        errors.tryEmit("PC Remote di Windows masih versi lama — tutup di system tray lalu buka v24.2")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -867,6 +870,8 @@ class ConnectionManager(
                             audioStreamMode.value = ""
                             macroProg.value = MacroProgress()
                             soundProg.value = SoundProgress()
+                            gamepadStatus.value = GamepadStatus()
+                            if (!Core.gamepadMode.value) gamepadKeepAlive.value = false
                             stopUdp()
                             if (ws === sock) ws = null
                             releaseLock()
@@ -1175,15 +1180,22 @@ class ConnectionManager(
                 vdd = o.optBoolean("vdd"),
                 extActive = o.optBoolean("extActive"),
                 monitors = o.optInt("monitors", 1),
+                gamepadActive = o.optBoolean("gamepadActive"),
+                gamepadMode = o.optString("gamepadMode"),
                 loaded = true,
             )
             "gamepad.ok" -> {
                 val warn = o.optString("warn")
+                val active = o.optBoolean("active")
+                val mode = o.optString("mode")
+                val slot = o.optInt("slot", -1)
                 gamepadStatus.value = GamepadStatus(
-                    active = o.optBoolean("active"),
-                    mode = o.optString("mode"),
+                    active = active,
+                    mode = mode,
+                    slot = slot,
                     warn = warn,
                 )
+                if (!active) gamepadKeepAlive.value = false
                 if (warn.isNotBlank()) errors.tryEmit(warn)
             }
             "gamepad.rumble" -> {
@@ -1369,14 +1381,22 @@ class ConnectionManager(
         }
     }
 
-    // ---- Mode Gamepad & Mode Layar Eksternal (v24.0) ----
+    // ---- Mode Gamepad & Mode Layar Eksternal (v24.0+) ----
     fun requestDriversStatus() = send("drivers.status")
 
-    fun openGamepad(preferXbox: Boolean = true) {
-        send("gamepad.open") { put("xbox", preferXbox) }
+    fun openGamepad(preferXbox: Boolean = true, kbRmb: Boolean = false) {
+        send("gamepad.open") {
+            put("xbox", preferXbox)
+            put("kbRmb", kbRmb)
+        }
+    }
+
+    fun configGamepad(kbRmb: Boolean) {
+        send("gamepad.config") { put("kbRmb", kbRmb) }
     }
 
     fun closeGamepad() {
+        gamepadKeepAlive.value = false
         gamepadStatus.value = GamepadStatus()
         send("gamepad.close")
     }
@@ -1577,7 +1597,7 @@ class ConnectionManager(
             screenClient.isH264.value = false
             screenClient.connected.value = false
             streamExec.execute {
-                if (!screenStream.value) screenClient.stop(clearFrame = true)
+                if (!screenStream.value && !extScreenActive.value) screenClient.stop(clearFrame = true)
             }
         }
     }
