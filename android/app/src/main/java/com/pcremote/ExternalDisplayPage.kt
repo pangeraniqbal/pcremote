@@ -92,6 +92,7 @@ import kotlin.math.abs
 private data class ExtResPreset(val label: String, val w: Int, val h: Int)
 
 private val EXT_RES_PRESETS = listOf(
+    ExtResPreset("20:9 Tajam", 2400, 1080),
     ExtResPreset("20:9 Penuh", 1800, 810),
     ExtResPreset("20:9 Ringan", 1600, 720),
     ExtResPreset("Full HD", 1920, 1080),

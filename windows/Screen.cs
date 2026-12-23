@@ -575,7 +575,6 @@ sealed class ScreenStreamer : IDisposable
 
         try
         {
-            SetMode("JPEG");
             while (!ct.IsCancellationRequested)
             {
                 if (!sinks.Values.Any(s => s.UseH264)) break;
@@ -606,6 +605,8 @@ sealed class ScreenStreamer : IDisposable
                 Volatile.Write(ref idrRequested, 1);
                 nextDueTs = Stopwatch.GetTimestamp();
                 long lastIdrTick = 0;
+                long lastMotionTick = 0;
+                bool staticRefinePending = false;
                 int idrFlushLeft = 0;
 
                 while (!ct.IsCancellationRequested && sinks.Values.Any(s => s.UseH264))
@@ -632,9 +633,13 @@ sealed class ScreenStreamer : IDisposable
                     long rtt = Volatile.Read(ref smoothedRttMs);
                     engine.AdjustBitrate(rtt);
 
+                    long nowTick = Environment.TickCount64;
                     bool freshIdrReq = Interlocked.Exchange(ref idrRequested, 0) != 0;
                     if (freshIdrReq) idrFlushLeft = 3;
-                    bool wantIdr = freshIdrReq || lastIdrTick == 0 || idrFlushLeft > 0;
+                    // Static Sharp Refine: 240 ms setelah layar berhenti bergerak, kirim 1 IDR tajam agar teks langsung kristal!
+                    bool doStaticRefine = staticRefinePending && lastMotionTick > 0 && (nowTick - lastMotionTick >= 240);
+                    if (doStaticRefine) staticRefinePending = false;
+                    bool wantIdr = freshIdrReq || lastIdrTick == 0 || idrFlushLeft > 0 || doStaticRefine;
                     bool gotIdrThisCall = false;
 
                     bool gotFrame = engine.CaptureAndEncode(
@@ -654,6 +659,11 @@ sealed class ScreenStreamer : IDisposable
                         out bool fatalErr,
                         out bool needRebuild);
 
+                    if (gotFrame && !doStaticRefine)
+                    {
+                        lastMotionTick = Environment.TickCount64;
+                        staticRefinePending = !gotIdrThisCall;
+                    }
                     if (wantIdr && !gotIdrThisCall && idrFlushLeft > 0) idrFlushLeft--;
                     SetMode(engine.ModeLabel);
 

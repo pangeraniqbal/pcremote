@@ -59,7 +59,7 @@ sealed class H264ScreenEngine : IDisposable
     {
         this.monitorIndex = monitorIndex;
     }
-    int curBitrate = 6_000_000;
+    int curBitrate = 12_000_000;
     long lastBitrateAdjustTick;
     long lastDupRetryTick;
     long sampleTime100Ns;
@@ -383,9 +383,11 @@ sealed class H264ScreenEngine : IDisposable
                 monLeft = p.Left; monTop = p.Top; srcW = p.Width; srcH = p.Height;
             }
         }
-        // Pastikan dimensi genap untuk NV12/H.264 dan tajam di Landscape (1920x1080) maupun Portrait (1080x1920)!
+        // Pastikan dimensi genap untuk NV12/H.264 dan tajam di Landscape (hingga 2400x1080 untuk layar 20:9!) maupun Portrait (1080x2400)
         bool port = srcH > srcW;
-        ComputeOutputSize(srcW, srcH, port ? 1080 : 1920, port ? 1920 : 1080, out outW, out outH);
+        int maxW = port ? 1080 : (srcW > 1920 && srcH <= 1120 ? 2400 : 1920);
+        int maxH = port ? (srcH > 1920 && srcW <= 1120 ? 2400 : 1920) : 1080;
+        ComputeOutputSize(srcW, srcH, maxW, maxH, out outW, out outH);
     }
 
     static void ComputeOutputSize(int w, int h, int maxW, int maxH, out int ow, out int oh)
@@ -496,7 +498,7 @@ sealed class H264ScreenEngine : IDisposable
         uint count = 0;
         int hr = DxMf.MFTEnumEx(
             DxMf.MFT_CATEGORY_VIDEO_ENCODER,
-            DxMf.MFT_ENUM_FLAG_HARDWARE | DxMf.MFT_ENUM_FLAG_SORTANDFILTER,
+            DxMf.MFT_ENUM_FLAG_HARDWARE | DxMf.MFT_ENUM_FLAG_ASYNCMFT | DxMf.MFT_ENUM_FLAG_SORTANDFILTER,
             IntPtr.Zero,
             ref outTypeInfo,
             out ppAct,
@@ -507,7 +509,7 @@ sealed class H264ScreenEngine : IDisposable
             if (ppAct != IntPtr.Zero) { Marshal.FreeCoTaskMem(ppAct); ppAct = IntPtr.Zero; }
             hr = DxMf.MFTEnumEx(
                 DxMf.MFT_CATEGORY_VIDEO_ENCODER,
-                DxMf.MFT_ENUM_FLAG_HARDWARE | DxMf.MFT_ENUM_FLAG_ASYNCMFT | DxMf.MFT_ENUM_FLAG_SORTANDFILTER,
+                DxMf.MFT_ENUM_FLAG_HARDWARE | DxMf.MFT_ENUM_FLAG_SORTANDFILTER,
                 IntPtr.Zero,
                 ref outTypeInfo,
                 out ppAct,
@@ -540,7 +542,7 @@ sealed class H264ScreenEngine : IDisposable
                     if (act.ActivateObject(ref iidMft, out var obj) < 0 || obj is not DxMf.IMFTransform mft)
                         continue;
 
-                    if (ConfigureEncoderMft(mft, isHardware: true, bitrate: 6_000_000))
+                    if (ConfigureEncoderMft(mft, isHardware: true, bitrate: 12_000_000))
                     {
                         try { act.DetachObject(); } catch { }
                         initialized = true;
@@ -674,7 +676,7 @@ sealed class H264ScreenEngine : IDisposable
             encOutId = outIds[0];
         }
 
-        // 3. Konfigurasi ICodecAPI (Low-Latency, 0 B-Frames, Rate Control, GOP) sebelum SetOutputType
+        // 3. Konfigurasi ICodecAPI (Low-Latency, 0 B-Frames, Rate Control, QualityVsSpeed, GOP) sebelum SetOutputType
         encCodecApi = mft as DxMf.ICodecAPI;
         if (encCodecApi != null)
         {
@@ -683,16 +685,20 @@ sealed class H264ScreenEngine : IDisposable
             if (!SetCodecUInt(DxMf.CODECAPI_AVEncCommonRateControlMode, DxMf.eAVEncCommonRateControlMode_LowDelayVBR))
                 SetCodecUInt(DxMf.CODECAPI_AVEncCommonRateControlMode, DxMf.eAVEncCommonRateControlMode_CBR);
             SetCodecUInt(DxMf.CODECAPI_AVEncCommonMeanBitRate, (uint)bitrate);
+            SetCodecUInt(DxMf.CODECAPI_AVEncCommonQualityVsSpeed, 65);
             SetCodecUInt(DxMf.CODECAPI_AVEncMPVGOPSize, 300);
         }
 
-        // 4. Set Output Type (H.264) terlebih dahulu (aturan resmi MF Video Encoder MFT)
-        if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_Main, bitrate))
+        // 4. Set Output Type (H.264 High Profile 8x8 DCT + CABAC untuk teks desktop super tajam, fallback Main/Base)
+        if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_High, bitrate))
         {
-            if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_Base, bitrate))
+            if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_Main, bitrate))
             {
-                if (!TrySetH264OutputType(mft, 0, bitrate))
-                    return false;
+                if (!TrySetH264OutputType(mft, DxMf.eAVEncH264VProfile_Base, bitrate))
+                {
+                    if (!TrySetH264OutputType(mft, 0, bitrate))
+                        return false;
+                }
             }
         }
 
@@ -706,6 +712,7 @@ sealed class H264ScreenEngine : IDisposable
             SetCodecBool(DxMf.CODECAPI_AVLowLatencyMode, true);
             SetCodecUInt(DxMf.CODECAPI_AVEncMPVDefaultBPictureCount, 0);
             SetCodecUInt(DxMf.CODECAPI_AVEncCommonMeanBitRate, (uint)bitrate);
+            SetCodecUInt(DxMf.CODECAPI_AVEncCommonQualityVsSpeed, 65);
             SetCodecUInt(DxMf.CODECAPI_AVEncMPVGOPSize, 300);
         }
 
@@ -972,8 +979,8 @@ sealed class H264ScreenEngine : IDisposable
         if (now - lastBitrateAdjustTick < 2200) return;
 
         int target = encIsHardware
-            ? (rttMs < 18 ? 9_000_000 : rttMs < 40 ? 6_000_000 : rttMs < 85 ? 3_500_000 : 2_000_000)
-            : (rttMs < 25 ? 3_500_000 : rttMs < 65 ? 2_200_000 : 1_300_000);
+            ? (rttMs < 22 ? 16_000_000 : rttMs < 45 ? 11_000_000 : rttMs < 85 ? 7_000_000 : 4_000_000)
+            : (rttMs < 25 ? 5_000_000 : rttMs < 65 ? 3_200_000 : 2_000_000);
 
         if (target == curBitrate) return;
         lastBitrateAdjustTick = now;
@@ -1491,10 +1498,11 @@ sealed class H264ScreenEngine : IDisposable
         needInputCount = Math.Max(0, needInputCount - 1);
         if (hrIn < 0) return emitted;
 
-        // 4. Ambil hasil H.264 segera (QuickSync GPU biasanya selesai dalam 1.5–4 ms!)
+        // 4. Ambil hasil H.264 segera (Frame 0 cold-start QuickSync ~35 ms; frame rutin 2-15 ms)
         int before = emitted;
         long waitStart = sw.ElapsedMilliseconds;
-        while (sw.ElapsedMilliseconds - waitStart < 25)
+        long waitBudget = frameSeq == 0 ? 75 : 32;
+        while (sw.ElapsedMilliseconds - waitStart < waitBudget)
         {
             int hrEv = encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev);
             if (hrEv >= 0 && ev != null)
@@ -1506,7 +1514,7 @@ sealed class H264ScreenEngine : IDisposable
                     DrainAsyncEventsNoWait(forceIdr, onFrame, ref emitted);
                     break;
                 }
-                if (needInputCount > 0 && emitted == before && sw.ElapsedMilliseconds - waitStart >= 3)
+                if (frameSeq > 0 && needInputCount > 0 && emitted == before && sw.ElapsedMilliseconds - waitStart >= 4)
                     break;
             }
             else if (hrEv == DxMf.MF_E_NO_EVENTS_AVAILABLE)
@@ -1546,8 +1554,10 @@ sealed class H264ScreenEngine : IDisposable
             {
                 emitted++;
                 onFrame(f.Value);
+                return true;
             }
-            return true;
+            // Mengembalikan false saat MF_E_TRANSFORM_STREAM_CHANGE agar loop menunggu event METransformHaveOutput berikutnya!
+            return false;
         }
         return false;
     }
@@ -1614,6 +1624,9 @@ sealed class H264ScreenEngine : IDisposable
                 {
                     if (encProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
                     HandleEncoderStreamChange();
+                    // Aturan resmi Async MFT (Intel QuickSync): 1 ProcessOutput per 1 METransformHaveOutput;
+                    // tunggu event HaveOutput berikutnya (tidak boleh panggil ProcessOutput 2x langsung -> E_UNEXPECTED!)
+                    if (encIsAsync) return null;
                     continue;
                 }
                 if (hr == DxMf.MF_E_TRANSFORM_NEED_MORE_INPUT || hr < 0)
@@ -1670,6 +1683,10 @@ sealed class H264ScreenEngine : IDisposable
             }
         }
         finally { DxMf.SafeRelease(ref newMt); }
+        if (encCodecApi != null)
+        {
+            SetCodecUInt(DxMf.CODECAPI_AVEncCommonMeanBitRate, (uint)curBitrate);
+        }
         RefreshEncoderOutputInfo();
         ExtractSequenceHeaderFromMft();
     }

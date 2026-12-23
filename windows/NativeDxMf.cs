@@ -68,6 +68,7 @@ static class DxMf
     public const uint MFVideoInterlace_Progressive = 2;
     public const uint eAVEncH264VProfile_Base = 66;
     public const uint eAVEncH264VProfile_Main = 77;
+    public const uint eAVEncH264VProfile_High = 100;
     public const uint eAVEncCommonRateControlMode_CBR = 0;
     public const uint eAVEncCommonRateControlMode_LowDelayVBR = 4;
 
@@ -87,7 +88,7 @@ static class DxMf
     public static readonly Guid MFVideoFormat_RGB32 = new("00000016-0000-0010-8000-00aa00389b71");
 
     public static readonly Guid MF_MT_MAJOR_TYPE = new("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
-    public static readonly Guid MF_MT_SUBTYPE = new("f7e34c9a-42e8-4714-b783-5ebda43ae504");
+    public static readonly Guid MF_MT_SUBTYPE = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
     public static readonly Guid MF_MT_FRAME_SIZE = new("1652c33d-d6b2-4012-b834-72030849a37d");
     public static readonly Guid MF_MT_FRAME_RATE = new("c459a2e8-3d2c-4e44-b132-fee5156c7bb0");
     public static readonly Guid MF_MT_AVG_BITRATE = new("20332624-fb0d-4d9e-bd0d-cbf6786c102e");
@@ -112,6 +113,7 @@ static class DxMf
     public static readonly Guid CODECAPI_AVEncMPVDefaultBPictureCount = new("8d390aac-dc5c-4200-b57f-814d04babab2");
     public static readonly Guid CODECAPI_AVEncMPVGOPSize = new("95f31b26-95a4-41aa-9303-246a7fc6eef1");
     public static readonly Guid CODECAPI_AVEncVideoForceKeyFrame = new("398c1b98-8353-475a-9ef2-8f265d260345");
+    public static readonly Guid CODECAPI_AVEncCommonQualityVsSpeed = new("98332df8-03cd-476b-89fa-3f9e442dec9f");
 
     public static ulong PackU64(uint high, uint low) => ((ulong)high << 32) | low;
 
@@ -727,13 +729,14 @@ static class DxMf
     [ComImport, Guid("eb533d5d-2db6-40f8-97a9-494692014f07"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     public interface IMFDXGIDeviceManager
     {
-        /*3*/ [PreserveSig] int ResetDevice([MarshalAs(UnmanagedType.IUnknown)] object pUnkDevice, uint resetToken);
-        /*4*/ [PreserveSig] int OpenDeviceHandle(out IntPtr phDevice);
-        /*5*/ [PreserveSig] int CloseDeviceHandle(IntPtr hDevice);
-        /*6*/ [PreserveSig] int TestDeviceHandle(IntPtr hDevice);
-        /*7*/ [PreserveSig] int LockDevice(IntPtr hDevice, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppUnkDevice, [MarshalAs(UnmanagedType.Bool)] bool fBlock);
-        /*8*/ [PreserveSig] int UnlockDevice(IntPtr hDevice, [MarshalAs(UnmanagedType.Bool)] bool fSaveState);
-        /*9*/ [PreserveSig] int _GetVideoService();
+        // Urutan vtable resmi Windows SDK mfobjects.h (alfabetis):
+        /*3*/ [PreserveSig] int CloseDeviceHandle(IntPtr hDevice);
+        /*4*/ [PreserveSig] int GetVideoService(IntPtr hDevice, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppService);
+        /*5*/ [PreserveSig] int LockDevice(IntPtr hDevice, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppUnkDevice, [MarshalAs(UnmanagedType.Bool)] bool fBlock);
+        /*6*/ [PreserveSig] int OpenDeviceHandle(out IntPtr phDevice);
+        /*7*/ [PreserveSig] int ResetDevice([MarshalAs(UnmanagedType.IUnknown)] object pUnkDevice, uint resetToken);
+        /*8*/ [PreserveSig] int TestDeviceHandle(IntPtr hDevice);
+        /*9*/ [PreserveSig] int UnlockDevice(IntPtr hDevice, [MarshalAs(UnmanagedType.Bool)] bool fSaveState);
     }
 
     [ComImport, Guid("901db4c7-31ce-41a2-85dc-8fa0bf41b8da"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

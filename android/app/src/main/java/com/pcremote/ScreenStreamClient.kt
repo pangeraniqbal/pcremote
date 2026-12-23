@@ -438,6 +438,7 @@ class ScreenStreamClient(
             return try {
                 mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 1024 * 1024))
                     if (sps != null) setByteBuffer("csd-0", ByteBuffer.wrap(sps))
                     if (pps != null) setByteBuffer("csd-1", ByteBuffer.wrap(pps))
                     if (lowLatency) {

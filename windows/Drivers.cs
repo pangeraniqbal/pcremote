@@ -199,7 +199,7 @@ static class DriverManager
         bool hadSingleMonitor = Screen.AllScreens.Length <= 1;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("PCRemote/24.0 (Windows)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("PCRemote/24.1 (Windows)");
 
         if (installVigem && !IsViGEmInstalled())
         {
@@ -216,8 +216,8 @@ static class DriverManager
         }
         else if (installVdd && IsVddInstalled())
         {
-            // Pastikan profil resolusi 20:9 HP sudah ada bila direktori C:\VirtualDisplayDriver belum lengkap
-            EnsureVddSettingsXml(overwriteIfMissingOnly: true);
+            // Pastikan profil resolusi 20:9 Tajam (2400x1080) ikut tersimpan bila driver dipasang oleh PC Remote
+            EnsureVddSettingsXml(overwriteIfMissingOnly: !marker.VddByUs);
         }
 
         if (errs.Count == 0)
@@ -379,6 +379,11 @@ static class DriverManager
                         <g_refresh_rate>60</g_refresh_rate>
                     </global>
                     <resolutions>
+                        <resolution>
+                            <width>2400</width>
+                            <height>1080</height>
+                            <refresh_rate>60</refresh_rate>
+                        </resolution>
                         <resolution>
                             <width>1800</width>
                             <height>810</height>
