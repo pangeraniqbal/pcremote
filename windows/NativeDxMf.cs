@@ -751,6 +751,44 @@ static class DxMf
         /*9*/ [PreserveSig] int SetValue(ref Guid Api, [MarshalAs(UnmanagedType.Struct)] ref object Value);
     }
 
+    [ComImport, Guid("97ec2ea4-0dc1-4939-b536-210c19d7540b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMFShutdown
+    {
+        /*3*/ [PreserveSig] int Shutdown();
+        /*4*/ [PreserveSig] int GetShutdownStatus(out uint pStatus);
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate void D3D11ContextVoidFn(IntPtr pContext);
+
+    /// <summary>
+    /// Memanggil ID3D11DeviceContext::ClearState (slot 110) lalu Flush (slot 111) agar driver GPU (Intel Iris Xe / NV / AMD)
+    /// segera menghancurkan tekstur &amp; resource tertunda (deferred destruction) sebelum perangkat dilepas.
+    /// </summary>
+    public static void ClearAndFlushContext(ID3D11DeviceContext? ctx)
+    {
+        if (ctx == null) return;
+        IntPtr p = IntPtr.Zero;
+        try
+        {
+            p = Marshal.GetComInterfaceForObject(ctx, typeof(ID3D11DeviceContext));
+            if (p == IntPtr.Zero) return;
+            IntPtr vtbl = Marshal.ReadIntPtr(p);
+            if (vtbl == IntPtr.Zero) return;
+            IntPtr fnClear = Marshal.ReadIntPtr(vtbl, 110 * IntPtr.Size);
+            IntPtr fnFlush = Marshal.ReadIntPtr(vtbl, 111 * IntPtr.Size);
+            if (fnClear != IntPtr.Zero)
+                Marshal.GetDelegateForFunctionPointer<D3D11ContextVoidFn>(fnClear)(p);
+            if (fnFlush != IntPtr.Zero)
+                Marshal.GetDelegateForFunctionPointer<D3D11ContextVoidFn>(fnFlush)(p);
+        }
+        catch { }
+        finally
+        {
+            if (p != IntPtr.Zero) Marshal.Release(p);
+        }
+    }
+
     /// <summary>
     /// Mengembalikan pointer COM ID3D11Texture2D* (== ID3D11Resource*) yang tepat untuk D3D11 DeviceContext.CopyResource/Map/Unmap.
     /// PENTING: Jangan pernah memakai Marshal.GetIUnknownForObject(tex) untuk D3D11 karena ID3D11Texture2D adalah objek teragregasi

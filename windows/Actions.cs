@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Diagnostics;
 using System.Drawing.Imaging;
-using System.Management;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -209,37 +208,71 @@ static class Launcher
         catch { return ""; }
     }
 
+    /// <summary>Bebaskan cache daftar aplikasi &amp; ikon Base64 saat idle agar tidak menahan 5–15 MB di RAM permanen.</summary>
+    public static void TrimCache()
+    {
+        lock (Gate)
+        {
+            cache = null;
+            cachedAt = DateTime.MinValue;
+            IconCache.Clear();
+        }
+    }
+
     /// <summary>Daftar semua aplikasi (desktop + Store) seperti di menu Start, via shell:AppsFolder beserta ikon asli.</summary>
     public static List<AppEntry> Scan(bool force)
     {
         lock (Gate)
         {
+            if (force) IconCache.Clear();
             if (!force && cache != null && DateTime.UtcNow - cachedAt < TimeSpan.FromMinutes(2)) return cache;
             var list = new List<AppEntry>();
             var t = new Thread(() =>
             {
+                object? shellObj = null, folderObj = null, itemsObj = null;
                 try
                 {
-                    var type = Type.GetTypeFromProgID("Shell.Application")!;
-                    dynamic shell = Activator.CreateInstance(type)!;
-                    dynamic folder = shell.NameSpace("shell:AppsFolder");
-                    dynamic items = folder.Items();
+                    var type = Type.GetTypeFromProgID("Shell.Application");
+                    if (type == null) return;
+                    shellObj = Activator.CreateInstance(type);
+                    if (shellObj == null) return;
+                    dynamic shell = shellObj;
+                    folderObj = shell.NameSpace("shell:AppsFolder");
+                    if (folderObj == null) return;
+                    dynamic folder = folderObj;
+                    itemsObj = folder.Items();
+                    if (itemsObj == null) return;
+                    dynamic items = itemsObj;
                     int n = items.Count;
                     var seen = new HashSet<string>();
                     for (int i = 0; i < n; i++)
                     {
+                        object? itObj = null;
                         try
                         {
-                            dynamic it = items.Item(i);
+                            itObj = items.Item(i);
+                            if (itObj == null) continue;
+                            dynamic it = itObj;
                             string name = it.Name;
                             string path = it.Path;
                             if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(path) && seen.Add(path))
                                 list.Add(new AppEntry(path, name, ExtractIconBase64(path)));
                         }
                         catch { }
+                        finally
+                        {
+                            if (itObj != null && Marshal.IsComObject(itObj))
+                                try { Marshal.ReleaseComObject(itObj); } catch { }
+                        }
                     }
                 }
                 catch { }
+                finally
+                {
+                    if (itemsObj != null && Marshal.IsComObject(itemsObj)) try { Marshal.ReleaseComObject(itemsObj); } catch { }
+                    if (folderObj != null && Marshal.IsComObject(folderObj)) try { Marshal.ReleaseComObject(folderObj); } catch { }
+                    if (shellObj != null && Marshal.IsComObject(shellObj)) try { Marshal.ReleaseComObject(shellObj); } catch { }
+                }
             });
             t.SetApartmentState(ApartmentState.STA);
             t.IsBackground = true;
@@ -1170,16 +1203,24 @@ static class WindowControl
 
 record SysSnap(string Wifi, string Bt, int Brightness, string TimerAction, int TimerSec);
 
-/// <summary>Kontrol Wi-Fi, Bluetooth (WinRT Radio API) & kecerahan layar (WMI laptop + DDC/CI monitor eksternal + Gamma fallback).</summary>
+/// <summary>Kontrol Wi-Fi, Bluetooth (WinRT Radio API) &amp; kecerahan layar (\\.\LCD IOCTL native + DDC/CI + SWbemLocator fallback + Gamma).</summary>
 static class SystemControl
 {
     static readonly object BrightGate = new();
     static int pendingBrightness = -1;
     static bool brightRunning;
+    static int lcdState;        // 0 = belum dicek, 1 = tersedia, -1 = tidak tersedia
+    static long lcdCheckedAt;
     static int wmiState;        // 0 = belum dicek, 1 = tersedia, -1 = tidak tersedia
     static long wmiCheckedAt;
     static volatile int softBrightness = 100;
+    static int radioAccessState; // 0 = belum dicek, 1 = Allowed, -1 = Denied
+    static string cachedWifi = "none";
+    static string cachedBt = "none";
+    static long lastRadioCheckTick;
     public static event Action? BrightnessApplied;
+
+    public static void InvalidateRadioCache() => Volatile.Write(ref lastRadioCheckTick, 0);
 
     public static void SetPowerPlan(string plan)
     {
@@ -1197,26 +1238,39 @@ static class SystemControl
         catch { }
     }
 
-    public static async Task<SysSnap> SnapshotAsync()
+    public static async Task<SysSnap> SnapshotAsync(bool forceRadio = false)
     {
-        string wifi = "none", bt = "none";
-        try
+        long now = Environment.TickCount64;
+        string wifi = cachedWifi, bt = cachedBt;
+        if (forceRadio || now - Volatile.Read(ref lastRadioCheckTick) >= 10_000)
         {
-            var access = await Radio.RequestAccessAsync();
-            if (access == RadioAccessStatus.Allowed)
+            try
             {
-                var radios = await Radio.GetRadiosAsync();
-                bool hasW = false, wOn = false, hasB = false, bOn = false;
-                foreach (var r in radios)
+                int access = Volatile.Read(ref radioAccessState);
+                if (access == 0)
                 {
-                    if (r.Kind == RadioKind.WiFi) { hasW = true; if (r.State == RadioState.On) wOn = true; }
-                    else if (r.Kind == RadioKind.Bluetooth) { hasB = true; if (r.State == RadioState.On) bOn = true; }
+                    var st = await Radio.RequestAccessAsync();
+                    access = st == RadioAccessStatus.Allowed ? 1 : -1;
+                    Volatile.Write(ref radioAccessState, access);
                 }
-                if (hasW) wifi = wOn ? "on" : "off";
-                if (hasB) bt = bOn ? "on" : "off";
+                if (access == 1)
+                {
+                    var radios = await Radio.GetRadiosAsync();
+                    bool hasW = false, wOn = false, hasB = false, bOn = false;
+                    foreach (var r in radios)
+                    {
+                        if (r.Kind == RadioKind.WiFi) { hasW = true; if (r.State == RadioState.On) wOn = true; }
+                        else if (r.Kind == RadioKind.Bluetooth) { hasB = true; if (r.State == RadioState.On) bOn = true; }
+                    }
+                    wifi = hasW ? (wOn ? "on" : "off") : "none";
+                    bt = hasB ? (bOn ? "on" : "off") : "none";
+                    cachedWifi = wifi;
+                    cachedBt = bt;
+                    Volatile.Write(ref lastRadioCheckTick, now);
+                }
             }
+            catch { }
         }
-        catch { }
 
         int brightness = await Task.Run(GetBrightness);
         var (tAct, tSec) = Power.Status();
@@ -1231,6 +1285,7 @@ static class SystemControl
         try
         {
             var access = await Radio.RequestAccessAsync();
+            Volatile.Write(ref radioAccessState, access == RadioAccessStatus.Allowed ? 1 : -1);
             if (access != RadioAccessStatus.Allowed)
                 return (false, $"Izin mengubah {label} ditolak Windows");
 
@@ -1251,6 +1306,7 @@ static class SystemControl
                 if (st == RadioAccessStatus.Allowed) ok = true;
             }
             if (!ok) return (false, $"Gagal mengubah status {label}");
+            InvalidateRadioCache();
             await Task.Delay(250);
             return (true, null);
         }
@@ -1260,7 +1316,7 @@ static class SystemControl
         }
     }
 
-    // ---- Kecerahan layar (WMI + DDC/CI dengan antrean tunggal agar slider mulus) ----
+    // ---- Kecerahan layar (\\.\LCD IOCTL native -> DDC/CI -> SWbemLocator fallback -> Gamma) ----
     public static void QueueBrightness(int pct)
     {
         pct = Math.Clamp(pct, 0, 100);
@@ -1287,8 +1343,17 @@ static class SystemControl
         });
     }
 
+    static bool LcdAllowed() =>
+        Volatile.Read(ref lcdState) != -1 || Environment.TickCount64 - Volatile.Read(ref lcdCheckedAt) > 60_000;
+
+    static void SetLcdState(bool ok)
+    {
+        Volatile.Write(ref lcdState, ok ? 1 : -1);
+        Volatile.Write(ref lcdCheckedAt, Environment.TickCount64);
+    }
+
     static bool WmiAllowed() =>
-        Volatile.Read(ref wmiState) != -1 || Environment.TickCount64 - Volatile.Read(ref wmiCheckedAt) > 30_000;
+        Volatile.Read(ref wmiState) != -1 || Environment.TickCount64 - Volatile.Read(ref wmiCheckedAt) > 60_000;
 
     static void SetWmiState(bool ok)
     {
@@ -1296,40 +1361,93 @@ static class SystemControl
         Volatile.Write(ref wmiCheckedAt, Environment.TickCount64);
     }
 
+    static bool TryGetLcdBrightness(out int value)
+    {
+        value = -1;
+        IntPtr h = CreateFileW(@"\\.\LCD", GENERIC_READ, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+        if (h == IntPtr.Zero || h == new IntPtr(-1))
+        {
+            SetLcdState(false);
+            return false;
+        }
+        try
+        {
+            if (DeviceIoControl(h, IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS, IntPtr.Zero, 0,
+                    out var db, (uint)Marshal.SizeOf<DISPLAY_BRIGHTNESS>(), out _, IntPtr.Zero))
+            {
+                bool onBattery = GetSystemPowerStatus(out var ps) && ps.ACLineStatus == 0;
+                byte raw = onBattery ? db.ucDCBrightness : db.ucACBrightness;
+                value = Math.Clamp((int)raw, 0, 100);
+                softBrightness = value;
+                SetLcdState(true);
+                return true;
+            }
+            SetLcdState(false);
+            return false;
+        }
+        catch
+        {
+            SetLcdState(false);
+            return false;
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
+
+    static bool TrySetLcdBrightness(int pct)
+    {
+        IntPtr h = CreateFileW(@"\\.\LCD", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+        if (h == IntPtr.Zero || h == new IntPtr(-1))
+        {
+            SetLcdState(false);
+            return false;
+        }
+        try
+        {
+            byte v = (byte)Math.Clamp(pct, 0, 100);
+            var db = new DISPLAY_BRIGHTNESS { ucDisplayPolicy = 3, ucACBrightness = v, ucDCBrightness = v };
+            if (DeviceIoControl(h, IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS, ref db,
+                    (uint)Marshal.SizeOf<DISPLAY_BRIGHTNESS>(), IntPtr.Zero, 0, out _, IntPtr.Zero))
+            {
+                SetLcdState(true);
+                return true;
+            }
+            SetLcdState(false);
+            return false;
+        }
+        catch
+        {
+            SetLcdState(false);
+            return false;
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
+
     static int GetBrightness()
     {
-        if (WmiAllowed() && TryGetWmiBrightness(out int w)) return w;
+        if (LcdAllowed() && TryGetLcdBrightness(out int l)) return l;
         if (TryGetDdcBrightness(out int d)) return d;
+        if (WmiAllowed() && TryGetWmiBrightness(out int w)) return w;
         return softBrightness;
     }
 
     static void ApplyBrightness(int pct)
     {
         softBrightness = pct;
-        if (WmiAllowed() && TrySetWmiBrightness(pct)) return;
+        if (LcdAllowed() && TrySetLcdBrightness(pct)) return;
         if (TrySetDdcBrightness(pct)) return;
+        if (WmiAllowed() && TrySetWmiBrightness(pct)) return;
         TrySetGammaBrightness(pct);
     }
 
     static bool TryGetWmiBrightness(out int value)
     {
         value = -1;
-        try
-        {
-            using var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
-            using var col = searcher.Get();
-            foreach (ManagementObject m in col)
-            {
-                using (m)
-                {
-                    value = Math.Clamp(Convert.ToInt32(m["CurrentBrightness"]), 0, 100);
-                    SetWmiState(true);
-                    return true;
-                }
-            }
-        }
-        catch { }
-
         object? locObj = null, svcObj = null, itemsObj = null;
         try
         {
@@ -1379,23 +1497,6 @@ static class SystemControl
 
     static bool TrySetWmiBrightness(int pct)
     {
-        try
-        {
-            using var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT * FROM WmiMonitorBrightnessMethods");
-            using var col = searcher.Get();
-            bool any = false;
-            foreach (ManagementObject m in col)
-            {
-                using (m)
-                {
-                    m.InvokeMethod("WmiSetBrightness", new object[] { (uint)0, (byte)pct });
-                    any = true;
-                }
-            }
-            if (any) { SetWmiState(true); return true; }
-        }
-        catch { }
-
         object? locObj = null, svcObj = null, itemsObj = null;
         try
         {

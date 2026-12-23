@@ -37,6 +37,14 @@ static class AudioController
     static long lastAppTouchTick;
     static int deviceEpoch;
 
+    static readonly object SnapGate = new();
+    static MMDeviceEnumerator? snapEn;
+    static MMDevice? snapRender;
+    static int snapEpoch = -1;
+    static string cachedMic = "none";
+    static int cachedMicEpoch = -1;
+    static long cachedMicTick;
+
     public static event Action? AudioChanged;
     public static event Action? MixerDirty;
     public static event Action<string>? DefaultOutputChanged;
@@ -45,28 +53,73 @@ static class AudioController
 
     public static void BumpDeviceEpoch() => Interlocked.Increment(ref deviceEpoch);
 
+    /// <summary>Lepaskan cache COM MMDevice &amp; cache nama proses saat tidak ada HP terhubung / saat keluar.</summary>
+    public static void TrimIdle()
+    {
+        lock (SnapGate)
+        {
+            try { snapRender?.Dispose(); } catch { }
+            snapRender = null;
+            try { snapEn?.Dispose(); } catch { }
+            snapEn = null;
+            snapEpoch = -1;
+            cachedMicEpoch = -1;
+            cachedMicTick = 0;
+        }
+        lock (NamesGate) Names.Clear();
+    }
+
     static MMDevice? Render(MMDeviceEnumerator en)
     {
         try { return en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia); }
         catch { return null; }
     }
 
+    /// <summary>
+    /// Snapshot volume utama &amp; status mikrofon menggunakan cache MMDeviceEnumerator + MMDevice yang otomatis diperbarui
+    /// ketika AudioEndpointWatcher mendeteksi perubahan perangkat (0 COM churn tiap detik!).
+    /// </summary>
     public static AudioSnap Snapshot()
     {
-        int vol = 0; bool muted = false;
-        try
+        int vol = 0; bool muted = false; string mic = "none";
+        lock (SnapGate)
         {
-            using var en = new MMDeviceEnumerator();
-            using var d = Render(en);
-            if (d != null)
+            int curEpoch = Volatile.Read(ref deviceEpoch);
+            try
             {
-                var v = d.AudioEndpointVolume;
-                vol = (int)Math.Round(v.MasterVolumeLevelScalar * 100);
-                muted = v.Mute;
+                if (snapEn == null) snapEn = new MMDeviceEnumerator();
+                if (snapRender == null || snapEpoch != curEpoch)
+                {
+                    try { snapRender?.Dispose(); } catch { }
+                    snapRender = Render(snapEn);
+                    snapEpoch = curEpoch;
+                }
+                if (snapRender != null)
+                {
+                    var v = snapRender.AudioEndpointVolume;
+                    vol = (int)Math.Round(v.MasterVolumeLevelScalar * 100);
+                    muted = v.Mute;
+                }
             }
+            catch
+            {
+                try { snapRender?.Dispose(); } catch { }
+                snapRender = null;
+                try { snapEn?.Dispose(); } catch { }
+                snapEn = null;
+                snapEpoch = -1;
+            }
+
+            long now = Environment.TickCount64;
+            if (cachedMicEpoch != curEpoch || now - cachedMicTick >= 5000)
+            {
+                cachedMic = ReadMicStateLocked(snapEn);
+                cachedMicEpoch = curEpoch;
+                cachedMicTick = now;
+            }
+            mic = cachedMic;
         }
-        catch { }
-        return new AudioSnap(vol, muted, MicState());
+        return new AudioSnap(vol, muted, mic);
     }
 
     /// <summary>Antrekan perubahan Volume PC secara tunggal &amp; berurutan (anti tumpukan ThreadPool saat geser slider).</summary>
@@ -213,23 +266,32 @@ static class AudioController
     }
 
     // ---- Mikrofon: mute/unmute SEMUA perangkat rekam (berlaku untuk semua aplikasi) ----
-    static string MicState()
+    static string ReadMicStateLocked(MMDeviceEnumerator? sharedEn)
     {
+        MMDeviceEnumerator? owned = null;
         try
         {
-            using var en = new MMDeviceEnumerator();
+            var en = sharedEn ?? (owned = new MMDeviceEnumerator());
             var devs = en.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
-            if (devs.Count == 0) return "none";
-            bool anyOn = false;
-            foreach (var d in devs)
+            try
             {
-                try { if (!d.AudioEndpointVolume.Mute) anyOn = true; }
-                catch { }
-                finally { d.Dispose(); }
+                if (devs.Count == 0) return "none";
+                bool anyOn = false;
+                foreach (var d in devs)
+                {
+                    try { if (!d.AudioEndpointVolume.Mute) anyOn = true; }
+                    catch { }
+                    finally { d.Dispose(); }
+                }
+                return anyOn ? "on" : "off";
             }
-            return anyOn ? "on" : "off";
+            finally
+            {
+                if (devs is IDisposable dd) dd.Dispose();
+            }
         }
         catch { return "none"; }
+        finally { owned?.Dispose(); }
     }
 
     /// <returns>false bila tidak ada mikrofon aktif.</returns>
@@ -239,16 +301,29 @@ static class AudioController
         {
             using var en = new MMDeviceEnumerator();
             var devs = en.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
-            if (devs.Count == 0) return false;
-            var list = new List<MMDevice>();
-            foreach (var d in devs) list.Add(d);
-            bool anyOn = list.Any(d => { try { return !d.AudioEndpointVolume.Mute; } catch { return false; } });
-            foreach (var d in list)
+            try
             {
-                try { d.AudioEndpointVolume.Mute = anyOn; } catch { }
-                d.Dispose();
+                if (devs.Count == 0) return false;
+                var list = new List<MMDevice>();
+                foreach (var d in devs) list.Add(d);
+                bool anyOn = list.Any(d => { try { return !d.AudioEndpointVolume.Mute; } catch { return false; } });
+                foreach (var d in list)
+                {
+                    try { d.AudioEndpointVolume.Mute = anyOn; } catch { }
+                    d.Dispose();
+                }
+                lock (SnapGate)
+                {
+                    cachedMic = anyOn ? "off" : "on";
+                    cachedMicTick = Environment.TickCount64;
+                    cachedMicEpoch = Volatile.Read(ref deviceEpoch);
+                }
+                return true;
             }
-            return true;
+            finally
+            {
+                if (devs is IDisposable dd) dd.Dispose();
+            }
         }
         catch { return false; }
     }
@@ -426,37 +501,49 @@ static class AudioController
                     bool isDefDev = string.Equals(devId, defId, StringComparison.OrdinalIgnoreCase);
                     // MMDevice baru sudah mengisi sesi segar saat AudioSessionManager dibuat (tidak perlu RefreshSessions 2x!)
                     var ss = d.AudioSessionManager.Sessions;
-                    for (int i = 0; i < ss.Count; i++)
+                    try
                     {
-                        try
+                        for (int i = 0; i < ss.Count; i++)
                         {
-                            var s = ss[i];
-                            if (s.IsSystemSoundsSession)
+                            AudioSessionControl? s = null;
+                            try
                             {
-                                // Sertakan Suara Sistem hanya di perangkat output default agar daftar tetap rapi
-                                if (!isDefDev) continue;
-                                var sysKey = SystemSoundsName + "\u001F" + devId;
-                                if (!byAppDev.ContainsKey(sysKey))
+                                s = ss[i];
+                                if (s.IsSystemSoundsSession)
                                 {
-                                    var ssv = s.SimpleAudioVolume;
-                                    byAppDev[sysKey] = (new MixerItem(0, SystemSoundsName, (int)Math.Round(ssv.Volume * 100), ssv.Mute, devName, devId), true);
+                                    // Sertakan Suara Sistem hanya di perangkat output default agar daftar tetap rapi
+                                    if (!isDefDev) continue;
+                                    var sysKey = SystemSoundsName + "\u001F" + devId;
+                                    if (!byAppDev.ContainsKey(sysKey))
+                                    {
+                                        var ssv = s.SimpleAudioVolume;
+                                        byAppDev[sysKey] = (new MixerItem(0, SystemSoundsName, (int)Math.Round(ssv.Volume * 100), ssv.Mute, devName, devId), true);
+                                    }
+                                    continue;
                                 }
-                                continue;
+                                uint pid = s.GetProcessID;
+                                if (pid == 0) continue;
+                                var st = s.State;
+                                if (st == AudioSessionState.AudioSessionStateExpired) continue;
+                                seenPids.Add((int)pid);
+                                string name = ProcName((int)pid);
+                                bool isAct = st == AudioSessionState.AudioSessionStateActive;
+                                if (isAct) activeApps.Add(name);
+                                string key = name + "\u001F" + devId;
+                                if (byAppDev.TryGetValue(key, out var prev) && (prev.Active || !isAct)) continue;
+                                var sv = s.SimpleAudioVolume;
+                                byAppDev[key] = (new MixerItem((int)pid, name, (int)Math.Round(sv.Volume * 100), sv.Mute, devName, devId), isAct);
                             }
-                            uint pid = s.GetProcessID;
-                            if (pid == 0) continue;
-                            var st = s.State;
-                            if (st == AudioSessionState.AudioSessionStateExpired) continue;
-                            seenPids.Add((int)pid);
-                            string name = ProcName((int)pid);
-                            bool isAct = st == AudioSessionState.AudioSessionStateActive;
-                            if (isAct) activeApps.Add(name);
-                            string key = name + "\u001F" + devId;
-                            if (byAppDev.TryGetValue(key, out var prev) && (prev.Active || !isAct)) continue;
-                            var sv = s.SimpleAudioVolume;
-                            byAppDev[key] = (new MixerItem((int)pid, name, (int)Math.Round(sv.Volume * 100), sv.Mute, devName, devId), isAct);
+                            catch { }
+                            finally
+                            {
+                                if (s is IDisposable sd) try { sd.Dispose(); } catch { }
+                            }
                         }
-                        catch { }
+                    }
+                    finally
+                    {
+                        if (ss is IDisposable ssd) try { ssd.Dispose(); } catch { }
                     }
                 }
                 catch { }
@@ -499,9 +586,10 @@ static class AudioController
         bool hit = false;
         for (int i = 0; i < ss.Count; i++)
         {
+            AudioSessionControl? s = null;
             try
             {
-                var s = ss[i];
+                s = ss[i];
                 if (s.IsSystemSoundsSession)
                 {
                     if (!wantSys) continue;
@@ -523,6 +611,10 @@ static class AudioController
                 hit = true;
             }
             catch { }
+            finally
+            {
+                if (s is IDisposable sd) try { sd.Dispose(); } catch { }
+            }
         }
         return hit;
     }

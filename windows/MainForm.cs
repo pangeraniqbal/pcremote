@@ -94,6 +94,8 @@ sealed class GroupedRowButton : Control
     public bool ShowTopDivider { get; set; } = true;
     public int DividerInset { get; set; } = 16;
     public bool CenterText { get; set; }
+    static readonly Font ChevronFont = new("Segoe UI", 13.5f);
+    static readonly Font RightLabelFont = new("Segoe UI Semibold", 8.8f);
     string rightText = "›";
     bool hover, down;
 
@@ -148,7 +150,7 @@ sealed class GroupedRowButton : Control
             if (!string.IsNullOrEmpty(rightText))
             {
                 var rightRect = new Rectangle(Width - 116, 0, 100, Height);
-                using var rFont = rightText == "›" ? new Font("Segoe UI", 13.5f) : new Font("Segoe UI Semibold", 8.8f);
+                var rFont = rightText == "›" ? ChevronFont : RightLabelFont;
                 TextRenderer.DrawText(e.Graphics, rightText, rFont, rightRect, Enabled ? RightTextColor : Color.FromArgb(95, 95, 102),
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             }
@@ -352,7 +354,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v25.1", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v25.2", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -704,7 +706,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "AllDeck v25.1";
+        tray.Text = "AllDeck v25.2";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -738,9 +740,14 @@ sealed class MainForm : Form
             if (quitting) return;
             e.Cancel = true;
             Hide();
+            MemoryTrimmer.ScheduleTrim(900, compactLoh: true);
         };
 
-        if (startHidden && !IsHandleCreated) CreateHandle();
+        if (startHidden)
+        {
+            if (!IsHandleCreated) CreateHandle();
+            MemoryTrimmer.ScheduleTrim(3500, compactLoh: true);
+        }
 
         server = new RemoteServer(cfg, pin);
         pin.Changed += () => Post(Refresh2);
@@ -921,7 +928,7 @@ sealed class MainForm : Form
             ? "●  Terhubung · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Siap, menunggu HP";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "AllDeck — Terhubung" : "AllDeck v25.1";
+        tray.Text = hasConn ? "AllDeck — Terhubung" : "AllDeck v25.2";
         trayStatusItem.Text = hasConn ? "●  Terhubung · " + string.Join(", ", names) : "●  Siap";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 

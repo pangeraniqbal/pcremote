@@ -250,4 +250,108 @@ static class Native
         [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string wszDeviceId, int role);
         [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string wszDeviceId, int bVisible);
     }
+
+    // ---- Kecerahan panel laptop langsung via \\.\LCD IOCTL (0 COM, 0 WMI, 0.05 ms, tanpa perlu Admin) ----
+    public const uint GENERIC_READ = 0x80000000;
+    public const uint GENERIC_WRITE = 0x40000000;
+    public const uint FILE_SHARE_READ_WRITE = 0x00000003;
+    public const uint OPEN_EXISTING = 3;
+    public const uint IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS = 0x00230498;
+    public const uint IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS = 0x0023049C;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DISPLAY_BRIGHTNESS
+    {
+        public byte ucDisplayPolicy; // 1 = AC, 2 = DC, 3 = BOTH
+        public byte ucACBrightness;
+        public byte ucDCBrightness;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEM_POWER_STATUS
+    {
+        public byte ACLineStatus; // 0 = Battery (DC), 1 = AC
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public uint BatteryLifeTime;
+        public uint BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr CreateFileW(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool DeviceIoControl(
+        IntPtr hDevice, uint dwIoControlCode, IntPtr lpInBuffer, uint nInBufferSize,
+        out DISPLAY_BRIGHTNESS lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool DeviceIoControl(
+        IntPtr hDevice, uint dwIoControlCode, ref DISPLAY_BRIGHTNESS lpInBuffer, uint nInBufferSize,
+        IntPtr lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
+
+    [DllImport("kernel32.dll")]
+    public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+    // ---- Pemangkasan Working Set (RAM aktif di Task Manager langsung turun saat idle/tray atau selesai tampil layar) ----
+    [DllImport("psapi.dll", SetLastError = true)]
+    public static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetCurrentProcess();
+}
+
+/// <summary>
+/// Pemangkas memori &amp; Working Set adaptif ber-debounce:
+/// - Mengompaksi LOH + mengembalikan halaman tidak terpakai ke OS setelah sesi layar selesai / masuk tray / idle.
+/// - Otomatis menahan pemadatan GC berat saat streaming audio/layar aktif agar tidak pernah menimbulkan jitter suara!
+/// </summary>
+static class MemoryTrimmer
+{
+    static long trimGen;
+    static long lastTrimTick;
+    public static volatile Func<bool>? IsBusyCheck;
+
+    public static void ScheduleTrim(int delayMs = 1400, bool compactLoh = true)
+    {
+        long gen = Interlocked.Increment(ref trimGen);
+        int wait = Math.Clamp(delayMs, 200, 15_000);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(wait);
+                if (Volatile.Read(ref trimGen) != gen) return;
+                long now = Environment.TickCount64;
+                if (now - Volatile.Read(ref lastTrimTick) < 1200) return;
+
+                bool busy = false;
+                try { busy = IsBusyCheck?.Invoke() ?? false; } catch { }
+
+                if (!busy && compactLoh)
+                {
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                        System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(2, GCCollectionMode.Aggressive, blocking: false, compacting: true);
+                    await Task.Delay(250);
+                    if (Volatile.Read(ref trimGen) != gen) return;
+                    try { busy = IsBusyCheck?.Invoke() ?? false; } catch { }
+                }
+                else
+                {
+                    GC.Collect(1, GCCollectionMode.Optimized, blocking: false);
+                }
+
+                if (!busy)
+                {
+                    Volatile.Write(ref lastTrimTick, Environment.TickCount64);
+                    try { Native.EmptyWorkingSet(Native.GetCurrentProcess()); } catch { }
+                }
+            }
+            catch { }
+        });
+    }
 }

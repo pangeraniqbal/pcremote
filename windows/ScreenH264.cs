@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -14,7 +15,7 @@ namespace PCRemote;
 /// </summary>
 sealed class H264ScreenEngine : IDisposable
 {
-    public readonly record struct EncodedFrame(byte[] Packet, int Width, int Height, bool IsIdr, uint Seq);
+    public readonly record struct EncodedFrame(FrameBuf Packet, int Width, int Height, bool IsIdr, uint Seq);
 
     bool mfStarted;
     DxMf.ID3D11Device? d3dDev;
@@ -31,12 +32,19 @@ sealed class H264ScreenEngine : IDisposable
     bool highResWait;
 
     DxMf.IMFTransform? xvpMft;
+    DxMf.IMFMediaBuffer? xvpInBuf;
+    DxMf.IMFSample? xvpInSample;
     bool xvpProvidesSamples;
     uint xvpOutBufSize;
 
+    DxMf.IMFActivate? encActivate; // Dipertahankan agar ShutdownObject() selalu mematikan worker thread & surface pool Intel QuickSync!
     DxMf.IMFTransform? encMft;
     DxMf.IMFMediaEventGenerator? encEvents;
     DxMf.ICodecAPI? encCodecApi;
+    DxMf.IMFMediaBuffer? encPreBuf;
+    DxMf.IMFSample? encPreSample;
+    IntPtr encPreRaw;
+    uint encPreCap;
     bool encIsHardware;
     bool encIsAsync;
     bool encUsesGpuInput;
@@ -127,6 +135,7 @@ sealed class H264ScreenEngine : IDisposable
                 DxMf.SafeFinalRelease(ref bgraTex);
                 DxMf.SafeFinalRelease(ref cleanTex);
                 DxMf.SafeFinalRelease(ref dxgiMgr);
+                DxMf.ClearAndFlushContext(d3dCtx);
                 DxMf.SafeFinalRelease(ref d3dCtx);
                 DxMf.SafeFinalRelease(ref d3dDev);
                 if (InitD3D11() && CreateCaptureTextures())
@@ -546,7 +555,10 @@ sealed class H264ScreenEngine : IDisposable
 
                     if (ConfigureEncoderMft(mft, isHardware: true, bitrate: 12_000_000))
                     {
-                        try { act.DetachObject(); } catch { }
+                        // JANGAN panggil DetachObject(): Intel QuickSync MFT hanya membebaskan thread & surface pool
+                        // lewat act.ShutdownObject() saat ReleaseEncoderOnly()!
+                        encActivate = act;
+                        act = null;
                         initialized = true;
                         break;
                     }
@@ -917,6 +929,30 @@ sealed class H264ScreenEngine : IDisposable
 
         xvp.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, UIntPtr.Zero);
         xvp.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_START_OF_STREAM, UIntPtr.Zero);
+
+        // Siapkan 1 IMFSample + DXGISurfaceBuffer tetap untuk xvpInTex (dipakai ulang 60x/dtk tanpa alokasi COM tiap frame!)
+        if (xvpInTex != null)
+        {
+            IntPtr inPtr = DxMf.GetTexPtr(xvpInTex);
+            try
+            {
+                var iidTex = DxMf.IID_ID3D11Texture2D;
+                if (DxMf.MFCreateDXGISurfaceBuffer(ref iidTex, inPtr, 0, false, out xvpInBuf) >= 0 && xvpInBuf != null)
+                {
+                    var b2d = (DxMf.IMF2DBuffer)xvpInBuf;
+                    if (b2d.GetContiguousLength(out uint inLen) >= 0) xvpInBuf.SetCurrentLength(inLen);
+                    if (DxMf.MFCreateSample(out xvpInSample) >= 0 && xvpInSample != null)
+                    {
+                        xvpInSample.AddBuffer(xvpInBuf);
+                    }
+                    else
+                    {
+                        DxMf.SafeRelease(ref xvpInBuf);
+                    }
+                }
+            }
+            finally { Marshal.Release(inPtr); }
+        }
         return true;
     }
 
@@ -1299,8 +1335,8 @@ sealed class H264ScreenEngine : IDisposable
             Marshal.Release(xvpDstPtr);
         }
 
-        DxMf.IMFSample? inSample = null;
-        DxMf.IMFMediaBuffer? inBuf = null;
+        DxMf.IMFSample? tempInSample = null;
+        DxMf.IMFMediaBuffer? tempInBuf = null;
         DxMf.IMFSample? preOutSample = null;
         DxMf.IMFMediaBuffer? preOutBuf = null;
         IntPtr bgraPtr = IntPtr.Zero;
@@ -1309,15 +1345,20 @@ sealed class H264ScreenEngine : IDisposable
 
         try
         {
-            bgraPtr = DxMf.GetTexPtr(xvpInTex);
             var iidTex = DxMf.IID_ID3D11Texture2D;
-            if (DxMf.MFCreateDXGISurfaceBuffer(ref iidTex, bgraPtr, 0, false, out inBuf) < 0 || inBuf == null)
-                return false;
-            var b2d = (DxMf.IMF2DBuffer)inBuf;
-            if (b2d.GetContiguousLength(out uint inLen) >= 0) inBuf.SetCurrentLength(inLen);
+            DxMf.IMFSample? inSample = xvpInSample;
+            if (inSample == null)
+            {
+                bgraPtr = DxMf.GetTexPtr(xvpInTex);
+                if (DxMf.MFCreateDXGISurfaceBuffer(ref iidTex, bgraPtr, 0, false, out tempInBuf) < 0 || tempInBuf == null)
+                    return false;
+                var b2d = (DxMf.IMF2DBuffer)tempInBuf;
+                if (b2d.GetContiguousLength(out uint inLen) >= 0) tempInBuf.SetCurrentLength(inLen);
 
-            if (DxMf.MFCreateSample(out inSample) < 0 || inSample == null) return false;
-            inSample.AddBuffer(inBuf);
+                if (DxMf.MFCreateSample(out tempInSample) < 0 || tempInSample == null) return false;
+                tempInSample.AddBuffer(tempInBuf);
+                inSample = tempInSample;
+            }
             inSample.SetSampleTime(sampleTime100Ns);
             inSample.SetSampleDuration(166_667);
 
@@ -1384,8 +1425,8 @@ sealed class H264ScreenEngine : IDisposable
             if (bgraPtr != IntPtr.Zero) Marshal.Release(bgraPtr);
             DxMf.SafeRelease(ref preOutBuf);
             DxMf.SafeRelease(ref preOutSample);
-            DxMf.SafeRelease(ref inBuf);
-            DxMf.SafeRelease(ref inSample);
+            DxMf.SafeRelease(ref tempInBuf);
+            DxMf.SafeRelease(ref tempInSample);
         }
     }
 
@@ -1610,15 +1651,48 @@ sealed class H264ScreenEngine : IDisposable
         return emitted;
     }
 
+    bool EnsureEncPreSample()
+    {
+        if (encPreSample != null && encPreBuf != null && encPreRaw != IntPtr.Zero && encPreCap >= encOutBufSize)
+        {
+            encPreBuf.SetCurrentLength(0);
+            return true;
+        }
+        ReleaseEncPreSample();
+        if (DxMf.MFCreateMemoryBuffer(encOutBufSize, out encPreBuf) < 0 || encPreBuf == null)
+        {
+            ReleaseEncPreSample();
+            return false;
+        }
+        if (DxMf.MFCreateSample(out encPreSample) < 0 || encPreSample == null)
+        {
+            ReleaseEncPreSample();
+            return false;
+        }
+        encPreSample.AddBuffer(encPreBuf);
+        encPreRaw = Marshal.GetIUnknownForObject(encPreSample);
+        encPreCap = encOutBufSize;
+        return encPreRaw != IntPtr.Zero;
+    }
+
+    void ReleaseEncPreSample()
+    {
+        if (encPreRaw != IntPtr.Zero)
+        {
+            try { Marshal.Release(encPreRaw); } catch { }
+            encPreRaw = IntPtr.Zero;
+        }
+        DxMf.SafeRelease(ref encPreBuf);
+        DxMf.SafeRelease(ref encPreSample);
+        encPreCap = 0;
+    }
+
     EncodedFrame? PullEncodedOutput()
     {
         if (encMft == null) return null;
 
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            DxMf.IMFSample? preSample = null;
-            DxMf.IMFMediaBuffer? preBuf = null;
-            IntPtr preRaw = IntPtr.Zero;
             var odb = new DxMf.MFT_OUTPUT_DATA_BUFFER
             {
                 dwStreamID = encOutId,
@@ -1627,66 +1701,54 @@ sealed class H264ScreenEngine : IDisposable
                 pEvents = IntPtr.Zero,
             };
 
+            if (!encProvidesSamples)
+            {
+                if (!EnsureEncPreSample()) return null;
+                odb.pSample = encPreRaw;
+            }
+
+            int hr = encMft.ProcessOutput(0, 1, ref odb, out _);
+            if (odb.pEvents != IntPtr.Zero) Marshal.Release(odb.pEvents);
+
+            if (hr == DxMf.MF_E_TRANSFORM_STREAM_CHANGE)
+            {
+                if (encProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
+                HandleEncoderStreamChange();
+                // Aturan resmi Async MFT (Intel QuickSync): 1 ProcessOutput per 1 METransformHaveOutput;
+                // tunggu event HaveOutput berikutnya (tidak boleh panggil ProcessOutput 2x langsung -> E_UNEXPECTED!)
+                if (encIsAsync) return null;
+                continue;
+            }
+            if (hr == DxMf.MF_E_TRANSFORM_NEED_MORE_INPUT || hr < 0)
+            {
+                if (encProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
+                return null;
+            }
+
+            DxMf.IMFSample? outSamp = null;
+            bool releaseRaw = false;
             try
             {
-                if (!encProvidesSamples)
+                if (encProvidesSamples)
                 {
-                    if (DxMf.MFCreateMemoryBuffer(encOutBufSize, out preBuf) < 0 || preBuf == null) return null;
-                    if (DxMf.MFCreateSample(out preSample) < 0 || preSample == null) return null;
-                    preSample.AddBuffer(preBuf);
-                    preRaw = Marshal.GetIUnknownForObject(preSample);
-                    odb.pSample = preRaw;
+                    if (odb.pSample == IntPtr.Zero) return null;
+                    releaseRaw = true;
+                    outSamp = Marshal.GetObjectForIUnknown(odb.pSample) as DxMf.IMFSample;
                 }
-
-                int hr = encMft.ProcessOutput(0, 1, ref odb, out _);
-                if (odb.pEvents != IntPtr.Zero) Marshal.Release(odb.pEvents);
-
-                if (hr == DxMf.MF_E_TRANSFORM_STREAM_CHANGE)
+                else
                 {
-                    if (encProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
-                    HandleEncoderStreamChange();
-                    // Aturan resmi Async MFT (Intel QuickSync): 1 ProcessOutput per 1 METransformHaveOutput;
-                    // tunggu event HaveOutput berikutnya (tidak boleh panggil ProcessOutput 2x langsung -> E_UNEXPECTED!)
-                    if (encIsAsync) return null;
-                    continue;
+                    outSamp = encPreSample;
                 }
-                if (hr == DxMf.MF_E_TRANSFORM_NEED_MORE_INPUT || hr < 0)
-                {
-                    if (encProvidesSamples && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
-                    return null;
-                }
-
-                DxMf.IMFSample? outSamp = null;
-                bool releaseRaw = false;
-                try
-                {
-                    if (encProvidesSamples)
-                    {
-                        if (odb.pSample == IntPtr.Zero) return null;
-                        releaseRaw = true;
-                        outSamp = Marshal.GetObjectForIUnknown(odb.pSample) as DxMf.IMFSample;
-                    }
-                    else
-                    {
-                        outSamp = preSample;
-                    }
-                    if (outSamp == null) return null;
-                    return BuildPsh1Packet(outSamp);
-                }
-                finally
-                {
-                    if (encProvidesSamples)
-                    {
-                        DxMf.SafeRelease(ref outSamp);
-                        if (releaseRaw && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
-                    }
-                }
+                if (outSamp == null) return null;
+                return BuildPsh1Packet(outSamp);
             }
             finally
             {
-                if (preRaw != IntPtr.Zero) Marshal.Release(preRaw);
-                DxMf.SafeRelease(ref preBuf);
-                DxMf.SafeRelease(ref preSample);
+                if (encProvidesSamples)
+                {
+                    DxMf.SafeRelease(ref outSamp);
+                    if (releaseRaw && odb.pSample != IntPtr.Zero) Marshal.Release(odb.pSample);
+                }
             }
         }
         return null;
@@ -1737,7 +1799,8 @@ sealed class H264ScreenEngine : IDisposable
             bool needPrepend = isIdr && (!hasSps || !hasPps) && cachedSps != null && cachedPps != null;
 
             int extra = needPrepend ? (cachedSps!.Length + cachedPps!.Length) : 0;
-            byte[] pkt = new byte[16 + extra + len];
+            int totalLen = 16 + extra + len;
+            byte[] pkt = ArrayPool<byte>.Shared.Rent(totalLen);
             uint seq = ++frameSeq;
             byte flags = (byte)((isIdr ? 1 : 0) | ((hasSps && hasPps) || needPrepend ? 2 : 0));
 
@@ -1760,7 +1823,7 @@ sealed class H264ScreenEngine : IDisposable
                 off += cachedPps!.Length;
             }
             Buffer.BlockCopy(encScratch, 0, pkt, off, len);
-            return new EncodedFrame(pkt, outW, outH, isIdr, seq);
+            return new EncodedFrame(new FrameBuf(pkt, totalLen), outW, outH, isIdr, seq);
         }
         finally { DxMf.SafeRelease(ref buf); }
     }
@@ -1828,11 +1891,34 @@ sealed class H264ScreenEngine : IDisposable
 
     void ReleaseEncoderOnly()
     {
+        if (encEvents != null)
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                try
+                {
+                    if (encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev) < 0 || ev == null) break;
+                    DxMf.SafeRelease(ref ev);
+                }
+                catch { break; }
+            }
+        }
         if (encMft != null)
         {
+            try { encMft.ProcessMessage(DxMf.MFT_MESSAGE_COMMAND_FLUSH, UIntPtr.Zero); } catch { }
             try { encMft.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_END_OF_STREAM, UIntPtr.Zero); } catch { }
             try { encMft.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_END_STREAMING, UIntPtr.Zero); } catch { }
+            try { encMft.ProcessMessage(DxMf.MFT_MESSAGE_SET_D3D_MANAGER, UIntPtr.Zero); } catch { }
+            // Panggil IMFShutdown.Shutdown() bila didukung (NVIDIA NVENC / AMD AMF)
+            try { if (encMft is DxMf.IMFShutdown sd) sd.Shutdown(); } catch { }
         }
+        // Panggil IMFActivate.ShutdownObject() untuk mematikan total session Intel QuickSync MFX (0 leak thread/RAM!)
+        if (encActivate != null)
+        {
+            try { encActivate.ShutdownObject(); } catch { }
+            DxMf.SafeFinalRelease(ref encActivate);
+        }
+        ReleaseEncPreSample();
         encEvents = null;   // RCW sama dengan encMft — jangan release terpisah!
         encCodecApi = null; // RCW sama dengan encMft — jangan release terpisah!
         DxMf.SafeFinalRelease(ref encMft);
@@ -1846,9 +1932,14 @@ sealed class H264ScreenEngine : IDisposable
     {
         if (xvpMft != null)
         {
+            try { xvpMft.ProcessMessage(DxMf.MFT_MESSAGE_COMMAND_FLUSH, UIntPtr.Zero); } catch { }
             try { xvpMft.ProcessMessage(DxMf.MFT_MESSAGE_NOTIFY_END_STREAMING, UIntPtr.Zero); } catch { }
+            try { xvpMft.ProcessMessage(DxMf.MFT_MESSAGE_SET_D3D_MANAGER, UIntPtr.Zero); } catch { }
+            try { if (xvpMft is DxMf.IMFShutdown xsd) xsd.Shutdown(); } catch { }
         }
         DxMf.SafeFinalRelease(ref xvpMft);
+        DxMf.SafeRelease(ref xvpInBuf);
+        DxMf.SafeRelease(ref xvpInSample);
         DxMf.SafeFinalRelease(ref xvpNv12Tex);
         xvpProvidesSamples = false;
     }
@@ -1865,8 +1956,13 @@ sealed class H264ScreenEngine : IDisposable
         DxMf.SafeFinalRelease(ref bgraTex);
         DxMf.SafeFinalRelease(ref cleanTex);
         DxMf.SafeFinalRelease(ref dxgiMgr);
+        DxMf.ClearAndFlushContext(d3dCtx);
         DxMf.SafeFinalRelease(ref d3dCtx);
         DxMf.SafeFinalRelease(ref d3dDev);
+        nv12CpuBuf = null;
+        encScratch = null;
+        cachedSps = null;
+        cachedPps = null;
         if (highResWait && hWaitTimer != IntPtr.Zero)
         {
             Native.CloseHandle(hWaitTimer);

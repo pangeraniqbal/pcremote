@@ -56,14 +56,26 @@ sealed class MediaController
 
     static async Task<T?> WithTimeout<T>(Task<T> task, int ms = 2000)
     {
-        var done = await Task.WhenAny(task, Task.Delay(ms));
-        return done == task ? await task : default;
+        using var delayCts = new CancellationTokenSource();
+        var done = await Task.WhenAny(task, Task.Delay(ms, delayCts.Token));
+        if (done == task)
+        {
+            delayCts.Cancel();
+            return await task;
+        }
+        return default;
     }
 
     static async Task<bool> WithTimeoutBool(Task<bool> task, int ms = 2000)
     {
-        var done = await Task.WhenAny(task, Task.Delay(ms));
-        return done == task && await task;
+        using var delayCts = new CancellationTokenSource();
+        var done = await Task.WhenAny(task, Task.Delay(ms, delayCts.Token));
+        if (done == task)
+        {
+            delayCts.Cancel();
+            return await task;
+        }
+        return false;
     }
 
     async Task<GlobalSystemMediaTransportControlsSessionManager?> Mgr()
@@ -117,7 +129,13 @@ sealed class MediaController
             var s = ResolveSession(m, out var all);
             if (s == null)
             {
-                lock (gate) { cachedArtTrackKey = ""; cachedArtId = ""; cachedArtB64 = ""; }
+                lock (gate)
+                {
+                    cachedArtTrackKey = "";
+                    cachedArtId = "";
+                    cachedArtB64 = "";
+                    secondaryTitles.Clear();
+                }
                 return None;
             }
 

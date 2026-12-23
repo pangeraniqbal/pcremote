@@ -17,8 +17,10 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
     <TieredPGO>true</TieredPGO>
-    <Version>25.1.0</Version>
+    <Version>25.2.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -30,7 +32,6 @@
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="Nefarius.ViGEm.Client" Version="1.21.256" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
-    <PackageReference Include="System.Management" Version="8.0.0" />
   </ItemGroup>
 
 </Project>

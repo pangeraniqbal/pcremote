@@ -239,7 +239,7 @@ private class GamepadStateHolder(private val conn: ConnectionManager) {
 }
 
 /**
- * Mode Gamepad Fullscreen Landscape (v25.1):
+ * Mode Gamepad Fullscreen Landscape (v25.2):
  * - Controller Xbox 360 (ViGEmBus + XInput) asli + umpan balik getar (Rumble) real-time, dengan opsi pindah cepat ke mode KB/Mouse.
  * - Tata letak asimetris ergonomis ala controller Xbox asli khusus HP: Analog Kiri & ABXY lebih atas, D-Pad lebih ke kiri bawah, Analog Kanan lebih ke kanan bawah.
  * - Multi-touch penuh independen (4-5 jari serentak), ukuran responsif proporsional, preferensi kamera/getar/preset tersimpan otomatis.

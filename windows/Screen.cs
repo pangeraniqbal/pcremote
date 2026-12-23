@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -5,6 +6,44 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 namespace PCRemote;
+
+/// <summary>
+/// Buffer paket frame berbasis ArrayPool&lt;byte&gt; ber-refcount agar streaming 1080p 60 FPS tidak membuat alokasi LOH
+/// (85–280 KB) setiap frame dan langsung mengembalikan memori begitu selesai dikirim ke HP.
+/// </summary>
+sealed class FrameBuf
+{
+    byte[]? data;
+    public int Length { get; }
+    int refs = 1;
+
+    public FrameBuf(byte[] rented, int length)
+    {
+        data = rented;
+        Length = length;
+    }
+
+    public byte[]? Data => Volatile.Read(ref data);
+
+    public bool TryAddRef()
+    {
+        while (true)
+        {
+            int cur = Volatile.Read(ref refs);
+            if (cur <= 0) return false;
+            if (Interlocked.CompareExchange(ref refs, cur + 1, cur) == cur) return true;
+        }
+    }
+
+    public void Release()
+    {
+        if (Interlocked.Decrement(ref refs) == 0)
+        {
+            var arr = Interlocked.Exchange(ref data, null);
+            if (arr != null) ArrayPool<byte>.Shared.Return(arr);
+        }
+    }
+}
 
 static class ScreenHelpers
 {
@@ -47,7 +86,7 @@ sealed class ScreenSink
     const int AckTimeoutMs = 150;
     volatile int maxH264Queue = 20;
 
-    sealed record FramePacket(uint Seq, byte[] Data, bool IsIdr);
+    sealed record FramePacket(uint Seq, FrameBuf Data, bool IsIdr);
 
     public int Id { get; }
     volatile bool useH264;
@@ -66,6 +105,19 @@ sealed class ScreenSink
     readonly long[] ringTick = new long[16];
     int ringPos;
     readonly SemaphoreSlim signal = new(0, 1);
+
+    void ClearH264Locked()
+    {
+        while (h264Queue.Count > 0)
+            h264Queue.Dequeue().Data.Release();
+    }
+
+    void ClearJpegLocked()
+    {
+        var old = latestJpeg;
+        latestJpeg = null;
+        old?.Data.Release();
+    }
 
     public ScreenSink(int id, bool h264, Action onNeedIdr, Action? onSwitchedToJpeg = null)
     {
@@ -92,7 +144,7 @@ sealed class ScreenSink
         lock (gate)
         {
             if (!useH264) return;
-            h264Queue.Clear();
+            ClearH264Locked();
             awaitingIdr = true;
         }
     }
@@ -105,8 +157,8 @@ sealed class ScreenSink
             if (useH264)
             {
                 useH264 = false;
-                h264Queue.Clear();
-                latestJpeg = null;
+                ClearH264Locked();
+                ClearJpegLocked();
                 lastSentSeq = 0;
                 lastAckSeq = 0;
                 lastSentAt = 0;
@@ -120,18 +172,20 @@ sealed class ScreenSink
         }
     }
 
-    public void PublishJpeg(uint seq, byte[] frame)
+    public void PublishJpeg(uint seq, FrameBuf frame)
     {
         if (useH264) return;
         lock (gate)
         {
             if (useH264) return;
+            if (!frame.TryAddRef()) return;
+            ClearJpegLocked();
             latestJpeg = new FramePacket(seq, frame, true);
         }
         Wake();
     }
 
-    public void PublishH264(uint seq, byte[] frame, bool isIdr)
+    public void PublishH264(uint seq, FrameBuf frame, bool isIdr)
     {
         if (!useH264) return;
         bool needNewIdr = false;
@@ -141,28 +195,31 @@ sealed class ScreenSink
             if (awaitingIdr)
             {
                 if (!isIdr) return;
+                if (!frame.TryAddRef()) return;
                 awaitingIdr = false;
-                h264Queue.Clear();
+                ClearH264Locked();
                 h264Queue.Enqueue(new FramePacket(seq, frame, true));
             }
             else if (isIdr)
             {
+                if (!frame.TryAddRef()) return;
                 // Di mode Realtime (cap<=12) atau saat antrean menumpuk, bersihkan frame usang agar langsung segar.
                 // Di mode Seimbang/Mulus saat aliran sehat, antrekan IDR secara FIFO agar pacing 60fps Android tidak lompat.
                 int cap = maxH264Queue;
                 if (cap <= 12 || h264Queue.Count > cap / 2)
-                    h264Queue.Clear();
+                    ClearH264Locked();
                 h264Queue.Enqueue(new FramePacket(seq, frame, true));
             }
             else if (h264Queue.Count >= maxH264Queue)
             {
                 // Wi-Fi macet: jangan buang 1 P-frame (bikin korup!), tapi reset bersih & minta IDR segar!
-                h264Queue.Clear();
+                ClearH264Locked();
                 awaitingIdr = true;
                 needNewIdr = true;
             }
             else
             {
+                if (!frame.TryAddRef()) return;
                 h264Queue.Enqueue(new FramePacket(seq, frame, false));
             }
         }
@@ -192,7 +249,7 @@ sealed class ScreenSink
         return rtt;
     }
 
-    public async Task<byte[]?> WaitFrameAsync(CancellationToken ct)
+    public async Task<FrameBuf?> WaitFrameAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -243,6 +300,11 @@ sealed class ScreenSink
 
     public void Dispose()
     {
+        lock (gate)
+        {
+            ClearH264Locked();
+            ClearJpegLocked();
+        }
         try { signal.Dispose(); } catch { }
     }
 }
@@ -382,8 +444,10 @@ sealed class ScreenStreamer : IDisposable
     int jpegRegGen;
     volatile int smoothLevel = 1; // 0 = realtime, 1 = balanced, 2 = smooth
     volatile string activeMode = "";
+    public bool HasClients => !sinks.IsEmpty;
     public string ActiveMode => sinks.IsEmpty ? "" : activeMode;
     public event Action? ModeChanged;
+    public event Action? IdleStopped;
 
     public ScreenStreamer(int monitorIndex = 0)
     {
@@ -656,14 +720,21 @@ sealed class ScreenStreamer : IDisposable
                         waitTimeoutMs: 14,
                         onFrame: f =>
                         {
-                            if (f.IsIdr)
+                            try
                             {
-                                lastIdrTick = Environment.TickCount64;
-                                gotIdrThisCall = true;
-                                idrFlushLeft = 0;
+                                if (f.IsIdr)
+                                {
+                                    lastIdrTick = Environment.TickCount64;
+                                    gotIdrThisCall = true;
+                                    idrFlushLeft = 0;
+                                }
+                                foreach (var s in sinks.Values)
+                                    if (s.UseH264) s.PublishH264(f.Seq, f.Packet, f.IsIdr);
                             }
-                            foreach (var s in sinks.Values)
-                                if (s.UseH264) s.PublishH264(f.Seq, f.Packet, f.IsIdr);
+                            finally
+                            {
+                                f.Packet.Release();
+                            }
                         },
                         out bool fatalErr,
                         out bool needRebuild);
@@ -724,10 +795,12 @@ sealed class ScreenStreamer : IDisposable
         }
         finally
         {
-            if (sinks.IsEmpty) SetMode("");
+            bool idle = sinks.IsEmpty;
+            if (idle) SetMode("");
             if (highRes) Native.CloseHandle(hTimer);
             if (mmHandle != IntPtr.Zero) { try { Native.AvRevertMmThreadCharacteristics(mmHandle); } catch { } }
             try { ownCts.Dispose(); } catch { }
+            if (idle) { try { IdleStopped?.Invoke(); } catch { } }
         }
     }
 
@@ -838,8 +911,8 @@ sealed class ScreenStreamer : IDisposable
         bool highRes = hTimer != IntPtr.Zero;
 
         using var dib = new DibSurface();
-        int[] srcPixels = Array.Empty<int>();
-        int[] dstPixels = Array.Empty<int>();
+        int[]? srcPixels = null;
+        int[]? dstPixels = null;
 
         var allSlots = new[] { new CaptureSlot(), new CaptureSlot(), new CaptureSlot() };
         var pipeGate = new object();
@@ -902,7 +975,8 @@ sealed class ScreenStreamer : IDisposable
                             if (jpegLen > 0)
                             {
                                 uint seq = Interlocked.Increment(ref jpegFrameSeq);
-                                var pkt = new byte[12 + jpegLen];
+                                int totalLen = 12 + jpegLen;
+                                var pkt = ArrayPool<byte>.Shared.Rent(totalLen);
                                 pkt[0] = (byte)'P';
                                 pkt[1] = (byte)'S';
                                 pkt[2] = (byte)'C';
@@ -912,8 +986,16 @@ sealed class ScreenStreamer : IDisposable
                                 BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(8, 4), seq);
                                 Buffer.BlockCopy(ms.GetBuffer(), 0, pkt, 12, jpegLen);
 
-                                foreach (var s in sinks.Values)
-                                    if (!s.UseH264) s.PublishJpeg(seq, pkt);
+                                var fb = new FrameBuf(pkt, totalLen);
+                                try
+                                {
+                                    foreach (var s in sinks.Values)
+                                        if (!s.UseH264) s.PublishJpeg(seq, fb);
+                                }
+                                finally
+                                {
+                                    fb.Release();
+                                }
                             }
                         }
                     }
@@ -1004,11 +1086,19 @@ sealed class ScreenStreamer : IDisposable
                     if (captured && dib.BitsPtr != IntPtr.Zero)
                     {
                         int srcCount = srcW * srcH;
-                        if (srcPixels.Length < srcCount) srcPixels = new int[srcCount];
+                        if (srcPixels == null || srcPixels.Length < srcCount)
+                        {
+                            if (srcPixels != null) ArrayPool<int>.Shared.Return(srcPixels);
+                            srcPixels = ArrayPool<int>.Shared.Rent(srcCount);
+                        }
                         Marshal.Copy(dib.BitsPtr, srcPixels, 0, srcCount);
 
                         int dstCount = outW * outH;
-                        if (dstPixels.Length < dstCount) dstPixels = new int[dstCount];
+                        if (dstPixels == null || dstPixels.Length < dstCount)
+                        {
+                            if (dstPixels != null) ArrayPool<int>.Shared.Return(dstPixels);
+                            dstPixels = ArrayPool<int>.Shared.Rent(dstCount);
+                        }
 
                         ulong hash = use2xBox
                             ? Downscale2xBoxAndHash(srcPixels, srcW, dstPixels, outW, outH)
@@ -1082,15 +1172,19 @@ sealed class ScreenStreamer : IDisposable
         }
         finally
         {
-            if (sinks.IsEmpty) SetMode("");
+            bool idle = sinks.IsEmpty;
+            if (idle) SetMode("");
             lock (pipeGate) pipeDone = true;
             try { encodeSig.Release(); } catch { }
             try { encodeThread.Join(600); } catch { }
             foreach (var s in allSlots) s.Dispose();
+            if (srcPixels != null) { ArrayPool<int>.Shared.Return(srcPixels); srcPixels = null; }
+            if (dstPixels != null) { ArrayPool<int>.Shared.Return(dstPixels); dstPixels = null; }
             try { encodeSig.Dispose(); } catch { }
             if (highRes) Native.CloseHandle(hTimer);
             if (mmHandle != IntPtr.Zero) { try { Native.AvRevertMmThreadCharacteristics(mmHandle); } catch { } }
             try { ownCts.Dispose(); } catch { }
+            if (idle) { try { IdleStopped?.Invoke(); } catch { } }
         }
     }
 

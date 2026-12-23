@@ -117,7 +117,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "25.1";
+    public const string AppVersion = "25.2";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -178,6 +178,9 @@ sealed class RemoteServer : IDisposable
         media.ArtUpdated += OnMediaArtUpdated;
         screenStream.ModeChanged += OnScreenModeChanged;
         extScreenStream.ModeChanged += OnExtScreenModeChanged;
+        screenStream.IdleStopped += OnScreenIdleStopped;
+        extScreenStream.IdleStopped += OnScreenIdleStopped;
+        MemoryTrimmer.IsBusyCheck = () => screenStream.HasClients || extScreenStream.HasClients || audioStream.IsRunning;
         audioWatcher = new AudioEndpointWatcher(
             onDefaultChanged: id => OnDefaultOutputChanged(id),
             onTopologyChanged: () =>
@@ -196,6 +199,8 @@ sealed class RemoteServer : IDisposable
     void OnMediaArtUpdated() => Kick();
 
     void OnMixerDirty() => KickMixer(80);
+
+    void OnScreenIdleStopped() => MemoryTrimmer.ScheduleTrim(1500, compactLoh: true);
 
     void OnDefaultOutputChanged(string newDevId)
     {
@@ -226,7 +231,7 @@ sealed class RemoteServer : IDisposable
             case "sys":
                 _ = Task.Run(async () =>
                 {
-                    try { Broadcast(SysMsg(await SystemControl.SnapshotAsync())); } catch { }
+                    try { Broadcast(SysMsg(await SystemControl.SnapshotAsync(forceRadio: true))); } catch { }
                 });
                 break;
         }
@@ -422,6 +427,7 @@ sealed class RemoteServer : IDisposable
 
     void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
     {
+        SystemControl.InvalidateRadioCache();
         if (e.IsAvailable) OnNetworkChanged(sender, EventArgs.Empty);
     }
 
@@ -803,20 +809,30 @@ sealed class RemoteServer : IDisposable
             while (!ct.IsCancellationRequested && c.Ws.State == WebSocketState.Open)
             {
                 var frame = await sink.WaitFrameAsync(ct);
-                if (frame == null || ct.IsCancellationRequested || c.Ws.State != WebSocketState.Open) break;
-
-                if (!await c.SendLock.WaitAsync(3000, ct)) { Kill(c); break; }
+                if (frame == null) break;
                 try
                 {
-                    if (c.Ws.State != WebSocketState.Open) break;
-                    sw.Restart();
-                    using var to = new CancellationTokenSource(3000);
-                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, to.Token);
-                    await c.Ws.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Binary, true, linked.Token);
-                    streamer.ReportSendTime(sw.ElapsedMilliseconds);
+                    if (ct.IsCancellationRequested || c.Ws.State != WebSocketState.Open) break;
+                    var raw = frame.Data;
+                    if (raw == null || frame.Length <= 0) continue;
+
+                    if (!await c.SendLock.WaitAsync(3000, ct)) { Kill(c); break; }
+                    try
+                    {
+                        if (c.Ws.State != WebSocketState.Open) break;
+                        sw.Restart();
+                        using var to = new CancellationTokenSource(3000);
+                        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, to.Token);
+                        await c.Ws.SendAsync(new ArraySegment<byte>(raw, 0, frame.Length), WebSocketMessageType.Binary, true, linked.Token);
+                        streamer.ReportSendTime(sw.ElapsedMilliseconds);
+                    }
+                    catch { Kill(c); break; }
+                    finally { c.SendLock.Release(); }
                 }
-                catch { Kill(c); break; }
-                finally { c.SendLock.Release(); }
+                finally
+                {
+                    frame.Release();
+                }
             }
         }
         catch { }
@@ -1269,14 +1285,14 @@ sealed class RemoteServer : IDisposable
 
             // ---- sistem PC (Wi-Fi, Bluetooth, kecerahan) & power & macro
             case "sys.get":
-                _ = Task.Run(async () => await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())));
+                _ = Task.Run(async () => await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync(forceRadio: true))));
                 break;
             case "pc.wifi":
                 _ = Task.Run(async () =>
                 {
                     var (ok, err) = await SystemControl.ToggleWifiAsync();
                     if (!ok && err != null) await SendAsync(c, new { t = "err", msg = err });
-                    Broadcast(SysMsg(await SystemControl.SnapshotAsync()));
+                    Broadcast(SysMsg(await SystemControl.SnapshotAsync(forceRadio: true)));
                 });
                 break;
             case "pc.bt":
@@ -1284,7 +1300,7 @@ sealed class RemoteServer : IDisposable
                 {
                     var (ok, err) = await SystemControl.ToggleBluetoothAsync();
                     if (!ok && err != null) await SendAsync(c, new { t = "err", msg = err });
-                    Broadcast(SysMsg(await SystemControl.SnapshotAsync()));
+                    Broadcast(SysMsg(await SystemControl.SnapshotAsync(forceRadio: true)));
                 });
                 break;
             case "pc.brightness":
@@ -1562,16 +1578,21 @@ sealed class RemoteServer : IDisposable
             c.LastArtId = m.ArtId;
             await SendAsync(c, MediaMsg(m, includeArt: true));
             _ = Task.Run(async () => { try { await SendAsync(c, DriversMsg()); } catch { } });
-            _ = Task.Run(async () => { try { await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync())); } catch { } });
+            _ = Task.Run(async () => { try { await SendAsync(c, SysMsg(await SystemControl.SnapshotAsync(forceRadio: true))); } catch { } });
         }
         catch { }
     }
 
     void Kick(int delayMs = 0)
     {
+        if (delayMs <= 0)
+        {
+            try { wake.Release(); } catch (SemaphoreFullException) { }
+            return;
+        }
         _ = Task.Run(async () =>
         {
-            if (delayMs > 0) await Task.Delay(delayMs);
+            try { await Task.Delay(delayMs, cts.Token); } catch { return; }
             try { wake.Release(); } catch (SemaphoreFullException) { }
         });
     }
@@ -1616,6 +1637,7 @@ sealed class RemoteServer : IDisposable
         SysSnap? lastSys = null;
         long lastSysCheckAt = 0;
         long lastSysSentAt = 0;
+        bool hadAuthed = false;
         var ct = cts.Token;
 
         while (!ct.IsCancellationRequested)
@@ -1663,8 +1685,16 @@ sealed class RemoteServer : IDisposable
                         Raise();
                     }
                     lastM = null; lastA = null; lastAct = null; lastSys = null;
+                    if (hadAuthed)
+                    {
+                        hadAuthed = false;
+                        AudioController.TrimIdle();
+                        Launcher.TrimCache();
+                        MemoryTrimmer.ScheduleTrim(2000, compactLoh: true);
+                    }
                     continue;
                 }
+                hadAuthed = true;
 
                 gamepad.CheckWatchdog();
                 long abOnline = Volatile.Read(ref extAbandonedAt);
@@ -1998,6 +2028,9 @@ sealed class RemoteServer : IDisposable
         media.ArtUpdated -= OnMediaArtUpdated;
         screenStream.ModeChanged -= OnScreenModeChanged;
         extScreenStream.ModeChanged -= OnExtScreenModeChanged;
+        screenStream.IdleStopped -= OnScreenIdleStopped;
+        extScreenStream.IdleStopped -= OnScreenIdleStopped;
+        MemoryTrimmer.IsBusyCheck = null;
         try { audioWatcher?.Dispose(); } catch { }
         audioWatcher = null;
         cts.Cancel();
@@ -2009,6 +2042,8 @@ sealed class RemoteServer : IDisposable
         DisplayManager.Deactivate();
         Soundboard.StopAll();
         Input.ReleaseAllHeld();
+        AudioController.TrimIdle();
+        Launcher.TrimCache();
         try { listener?.Stop(); } catch { }
         foreach (var c in clients.Values) Kill(c);
     }
