@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -83,7 +82,7 @@ fun WindowPeekSheet(
         Core.conn.requestPeekWindows()
     }
 
-    AppBottomSheet(onDismiss = onDismiss) {
+    V2BottomSheet(onDismiss = onDismiss, scrollable = false) {
         Column(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -165,7 +164,7 @@ fun WindowPeekSheet(
                 LazyColumn(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
+                        .weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 4.dp),
                 ) {
