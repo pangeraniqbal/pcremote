@@ -117,7 +117,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "25.3";
+    public const string AppVersion = "26.0";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -132,6 +132,7 @@ sealed class RemoteServer : IDisposable
     readonly ScreenStreamer screenStream = new(0);
     readonly ScreenStreamer extScreenStream = new(1);
     readonly GamepadManager gamepad = new();
+    readonly Handoff.FileReceiver fileReceiver = new();
     long gamepadOpGen;
     int extOwnerClientId;
     long extAbandonedAt;
@@ -469,6 +470,7 @@ sealed class RemoteServer : IDisposable
         {
             Volatile.Write(ref extAbandonedAt, Environment.TickCount64);
         }
+        if (!wasScreen && !wasAudio) fileReceiver.AbortAllForClient(c.Id);
         if (Interlocked.Exchange(ref c.HeldBtnMask, 0) != 0) Input.ReleaseAllHeld();
         clients.TryRemove(c.Id, out _);
         if (!wasScreen && !wasAudio && c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
@@ -1396,6 +1398,96 @@ sealed class RemoteServer : IDisposable
                 Soundboard.StopAll();
                 break;
 
+            // ---- Snap-to-PC (Auto-Paste Gambar / Windows 11 Native OCR / Save & Open) & Continuity Handoff
+            case "handoff.snap":
+            {
+                string reqId = J.Str(r, "reqId") ?? "";
+                string action = J.Str(r, "action") ?? "paste_image";
+                bool autoPaste = !r.TryGetProperty("autoPaste", out var ap) || ap.ValueKind != JsonValueKind.False;
+                string b64 = J.Str(r, "data") ?? "";
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        byte[] bytes = Convert.FromBase64String(b64);
+                        var res = await Handoff.ProcessSnapAsync(action, bytes, autoPaste);
+                        await SendAsync(c, new
+                        {
+                            t = "handoff.snap.res",
+                            reqId,
+                            ok = res.Ok,
+                            action = res.Action,
+                            text = res.Text,
+                            path = res.Path,
+                            err = res.Err,
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        await SendAsync(c, new { t = "handoff.snap.res", reqId, ok = false, action, text = "", path = "", err = "Invalid image: " + ex.Message });
+                    }
+                });
+                break;
+            }
+            case "handoff.send":
+            {
+                string reqId = J.Str(r, "reqId") ?? "";
+                string kind = J.Str(r, "kind") ?? "text";
+                string val = J.Str(r, "v") ?? "";
+                string action = J.Str(r, "action") ?? "";
+                _ = Task.Run(async () =>
+                {
+                    var res = await Handoff.HandleSendAsync(kind, val, action);
+                    await SendAsync(c, new { t = "handoff.send.res", reqId, ok = res.Ok, msg = res.Msg, err = res.Err });
+                });
+                break;
+            }
+            case "handoff.file.start":
+            {
+                string id = J.Str(r, "id") ?? "";
+                string name = J.Str(r, "name") ?? "";
+                long size = r.TryGetProperty("size", out var sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0L;
+                string action = J.Str(r, "action") ?? "save_open";
+                var (ok, err) = fileReceiver.Start(c.Id, id, name, size, action);
+                if (!ok) _ = SendAsync(c, new { t = "handoff.file.res", id, ok = false, path = "", text = "", msg = "", err });
+                break;
+            }
+            case "handoff.file.chunk":
+            {
+                string id = J.Str(r, "id") ?? "";
+                int seq = J.Int(r, "seq");
+                string dataB64 = J.Str(r, "data") ?? "";
+                var (ok, shouldAck, ackSeq, err) = fileReceiver.WriteChunk(c.Id, id, seq, dataB64);
+                if (!ok) _ = SendAsync(c, new { t = "handoff.file.res", id, ok = false, path = "", text = "", msg = "", err });
+                else if (shouldAck) _ = SendAsync(c, new { t = "handoff.file.ack", id, seq = ackSeq });
+                break;
+            }
+            case "handoff.file.end":
+            {
+                string id = J.Str(r, "id") ?? "";
+                bool autoPaste = !r.TryGetProperty("autoPaste", out var ap) || ap.ValueKind != JsonValueKind.False;
+                _ = Task.Run(async () =>
+                {
+                    var (ok, path, text, msg, err) = await fileReceiver.FinishAsync(c.Id, id, autoPaste);
+                    await SendAsync(c, new { t = "handoff.file.res", id, ok, path, text, msg, err });
+                });
+                break;
+            }
+            case "handoff.file.abort":
+                fileReceiver.Abort(c.Id, J.Str(r, "id") ?? "");
+                break;
+            case "handoff.pull":
+            {
+                _ = Task.Run(async () =>
+                {
+                    MediaSnap? m = null;
+                    try { m = await media.SnapshotAsync(); } catch { }
+                    var ctx = await Handoff.CapturePcContextAsync(m);
+                    await SendAsync(c, HandoffPushMsg(ctx));
+                });
+                break;
+            }
+
             case "unpair":
             {
                 var devId = c.DeviceId;
@@ -1413,6 +1505,35 @@ sealed class RemoteServer : IDisposable
                 break;
             }
         }
+    }
+
+    static object HandoffPushMsg(HandoffContext h) => new
+    {
+        t = "handoff.push",
+        kind = h.Kind,
+        url = h.Url,
+        title = h.Title,
+        text = h.Text,
+        data = h.ImageB64,
+        tsSec = h.TsSec,
+        source = h.Source,
+    };
+
+    /// <summary>Kirim URL browser aktif (plus timestamp YouTube) atau clipboard PC ke semua HP yang tersambung.</summary>
+    public void PushHandoffToPhones()
+    {
+        if (!clients.Values.Any(x => x.Authed)) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                MediaSnap? m = null;
+                try { m = await media.SnapshotAsync(); } catch { }
+                var ctx = await Handoff.CapturePcContextAsync(m);
+                if (ctx.Kind != "empty") Broadcast(HandoffPushMsg(ctx));
+            }
+            catch { }
+        });
     }
 
     // ------------------------------------------------------------ state push
@@ -2036,6 +2157,7 @@ sealed class RemoteServer : IDisposable
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
         gamepad.Dispose();
+        fileReceiver.Dispose();
         audioStream.Dispose();
         screenStream.Dispose();
         extScreenStream.Dispose();

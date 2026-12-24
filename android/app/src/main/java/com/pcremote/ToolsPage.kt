@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
@@ -81,6 +82,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.Phonelink
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
@@ -635,6 +637,71 @@ private fun ShortcutsTab() {
         }
     }
 
+    val handoffRow: @Composable () -> Unit = {
+        val h = if (narrow) 46.dp else if (compact) 42.dp else 48.dp
+        val shortLbl = compact || narrow
+        Row(Modifier.fillMaxWidth().height(h), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            val (snapInt, snapScale) = rememberPressInteraction(0.95f)
+            Row(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .scaleLayer(snapScale)
+                    .clip(RoundedCornerShape(cardRad))
+                    .background(Surf)
+                    .clickable(interactionSource = snapInt, indication = LocalIndication.current) {
+                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (Core.conn.state.value !is Conn.Online) {
+                            Core.toasts.tryEmit("Not connected to PC")
+                        } else {
+                            Core.padKb.value = false
+                            Core.padGyro.value = false
+                            Core.snapScannerMode.value = true
+                        }
+                    }
+                    .padding(horizontal = if (shortLbl) 8.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            ) {
+                Icon(Icons.Default.DocumentScanner, null, tint = AccentTint, modifier = Modifier.size(if (shortLbl) 17.dp else 18.dp))
+                Text(
+                    if (shortLbl) "Snap" else "Snap to PC",
+                    color = Ink,
+                    fontSize = if (shortLbl) 12.5.sp else 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val (hoInt, hoScale) = rememberPressInteraction(0.95f)
+            Row(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .scaleLayer(hoScale)
+                    .clip(RoundedCornerShape(cardRad))
+                    .background(Surf)
+                    .clickable(interactionSource = hoInt, indication = LocalIndication.current) {
+                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        Core.conn.pullHandoff()
+                    }
+                    .padding(horizontal = if (shortLbl) 8.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            ) {
+                Icon(Icons.Default.Phonelink, null, tint = AccentTint, modifier = Modifier.size(if (shortLbl) 17.dp else 18.dp))
+                Text(
+                    if (shortLbl) "From PC" else "Continue from PC",
+                    color = Ink,
+                    fontSize = if (shortLbl) 12.5.sp else 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
     val closeActiveBtn: @Composable () -> Unit = {
         val (interaction, scale) = rememberPressInteraction(0.96f)
         val btnBg by animateColorAsState(if (closeArmed) DangerFill else Surf, tween(160), label = "closeBtnBg")
@@ -739,6 +806,7 @@ private fun ShortcutsTab() {
             ) {
                 captureRow(Modifier.weight(1f))
                 editRow(Modifier.weight(1f))
+                handoffRow()
                 closeActiveBtn()
             }
             Column(
@@ -770,18 +838,19 @@ private fun ShortcutsTab() {
 
             editRow(Modifier.height(62.dp))
 
+            handoffRow()
             closeActiveBtn()
             Spacer(Modifier.height(4.dp))
         }
     } else {
         // Portrait & Portrait + Layar
         val miniRowH = when {
-            compact -> if (showDpad) 52.dp else 62.dp
-            else -> if (showDpad) 64.dp else 76.dp
+            compact -> if (showDpad) 48.dp else 56.dp
+            else -> if (showDpad) 60.dp else 72.dp
         }
         Column(
             Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp),
         ) {
             if (!compact) V2SectionLabel("Capture & Type")
             captureRow(Modifier.height(miniRowH))
@@ -795,6 +864,7 @@ private fun ShortcutsTab() {
             if (!compact) V2SectionLabel("Edit")
             editRow(Modifier.height(miniRowH))
 
+            handoffRow()
             closeActiveBtn()
         }
     }

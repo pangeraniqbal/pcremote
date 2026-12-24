@@ -156,6 +156,38 @@ sealed interface PairResult {
     data class Err(val msg: String) : PairResult
 }
 
+data class SnapResponse(
+    val ok: Boolean,
+    val action: String = "",
+    val text: String = "",
+    val path: String = "",
+    val err: String = "",
+)
+
+data class HandoffSendResponse(
+    val ok: Boolean,
+    val msg: String = "",
+    val err: String = "",
+)
+
+data class HandoffFileResponse(
+    val ok: Boolean,
+    val path: String = "",
+    val text: String = "",
+    val msg: String = "",
+    val err: String = "",
+)
+
+data class HandoffIncoming(
+    val kind: String,        // "url" | "text" | "image" | "empty"
+    val url: String = "",
+    val title: String = "",
+    val text: String = "",
+    val imageB64: String = "",
+    val tsSec: Int = 0,
+    val source: String = "",
+)
+
 /**
  * Profil kelancaran streaming layar & audio (v19.0):
  * - AUTO: mengukur jitter jaringan nyata & memilih profil optimal otomatis (cepat naik, lambat turun).

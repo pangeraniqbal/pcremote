@@ -133,6 +133,7 @@ class ConnectionManager(
     val extDisplay = MutableStateFlow(ExtDisplayInfo())
     val macroProg = MutableStateFlow(MacroProgress())
     val soundProg = MutableStateFlow(SoundProgress())
+    val handoffIncoming = MutableSharedFlow<HandoffIncoming>(extraBufferCapacity = 4)
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     private val screenClient = ScreenStreamClient(ctx, scope)
@@ -153,6 +154,25 @@ class ConnectionManager(
     fun detachScreenSurface(surface: Surface) = screenClient.detachSurface(surface)
     private val pcSounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val pendingSoundSaves = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val pendingSnaps = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<SnapResponse>>()
+    private val pendingHandoffSends = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<HandoffSendResponse>>()
+    private val pendingFileResults = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<HandoffFileResponse>>()
+    private val pendingFileAcks = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Int>>()
+
+    private fun failAllPendingHandoffs(reason: String) {
+        pendingSnaps.keys.toList().forEach { k ->
+            pendingSnaps.remove(k)?.complete(SnapResponse(ok = false, err = reason))
+        }
+        pendingHandoffSends.keys.toList().forEach { k ->
+            pendingHandoffSends.remove(k)?.complete(HandoffSendResponse(ok = false, err = reason))
+        }
+        pendingFileResults.keys.toList().forEach { k ->
+            pendingFileResults.remove(k)?.complete(HandoffFileResponse(ok = false, err = reason))
+        }
+        pendingFileAcks.keys.toList().forEach { k ->
+            pendingFileAcks.remove(k)?.complete(-1)
+        }
+    }
 
     // ---- Mesin Auto-Jitter (P90 adaptif: cepat naik 3.5 dtk saat Wi-Fi padat, lambat turun 30 dtk agar anti flip-flop) ----
     private val jitterLock = Object()
@@ -578,6 +598,7 @@ class ConnectionManager(
             screenClient.stop(clearFrame = clearScreen)
         }
         stopUdp()
+        failAllPendingHandoffs("Disconnected from PC")
         runCatching { base.dispatcher.cancelAll() }
         runCatching { base.connectionPool.evictAll() }
         releaseLock()
@@ -756,9 +777,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v25.3 on PC")
+                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.0 on PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v25.3 for crisp H.264")
+                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.0 for crisp H.264")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -910,6 +931,7 @@ class ConnectionManager(
                             soundProg.value = SoundProgress()
                             gamepadStatus.value = GamepadStatus()
                             if (!Core.gamepadMode.value) gamepadKeepAlive.value = false
+                            failAllPendingHandoffs("Connection lost")
                             stopUdp()
                             if (ws === sock) ws = null
                             releaseLock()
@@ -1255,6 +1277,56 @@ class ConnectionManager(
                 if (info.active && extScreenActive.value) {
                     ensureMonitorStream(1)
                 }
+            }
+            "handoff.snap.res" -> {
+                val reqId = o.optString("reqId")
+                val res = SnapResponse(
+                    ok = o.optBoolean("ok"),
+                    action = o.optString("action"),
+                    text = o.optString("text"),
+                    path = o.optString("path"),
+                    err = o.optString("err"),
+                )
+                pendingSnaps.remove(reqId)?.complete(res)
+            }
+            "handoff.send.res" -> {
+                val reqId = o.optString("reqId")
+                val res = HandoffSendResponse(
+                    ok = o.optBoolean("ok"),
+                    msg = o.optString("msg"),
+                    err = o.optString("err"),
+                )
+                pendingHandoffSends.remove(reqId)?.complete(res)
+            }
+            "handoff.file.ack" -> {
+                val id = o.optString("id")
+                val seq = o.optInt("seq", -1)
+                pendingFileAcks.remove(id)?.complete(seq)
+            }
+            "handoff.file.res" -> {
+                val id = o.optString("id")
+                val res = HandoffFileResponse(
+                    ok = o.optBoolean("ok"),
+                    path = o.optString("path"),
+                    text = o.optString("text"),
+                    msg = o.optString("msg"),
+                    err = o.optString("err"),
+                )
+                pendingFileAcks.remove(id)?.complete(-1)
+                pendingFileResults.remove(id)?.complete(res)
+            }
+            "handoff.push" -> {
+                handoffIncoming.tryEmit(
+                    HandoffIncoming(
+                        kind = o.optString("kind", "empty"),
+                        url = o.optString("url"),
+                        title = o.optString("title"),
+                        text = o.optString("text"),
+                        imageB64 = o.optString("data"),
+                        tsSec = o.optInt("tsSec", 0),
+                        source = o.optString("source"),
+                    ),
+                )
             }
             "err" -> errors.tryEmit(o.optString("msg"))
         }
@@ -1827,5 +1899,169 @@ class ConnectionManager(
         macroProg.value = MacroProgress()
         soundProg.value = SoundProgress()
         send("macro.cancel")
+    }
+
+    // ---- Snap-to-PC & Continuity Handoff (v26.0) ----
+    fun pullHandoff() {
+        if (ws == null) {
+            errors.tryEmit("Not connected to PC")
+            return
+        }
+        send("handoff.pull")
+    }
+
+    suspend fun sendSnap(jpegBytes: ByteArray, action: String, autoPaste: Boolean): SnapResponse {
+        val w = ws ?: return SnapResponse(ok = false, action = action, err = "Not connected to PC")
+        if (jpegBytes.isEmpty()) return SnapResponse(ok = false, action = action, err = "Empty image")
+        if (jpegBytes.size > 5_500_000) return SnapResponse(ok = false, action = action, err = "Image too large")
+        val reqId = java.util.UUID.randomUUID().toString()
+        val waiter = CompletableDeferred<SnapResponse>()
+        pendingSnaps[reqId] = waiter
+        val payload = JSONObject()
+            .put("t", "handoff.snap")
+            .put("reqId", reqId)
+            .put("action", action)
+            .put("autoPaste", autoPaste)
+            .put("data", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+            .toString()
+        if (!w.send(payload)) {
+            pendingSnaps.remove(reqId)
+            return SnapResponse(ok = false, action = action, err = "Failed to send to PC")
+        }
+        val res = withTimeoutOrNull(20_000L) { waiter.await() }
+        if (res == null) {
+            pendingSnaps.remove(reqId)
+            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.0 is running on Windows")
+        }
+        return res
+    }
+
+    suspend fun sendHandoffText(kind: String, value: String, action: String): HandoffSendResponse {
+        val w = ws ?: return HandoffSendResponse(ok = false, err = "Not connected to PC")
+        val reqId = java.util.UUID.randomUUID().toString()
+        val waiter = CompletableDeferred<HandoffSendResponse>()
+        pendingHandoffSends[reqId] = waiter
+        val payload = JSONObject()
+            .put("t", "handoff.send")
+            .put("reqId", reqId)
+            .put("kind", kind)
+            .put("v", value)
+            .put("action", action)
+            .toString()
+        if (!w.send(payload)) {
+            pendingHandoffSends.remove(reqId)
+            return HandoffSendResponse(ok = false, err = "Failed to send to PC")
+        }
+        val res = withTimeoutOrNull(8000L) { waiter.await() }
+        if (res == null) {
+            pendingHandoffSends.remove(reqId)
+            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.0)")
+        }
+        return res
+    }
+
+    suspend fun sendHandoffFile(
+        name: String,
+        size: Long,
+        action: String,
+        autoPaste: Boolean,
+        input: java.io.InputStream,
+        onProgress: (Float) -> Unit = {},
+    ): HandoffFileResponse {
+        val w = ws ?: return HandoffFileResponse(ok = false, err = "Not connected to PC")
+        if (size > 100L * 1024L * 1024L) return HandoffFileResponse(ok = false, err = "File too large (max 100 MB)")
+
+        val id = java.util.UUID.randomUUID().toString()
+        val resWaiter = CompletableDeferred<HandoffFileResponse>()
+        pendingFileResults[id] = resWaiter
+
+        val startMsg = JSONObject()
+            .put("t", "handoff.file.start")
+            .put("id", id)
+            .put("name", name)
+            .put("size", size.coerceAtLeast(0L))
+            .put("action", action)
+            .toString()
+        if (!w.send(startMsg)) {
+            pendingFileResults.remove(id)
+            return HandoffFileResponse(ok = false, err = "Failed to start file transfer")
+        }
+
+        var completed = false
+        try {
+            val buf = ByteArray(48 * 1024)
+            var seq = 0
+            var sentBytes = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (resWaiter.isCompleted) {
+                    completed = true
+                    return resWaiter.await()
+                }
+                val n = input.read(buf)
+                if (n <= 0) break
+
+                // Backpressure ringan agar socket kontrol & heartbeat tetap responsif pada file puluhan MB
+                var waitTicks = 0
+                while (w.queueSize() > 384 * 1024 && waitTicks < 100) {
+                    delay(20L)
+                    waitTicks++
+                }
+
+                val b64 = Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)
+                val expectAck = ((seq + 1) % 8) == 0
+                val ackWaiter = if (expectAck) {
+                    CompletableDeferred<Int>().also { pendingFileAcks[id] = it }
+                } else null
+
+                val chunkMsg = JSONObject()
+                    .put("t", "handoff.file.chunk")
+                    .put("id", id)
+                    .put("seq", seq)
+                    .put("data", b64)
+                    .toString()
+                if (!w.send(chunkMsg)) {
+                    pendingFileAcks.remove(id)
+                    return HandoffFileResponse(ok = false, err = "Connection dropped during transfer")
+                }
+
+                seq++
+                sentBytes += n
+                if (size > 0L) onProgress((sentBytes.toFloat() / size.toFloat()).coerceIn(0f, 0.96f))
+
+                if (ackWaiter != null) {
+                    val ack = withTimeoutOrNull(12_000L) { ackWaiter.await() }
+                    pendingFileAcks.remove(id)
+                    if (resWaiter.isCompleted) {
+                        completed = true
+                        return resWaiter.await()
+                    }
+                    if (ack == null || ack < 0) {
+                        return HandoffFileResponse(ok = false, err = "Transfer interrupted")
+                    }
+                }
+            }
+
+            val endMsg = JSONObject()
+                .put("t", "handoff.file.end")
+                .put("id", id)
+                .put("autoPaste", autoPaste)
+                .toString()
+            if (!w.send(endMsg)) {
+                return HandoffFileResponse(ok = false, err = "Failed to finish transfer")
+            }
+            onProgress(0.98f)
+            val finalRes = withTimeoutOrNull(25_000L) { resWaiter.await() }
+            completed = true
+            return finalRes ?: HandoffFileResponse(ok = false, err = "PC timed out finalizing file")
+        } finally {
+            pendingFileAcks.remove(id)
+            pendingFileResults.remove(id)
+            if (!completed) {
+                runCatching {
+                    w.send(JSONObject().put("t", "handoff.file.abort").put("id", id).toString())
+                }
+            }
+        }
     }
 }

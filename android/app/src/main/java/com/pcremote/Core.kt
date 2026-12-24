@@ -22,6 +22,8 @@ object Core {
     val screenFullscreen = mutableStateOf(false)
     val gamepadMode = mutableStateOf(false)
     val extDisplayMode = mutableStateOf(false)
+    val snapScannerMode = mutableStateOf(false)
+    @Volatile var mainActivityVisible = false
     val volHudTick = mutableIntStateOf(0)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)
 

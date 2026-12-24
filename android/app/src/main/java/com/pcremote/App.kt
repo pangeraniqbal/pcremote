@@ -1,12 +1,17 @@
 package com.pcremote
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.SurfaceTexture
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.util.Base64
 import android.view.Surface
 import android.view.TextureView
 import android.view.ViewGroup
@@ -67,13 +72,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SpeakerPhone
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
@@ -101,6 +109,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -124,9 +133,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 private val ScreenBackdrop = Color(0xFF0A0A0C)
@@ -154,6 +165,7 @@ fun App() {
             Core.screenFullscreen.value = false
             Core.gamepadMode.value = false
             Core.extDisplayMode.value = false
+            Core.snapScannerMode.value = false
         }
     }
     CompositionLocalProvider(LocalOverlayHost provides overlayHost) {
@@ -1124,6 +1136,9 @@ private fun SideNavRail() {
 @Composable
 private fun MainScreen() {
     val snack = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    var incomingHandoff by remember { mutableStateOf<HandoffIncoming?>(null) }
+
     LaunchedEffect(Unit) {
         merge(Core.conn.errors, Core.toasts).collect { msg ->
             launch {
@@ -1133,18 +1148,56 @@ private fun MainScreen() {
         }
     }
 
+    LaunchedEffect(Unit) {
+        Core.conn.handoffIncoming.collect { h ->
+            when (h.kind) {
+                "url" -> {
+                    val u = h.url.trim()
+                    if (u.isNotEmpty()) {
+                        val opened = runCatching {
+                            val i = Intent(Intent.ACTION_VIEW, Uri.parse(u)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(i)
+                        }.isSuccess
+                        if (opened) {
+                            val msg = if (h.tsSec > 0) "Continued at ${fmtTime(h.tsSec.toDouble())}"
+                            else "Opened from ${h.source.ifBlank { "PC" }}"
+                            Core.toasts.tryEmit(msg)
+                        } else {
+                            incomingHandoff = h
+                        }
+                    }
+                }
+                "text" -> {
+                    if (h.text.isNotBlank()) {
+                        runCatching {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("AllDeck PC", h.text))
+                        }
+                        incomingHandoff = h
+                    }
+                }
+                "image" -> {
+                    if (h.imageB64.isNotBlank()) incomingHandoff = h
+                }
+                else -> Core.toasts.tryEmit("No active browser URL or clipboard item on PC")
+            }
+        }
+    }
+
     val landscape = isLandscape()
     val screenOn = isScreenActive()
     val gamepadOn = Core.gamepadMode.value
     val extOn = Core.extDisplayMode.value
-    val specialMode = gamepadOn || extOn
+    val snapOn = Core.snapScannerMode.value
+    val specialMode = gamepadOn || extOn || snapOn
     val fullscreen = !specialMode && screenOn && Core.screenFullscreen.value
     val hideNav = !specialMode && Core.tab.intValue == 3 && Core.padKb.value
     val landscapeKb = !specialMode && !fullscreen && landscape && hideNav
-    val immersive = specialMode || fullscreen || landscapeKb
+    val immersive = gamepadOn || extOn || fullscreen || landscapeKb
     val overlayOpen = !specialMode && (Core.showSettings.value || Core.macroEditorOpen.value)
     val view = LocalView.current
-    val context = LocalContext.current
     val keepScreenOn = screenOn || Core.tab.intValue == 3 || specialMode
     var fsPortrait by remember { mutableStateOf(false) }
 
@@ -1235,6 +1288,15 @@ private fun MainScreen() {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(bottom = 12.dp),
+            )
+        } else if (snapOn) {
+            SnapScannerScreen(onExit = { Core.snapScannerMode.value = false })
+            SnackbarHost(
+                snack,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     .padding(bottom = 12.dp),
             )
         } else if (fullscreen) {
@@ -1443,6 +1505,156 @@ private fun MainScreen() {
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     .padding(bottom = 8.dp),
             )
+        }
+
+        incomingHandoff?.let { h ->
+            IncomingHandoffSheet(item = h, onDismiss = { incomingHandoff = null })
+        }
+    }
+}
+
+@Composable
+private fun IncomingHandoffSheet(item: HandoffIncoming, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var imgBmp by remember(item.imageB64) { mutableStateOf<ImageBitmap?>(null) }
+    var imgBytes by remember(item.imageB64) { mutableStateOf<ByteArray?>(null) }
+    LaunchedEffect(item.imageB64) {
+        if (item.kind == "image" && item.imageB64.isNotBlank()) {
+            val bytes = withContext(Dispatchers.Default) {
+                runCatching { Base64.decode(item.imageB64, Base64.DEFAULT) }.getOrNull()
+            }
+            imgBytes = bytes
+            imgBmp = if (bytes != null) withContext(Dispatchers.Default) { decodePreviewImageBitmap(bytes) } else null
+        }
+    }
+
+    V2BottomSheet(onDismiss = onDismiss) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    item.title.ifBlank { "Received from PC" },
+                    color = Ink,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when (item.kind) {
+                        "text" -> "Copied to phone clipboard"
+                        "image" -> "Image from PC clipboard"
+                        else -> item.source.ifBlank { "From PC" }
+                    },
+                    color = Good,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            if (item.kind == "image") {
+                val bmp = imgBmp
+                if (bmp != null) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp, max = 300.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Surf),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Accent)
+                            .clickable(enabled = imgBytes != null) {
+                                val bytes = imgBytes ?: return@clickable
+                                Core.scope.launch {
+                                    val name = "AllDeck_${System.currentTimeMillis()}.jpg"
+                                    val uri = withContext(Dispatchers.IO) { saveJpegToPictures(ctx, bytes, name) }
+                                    Core.toasts.tryEmit(if (uri != null) "Saved to Pictures/AllDeck" else "Failed to save image")
+                                }
+                                onDismiss()
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Default.Save, null, tint = Ink, modifier = Modifier.size(18.dp))
+                        Text("Save to Gallery", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        Modifier
+                            .weight(0.75f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Surf2)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Close", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            } else {
+                val body = if (item.kind == "url") item.url else item.text
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Surf)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                ) {
+                    Text(body, color = Ink, fontSize = 14.sp, lineHeight = 20.sp)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Accent)
+                            .clickable {
+                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("AllDeck PC", body))
+                                Core.toasts.tryEmit("Copied")
+                                onDismiss()
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Default.ContentCopy, null, tint = Ink, modifier = Modifier.size(18.dp))
+                        Text("Copy", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Surf2)
+                            .clickable {
+                                runCatching {
+                                    val si = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, body)
+                                    }
+                                    ctx.startActivity(Intent.createChooser(si, "Share"))
+                                }
+                                onDismiss()
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Default.Share, null, tint = Ink, modifier = Modifier.size(18.dp))
+                        Text("Share", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
     }
 }

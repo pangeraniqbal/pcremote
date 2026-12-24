@@ -37,18 +37,21 @@ class MainActivity : ComponentActivity() {
     // Koneksi hanya aktif saat aplikasi terlihat -> hemat baterai; tetap hidup bila Speaker HP aktif.
     override fun onStart() {
         super.onStart()
+        Core.mainActivityVisible = true
         Core.conn.start()
         Core.conn.resumeScreenIfWanted()
     }
 
     override fun onResume() {
         super.onResume()
+        Core.mainActivityVisible = true
         Core.conn.onAppResume()
         Core.conn.resumeScreenIfWanted()
     }
 
     override fun onStop() {
         super.onStop()
+        Core.mainActivityVisible = false
         if (!Core.conn.audioStream.value) {
             Core.conn.stop()
         } else {
@@ -61,6 +64,7 @@ class MainActivity : ComponentActivity() {
         if (isFinishing) {
             if (Core.gamepadMode.value || Core.conn.gamepadKeepAlive.value) Core.conn.closeGamepad()
             if (Core.extDisplayMode.value) Core.conn.stopExtDisplay()
+            Core.snapScannerMode.value = false
             Core.conn.setScreenStream(false)
             Core.conn.setPhoneSpeaker(false)
             Core.conn.stop()
@@ -78,6 +82,7 @@ class MainActivity : ComponentActivity() {
             !Core.screenFullscreen.value &&
             !Core.gamepadMode.value &&
             !Core.extDisplayMode.value &&
+            !Core.snapScannerMode.value &&
             Core.conn.state.value is Conn.Online &&
             !Core.conn.audioStream.value
 

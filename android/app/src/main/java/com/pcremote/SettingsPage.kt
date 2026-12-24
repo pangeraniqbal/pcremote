@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
@@ -328,6 +329,21 @@ fun SettingsPage(onBack: () -> Unit) {
                         Core.extDisplayMode.value = true
                     }
                 }
+                InsetDivider(startInset = 16.dp)
+                SettingsListRow(
+                    label = "Snap to PC",
+                    icon = Icons.Default.DocumentScanner,
+                ) {
+                    if (!online) {
+                        Core.toasts.tryEmit("Not connected to PC")
+                    } else {
+                        Core.padKb.value = false
+                        Core.padGyro.value = false
+                        Core.screenFullscreen.value = false
+                        Core.showSettings.value = false
+                        Core.snapScannerMode.value = true
+                    }
+                }
             }
         }
     }
@@ -546,7 +562,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Version", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("AllDeck v25.3", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("AllDeck v26.0", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

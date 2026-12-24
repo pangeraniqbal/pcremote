@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 env:
-  APP_VERSION: '25.3'
+  APP_VERSION: '26.0'
 
 jobs:
   windows-exe:

@@ -354,7 +354,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v25.3", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v26.0", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -706,7 +706,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "AllDeck v25.3";
+        tray.Text = "AllDeck v26.0";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -721,6 +721,7 @@ sealed class MainForm : Form
         menu.Items.Add(trayStatusItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open AllDeck", null, (_, _) => ShowWindow());
+        menu.Items.Add("Send to Phone", null, (_, _) => server.PushHandoffToPhones());
         menu.Items.Add("Show QR", null, (_, _) => { ShowWindow(); ShowQrDialog(); });
         menu.Items.Add("New PIN", null, (_, _) => pin.Regenerate());
         menu.Items.Add("Refresh Network", null, (_, _) => RefreshNetwork());
@@ -928,7 +929,7 @@ sealed class MainForm : Form
             ? "●  Connected · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Ready, waiting for phone";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "AllDeck — Connected" : "AllDeck v25.3";
+        tray.Text = hasConn ? "AllDeck — Connected" : "AllDeck v26.0";
         trayStatusItem.Text = hasConn ? "●  Connected · " + string.Join(", ", names) : "●  Ready";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 
