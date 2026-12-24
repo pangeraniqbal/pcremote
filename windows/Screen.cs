@@ -45,6 +45,86 @@ sealed class FrameBuf
     }
 }
 
+sealed record ScreenTarget(
+    string Kind,
+    long Hwnd = 0,
+    string Title = "",
+    string Proc = "",
+    double CropX = 0,
+    double CropY = 0,
+    double CropW = 1,
+    double CropH = 1,
+    bool Minimized = false)
+{
+    public static readonly ScreenTarget Full = new("full");
+    public bool IsWindow => Kind == "window" && Hwnd != 0;
+    public bool IsCrop => Kind == "crop" && CropW >= 0.05 && CropH >= 0.05;
+}
+
+sealed class ScreenDibSurface : IDisposable
+{
+    public IntPtr MemDc;
+    public IntPtr HBitmap;
+    public IntPtr OldObj;
+    public IntPtr BitsPtr;
+    public int W;
+    public int H;
+
+    public bool Ensure(IntPtr refDc, int w, int h)
+    {
+        if (w < 1 || h < 1) return false;
+        if (MemDc != IntPtr.Zero && HBitmap != IntPtr.Zero && W == w && H == h) return true;
+        Dispose();
+        MemDc = Native.CreateCompatibleDC(refDc);
+        if (MemDc == IntPtr.Zero) return false;
+
+        var bi = new Native.BITMAPINFO
+        {
+            bmiHeader = new Native.BITMAPINFOHEADER
+            {
+                biSize = (uint)Marshal.SizeOf<Native.BITMAPINFOHEADER>(),
+                biWidth = w,
+                biHeight = -h,
+                biPlanes = 1,
+                biBitCount = 32,
+                biCompression = Native.BI_RGB,
+            },
+        };
+        HBitmap = Native.CreateDIBSection(MemDc, ref bi, Native.DIB_RGB_COLORS, out BitsPtr, IntPtr.Zero, 0);
+        if (HBitmap == IntPtr.Zero || BitsPtr == IntPtr.Zero)
+        {
+            Dispose();
+            return false;
+        }
+        OldObj = Native.SelectObject(MemDc, HBitmap);
+        W = w;
+        H = h;
+        return true;
+    }
+
+    public void Dispose()
+    {
+        if (MemDc != IntPtr.Zero && OldObj != IntPtr.Zero)
+        {
+            try { Native.SelectObject(MemDc, OldObj); } catch { }
+            OldObj = IntPtr.Zero;
+        }
+        if (HBitmap != IntPtr.Zero)
+        {
+            try { Native.DeleteObject(HBitmap); } catch { }
+            HBitmap = IntPtr.Zero;
+        }
+        if (MemDc != IntPtr.Zero)
+        {
+            try { Native.DeleteDC(MemDc); } catch { }
+            MemDc = IntPtr.Zero;
+        }
+        BitsPtr = IntPtr.Zero;
+        W = 0;
+        H = 0;
+    }
+}
+
 static class ScreenHelpers
 {
     public static ulong DrawCursor(IntPtr hdc, int originX, int originY)
@@ -70,6 +150,58 @@ static class ScreenHelpers
         }
         Native.DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, Native.DI_NORMAL);
         return ((ulong)(uint)x << 32) ^ (uint)y ^ (ulong)ci.hCursor.ToInt64();
+    }
+
+    public static ulong GetCursorHashInside(int originX, int originY, int width, int height)
+    {
+        var ci = new Native.CURSORINFO { cbSize = Marshal.SizeOf<Native.CURSORINFO>() };
+        if (!Native.GetCursorInfo(ref ci) || (ci.flags & Native.CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
+            return 0;
+        int x = ci.ptScreenPos.X - originX;
+        int y = ci.ptScreenPos.Y - originY;
+        if (x < -32 || y < -32 || x >= width + 32 || y >= height + 32) return 0;
+        return ((ulong)(uint)x << 32) ^ (uint)y ^ (ulong)ci.hCursor.ToInt64();
+    }
+
+    public static ulong DrawCursorIfInside(IntPtr hdc, int originX, int originY, int width, int height)
+    {
+        var ci = new Native.CURSORINFO { cbSize = Marshal.SizeOf<Native.CURSORINFO>() };
+        if (!Native.GetCursorInfo(ref ci) || (ci.flags & Native.CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
+            return 0;
+        int rx = ci.ptScreenPos.X - originX;
+        int ry = ci.ptScreenPos.Y - originY;
+        if (rx < -32 || ry < -32 || rx >= width + 32 || ry >= height + 32) return 0;
+        int x = rx, y = ry;
+        if (Native.GetIconInfo(ci.hCursor, out var ii))
+        {
+            try { x -= ii.xHotspot; y -= ii.yHotspot; }
+            finally
+            {
+                if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
+                if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
+            }
+        }
+        Native.DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, Native.DI_NORMAL);
+        return ((ulong)(uint)rx << 32) ^ (uint)ry ^ (ulong)ci.hCursor.ToInt64();
+    }
+
+    /// <summary>Hash cepat 16x16 titik (~0.005 ms, 0 alokasi) langsung dari DIB 32-bit untuk mendeteksi perubahan Window Peek.</summary>
+    public static unsafe ulong ComputeSparseHashRect(IntPtr bitsPtr, int stridePx, int totalH, int offX, int offY, int w, int h)
+    {
+        if (bitsPtr == IntPtr.Zero || w <= 0 || h <= 0 || stridePx <= 0 || totalH <= 0) return 0;
+        ulong hash = 14695981039346656037UL;
+        uint* p = (uint*)bitsPtr;
+        int stepX = Math.Max(1, w / 16);
+        int stepY = Math.Max(1, h / 16);
+        int maxY = Math.Min(totalH, offY + h);
+        int maxX = Math.Min(stridePx, offX + w);
+        for (int y = offY + stepY / 2; y < maxY; y += stepY)
+        {
+            uint* row = p + y * stridePx;
+            for (int x = offX + stepX / 2; x < maxX; x += stepX)
+                hash = (hash ^ (row[x] & 0x00FFFFFFu)) * 1099511628211UL;
+        }
+        return hash;
     }
 }
 
@@ -320,69 +452,6 @@ sealed class ScreenStreamer : IDisposable
 {
     const int FallbackMaxWidth = 1024;
 
-    sealed class DibSurface : IDisposable
-    {
-        public IntPtr MemDc;
-        public IntPtr HBitmap;
-        public IntPtr OldObj;
-        public IntPtr BitsPtr;
-        public int W;
-        public int H;
-
-        public bool Ensure(IntPtr refDc, int w, int h)
-        {
-            if (MemDc != IntPtr.Zero && HBitmap != IntPtr.Zero && W == w && H == h) return true;
-            Dispose();
-            MemDc = Native.CreateCompatibleDC(refDc);
-            if (MemDc == IntPtr.Zero) return false;
-
-            var bi = new Native.BITMAPINFO
-            {
-                bmiHeader = new Native.BITMAPINFOHEADER
-                {
-                    biSize = (uint)Marshal.SizeOf<Native.BITMAPINFOHEADER>(),
-                    biWidth = w,
-                    biHeight = -h,
-                    biPlanes = 1,
-                    biBitCount = 32,
-                    biCompression = Native.BI_RGB,
-                },
-            };
-            HBitmap = Native.CreateDIBSection(MemDc, ref bi, Native.DIB_RGB_COLORS, out BitsPtr, IntPtr.Zero, 0);
-            if (HBitmap == IntPtr.Zero || BitsPtr == IntPtr.Zero)
-            {
-                Dispose();
-                return false;
-            }
-            OldObj = Native.SelectObject(MemDc, HBitmap);
-            W = w;
-            H = h;
-            return true;
-        }
-
-        public void Dispose()
-        {
-            if (MemDc != IntPtr.Zero && OldObj != IntPtr.Zero)
-            {
-                try { Native.SelectObject(MemDc, OldObj); } catch { }
-                OldObj = IntPtr.Zero;
-            }
-            if (HBitmap != IntPtr.Zero)
-            {
-                try { Native.DeleteObject(HBitmap); } catch { }
-                HBitmap = IntPtr.Zero;
-            }
-            if (MemDc != IntPtr.Zero)
-            {
-                try { Native.DeleteDC(MemDc); } catch { }
-                MemDc = IntPtr.Zero;
-            }
-            BitsPtr = IntPtr.Zero;
-            W = 0;
-            H = 0;
-        }
-    }
-
     sealed class CaptureSlot : IDisposable
     {
         public Bitmap? Bmp;
@@ -444,14 +513,168 @@ sealed class ScreenStreamer : IDisposable
     int jpegRegGen;
     volatile int smoothLevel = 1; // 0 = realtime, 1 = balanced, 2 = smooth
     volatile string activeMode = "";
+    ScreenTarget currentTarget = ScreenTarget.Full;
+    Rectangle liveInputBounds = Rectangle.Empty;
     public bool HasClients => !sinks.IsEmpty;
     public string ActiveMode => sinks.IsEmpty ? "" : activeMode;
+    public ScreenTarget CurrentTarget { get { lock (gate) return currentTarget; } }
     public event Action? ModeChanged;
     public event Action? IdleStopped;
+    public event Action<ScreenTarget, string>? TargetChanged;
 
     public ScreenStreamer(int monitorIndex = 0)
     {
         this.monitorIndex = monitorIndex;
+    }
+
+    public ScreenTarget SetTarget(string? kind, long hwnd, double cx, double cy, double cw, double ch, out string err)
+    {
+        err = "";
+        if (monitorIndex != 0) return ScreenTarget.Full;
+
+        string k = (kind ?? "full").Trim().ToLowerInvariant();
+        ScreenTarget next;
+        Rectangle initBounds = Rectangle.Empty;
+
+        if (k == "window" && hwnd != 0)
+        {
+            var h = new IntPtr(hwnd);
+            if (!WindowControl.TryGetWindowInfo(h, out var proc, out var title))
+            {
+                err = "Window is no longer available";
+                return CurrentTarget;
+            }
+            if (Native.IsIconic(h))
+                WindowControl.RestoreWindow(h);
+            if (WindowControl.TryGetWindowCaptureRects(h, out _, out var vr, out _))
+                initBounds = vr;
+            next = new ScreenTarget("window", hwnd, title, proc, 0, 0, 1, 1, false);
+        }
+        else if (k == "crop")
+        {
+            double nw = Math.Clamp(cw, 0.08, 1.0);
+            double nh = Math.Clamp(ch, 0.08, 1.0);
+            double nx = Math.Clamp(cx, 0.0, 1.0 - nw);
+            double ny = Math.Clamp(cy, 0.0, 1.0 - nh);
+            if (nw >= 0.985 && nh >= 0.985)
+            {
+                next = ScreenTarget.Full;
+            }
+            else
+            {
+                next = new ScreenTarget("crop", 0, "", "", nx, ny, nw, nh, false);
+                var pb = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                int pxW = Math.Clamp(((int)Math.Round(nw * pb.Width)) & ~1, 128, pb.Width & ~1);
+                int pxH = Math.Clamp(((int)Math.Round(nh * pb.Height)) & ~1, 128, pb.Height & ~1);
+                int pxX = Math.Clamp(((int)Math.Round(nx * pb.Width)) & ~1, 0, Math.Max(0, pb.Width - pxW));
+                int pxY = Math.Clamp(((int)Math.Round(ny * pb.Height)) & ~1, 0, Math.Max(0, pb.Height - pxH));
+                initBounds = new Rectangle(pb.Left + pxX, pb.Top + pxY, pxW, pxH);
+            }
+        }
+        else
+        {
+            next = ScreenTarget.Full;
+        }
+
+        lock (gate)
+        {
+            currentTarget = next;
+            liveInputBounds = initBounds;
+        }
+        RequestRebuild();
+        Interlocked.Increment(ref jpegRegGen);
+        try { TargetChanged?.Invoke(next, ""); } catch { }
+        return next;
+    }
+
+    public void ResetTargetToFull(string note = "")
+    {
+        if (monitorIndex != 0) return;
+        bool changed;
+        lock (gate)
+        {
+            changed = currentTarget.Kind != "full";
+            currentTarget = ScreenTarget.Full;
+            liveInputBounds = Rectangle.Empty;
+        }
+        if (changed)
+        {
+            RequestRebuild();
+            Interlocked.Increment(ref jpegRegGen);
+            try { TargetChanged?.Invoke(ScreenTarget.Full, note); } catch { }
+        }
+    }
+
+    void UpdateLiveInputBounds(Rectangle r)
+    {
+        lock (gate) liveInputBounds = r;
+    }
+
+    void UpdateWindowMinimized(bool min)
+    {
+        ScreenTarget? updated = null;
+        lock (gate)
+        {
+            if (currentTarget.IsWindow && currentTarget.Minimized != min)
+            {
+                currentTarget = currentTarget with { Minimized = min };
+                updated = currentTarget;
+            }
+        }
+        if (updated != null)
+        {
+            try { TargetChanged?.Invoke(updated, ""); } catch { }
+        }
+    }
+
+    /// <summary>Menghitung persegi panjang desktop aktif (Full / Crop / Window Peek) + HWND untuk Direct Touch 1:1.</summary>
+    public void TryGetDirectTouchTarget(out Rectangle bounds, out IntPtr focusHwnd)
+    {
+        ScreenTarget t;
+        Rectangle b;
+        lock (gate)
+        {
+            t = currentTarget;
+            b = liveInputBounds;
+        }
+
+        if (t.IsWindow)
+        {
+            var h = new IntPtr(t.Hwnd);
+            if (WindowControl.TryGetWindowCaptureRects(h, out _, out var vr, out bool isMin) && !isMin && vr.Width >= 16 && vr.Height >= 16)
+            {
+                bounds = vr;
+                focusHwnd = h;
+                return;
+            }
+            if (b.Width >= 16 && b.Height >= 16)
+            {
+                bounds = b;
+                focusHwnd = h;
+                return;
+            }
+        }
+        else if (t.IsCrop)
+        {
+            if (b.Width >= 16 && b.Height >= 16)
+            {
+                bounds = b;
+                focusHwnd = IntPtr.Zero;
+                return;
+            }
+            var pb = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+            int pxW = Math.Clamp(((int)Math.Round(t.CropW * pb.Width)) & ~1, 128, pb.Width & ~1);
+            int pxH = Math.Clamp(((int)Math.Round(t.CropH * pb.Height)) & ~1, 128, pb.Height & ~1);
+            int pxX = Math.Clamp(((int)Math.Round(t.CropX * pb.Width)) & ~1, 0, Math.Max(0, pb.Width - pxW));
+            int pxY = Math.Clamp(((int)Math.Round(t.CropY * pb.Height)) & ~1, 0, Math.Max(0, pb.Height - pxH));
+            bounds = new Rectangle(pb.Left + pxX, pb.Top + pxY, pxW, pxH);
+            focusHwnd = IntPtr.Zero;
+            return;
+        }
+
+        if (!DisplayManager.TryGetMonitor(monitorIndex, out bounds, out _))
+            bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        focusHwnd = IntPtr.Zero;
     }
 
     public void RequestRebuild()
@@ -651,9 +874,27 @@ sealed class ScreenStreamer : IDisposable
                 }
 
                 Interlocked.Exchange(ref rebuildRequested, 0);
-                using var engine = new H264ScreenEngine(monitorIndex);
+                var curTarget = monitorIndex == 0 ? CurrentTarget : ScreenTarget.Full;
+                using var engine = new H264ScreenEngine(monitorIndex, curTarget, UpdateLiveInputBounds, UpdateWindowMinimized);
                 if (!engine.Init())
                 {
+                    if (curTarget.IsWindow)
+                    {
+                        if (engine.WindowClosed)
+                        {
+                            ResetTargetToFull("Window closed");
+                            continue;
+                        }
+                        if (rebuildCount < 1)
+                        {
+                            rebuildCount++;
+                            try { ct.WaitHandle.WaitOne(180); } catch { break; }
+                            continue;
+                        }
+                        rebuildCount = 0;
+                        ResetTargetToFull("Unable to capture window");
+                        continue;
+                    }
                     if (monitorIndex > 0 && rebuildCount < 3)
                     {
                         rebuildCount++;
@@ -747,6 +988,13 @@ sealed class ScreenStreamer : IDisposable
                     if (wantIdr && !gotIdrThisCall && idrFlushLeft > 0) idrFlushLeft--;
                     SetMode(engine.ModeLabel);
 
+                    if (engine.WindowClosed)
+                    {
+                        foreach (var s in sinks.Values)
+                            if (s.UseH264) s.MarkAwaitingIdr();
+                        ResetTargetToFull("Window closed");
+                        break;
+                    }
                     if (needRebuild)
                     {
                         foreach (var s in sinks.Values)
@@ -796,7 +1044,14 @@ sealed class ScreenStreamer : IDisposable
         finally
         {
             bool idle = sinks.IsEmpty;
-            if (idle) SetMode("");
+            if (idle)
+            {
+                SetMode("");
+                if (monitorIndex == 0)
+                {
+                    lock (gate) { currentTarget = ScreenTarget.Full; liveInputBounds = Rectangle.Empty; }
+                }
+            }
             if (highRes) Native.CloseHandle(hTimer);
             if (mmHandle != IntPtr.Zero) { try { Native.AvRevertMmThreadCharacteristics(mmHandle); } catch { } }
             try { ownCts.Dispose(); } catch { }
@@ -910,7 +1165,8 @@ sealed class ScreenStreamer : IDisposable
             IntPtr.Zero, null, Native.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Native.TIMER_ALL_ACCESS);
         bool highRes = hTimer != IntPtr.Zero;
 
-        using var dib = new DibSurface();
+        using var dib = new ScreenDibSurface();
+        using var winRawDib = new ScreenDibSurface();
         int[]? srcPixels = null;
         int[]? dstPixels = null;
 
@@ -1036,18 +1292,103 @@ sealed class ScreenStreamer : IDisposable
 
                 try
                 {
-                    if (!DisplayManager.TryGetMonitor(monitorIndex, out var bounds, out _))
+                    var curTarget = monitorIndex == 0 ? CurrentTarget : ScreenTarget.Full;
+                    int srcX = 0, srcY = 0, srcW = 0, srcH = 0;
+                    bool captured = false;
+                    ulong cursorHash = 0;
+
+                    if (curTarget.IsWindow)
                     {
-                        if (monitorIndex > 0)
+                        var hwnd = new IntPtr(curTarget.Hwnd);
+                        if (!WindowControl.TryGetWindowCaptureRects(hwnd, out var wr, out var vr, out bool isMin))
                         {
-                            try { ct.WaitHandle.WaitOne(200); } catch { break; }
+                            ResetTargetToFull("Window closed");
                             continue;
                         }
-                        bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                        UpdateWindowMinimized(isMin);
+                        if (isMin)
+                        {
+                            try { ct.WaitHandle.WaitOne(160); } catch { break; }
+                            continue;
+                        }
+                        UpdateLiveInputBounds(vr);
+                        srcW = Math.Clamp((vr.Width + 1) & ~1, 128, 3840);
+                        srcH = Math.Clamp((vr.Height + 1) & ~1, 128, 2160);
+
+                        IntPtr srcDc = Native.GetDC(IntPtr.Zero);
+                        if (srcDc != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                if (winRawDib.Ensure(srcDc, wr.Width, wr.Height) && dib.Ensure(srcDc, srcW, srcH))
+                                {
+                                    bool pwOk = Native.PrintWindow(hwnd, winRawDib.MemDc, Native.PW_RENDERFULLCONTENT);
+                                    if (!pwOk) pwOk = Native.PrintWindow(hwnd, winRawDib.MemDc, 0);
+                                    if (pwOk)
+                                    {
+                                        int offX = Math.Clamp(vr.Left - wr.Left, 0, Math.Max(0, wr.Width - 1));
+                                        int offY = Math.Clamp(vr.Top - wr.Top, 0, Math.Max(0, wr.Height - 1));
+                                        int copyW = Math.Min(srcW, Math.Min(vr.Width, wr.Width - offX));
+                                        int copyH = Math.Min(srcH, Math.Min(vr.Height, wr.Height - offY));
+                                        if (copyW < srcW || copyH < srcH)
+                                            Native.BitBlt(dib.MemDc, 0, 0, srcW, srcH, IntPtr.Zero, 0, 0, Native.BLACKNESS);
+                                        captured = Native.BitBlt(dib.MemDc, 0, 0, copyW, copyH, winRawDib.MemDc, offX, offY, Native.SRCCOPY);
+                                        if (captured) cursorHash = ScreenHelpers.DrawCursorIfInside(dib.MemDc, vr.Left, vr.Top, copyW, copyH);
+                                    }
+                                }
+                            }
+                            finally { Native.ReleaseDC(IntPtr.Zero, srcDc); }
+                        }
                     }
-                    int srcX = bounds.X, srcY = bounds.Y;
-                    int srcW = Math.Max(320, bounds.Width);
-                    int srcH = Math.Max(200, bounds.Height);
+                    else
+                    {
+                        if (!DisplayManager.TryGetMonitor(monitorIndex, out var bounds, out _))
+                        {
+                            if (monitorIndex > 0)
+                            {
+                                try { ct.WaitHandle.WaitOne(200); } catch { break; }
+                                continue;
+                            }
+                            bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                        }
+                        if (curTarget.IsCrop && bounds.Width >= 128 && bounds.Height >= 128)
+                        {
+                            int cw = Math.Clamp(((int)Math.Round(curTarget.CropW * bounds.Width)) & ~1, 128, bounds.Width & ~1);
+                            int ch = Math.Clamp(((int)Math.Round(curTarget.CropH * bounds.Height)) & ~1, 128, bounds.Height & ~1);
+                            int cx = Math.Clamp(((int)Math.Round(curTarget.CropX * bounds.Width)) & ~1, 0, Math.Max(0, bounds.Width - cw));
+                            int cy = Math.Clamp(((int)Math.Round(curTarget.CropY * bounds.Height)) & ~1, 0, Math.Max(0, bounds.Height - ch));
+                            srcX = bounds.X + cx;
+                            srcY = bounds.Y + cy;
+                            srcW = cw;
+                            srcH = ch;
+                            UpdateLiveInputBounds(new Rectangle(srcX, srcY, srcW, srcH));
+                        }
+                        else
+                        {
+                            srcX = bounds.X;
+                            srcY = bounds.Y;
+                            srcW = Math.Max(128, bounds.Width);
+                            srcH = Math.Max(128, bounds.Height);
+                            UpdateLiveInputBounds(new Rectangle(srcX, srcY, srcW, srcH));
+                        }
+
+                        IntPtr srcDc = Native.GetDC(IntPtr.Zero);
+                        if (srcDc != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                if (dib.Ensure(srcDc, srcW, srcH))
+                                {
+                                    captured = Native.BitBlt(dib.MemDc, 0, 0, srcW, srcH, srcDc, srcX, srcY, Native.SRCCOPY);
+                                    if (captured) cursorHash = ScreenHelpers.DrawCursor(dib.MemDc, srcX, srcY);
+                                }
+                            }
+                            finally
+                            {
+                                Native.ReleaseDC(IntPtr.Zero, srcDc);
+                            }
+                        }
+                    }
 
                     bool use2xBox = srcW >= 1600 && (srcW & 1) == 0 && (srcH & 1) == 0 && srcW / 2 <= 1280;
                     int outW, outH;
@@ -1058,29 +1399,9 @@ sealed class ScreenStreamer : IDisposable
                     }
                     else
                     {
-                        outW = srcW > FallbackMaxWidth ? FallbackMaxWidth : srcW;
-                        outH = (int)Math.Round(srcH * (double)outW / srcW);
-                        outW = Math.Max(320, outW & ~7);
-                        outH = Math.Max(176, outH & ~7);
-                    }
-
-                    bool captured = false;
-                    ulong cursorHash = 0;
-                    IntPtr srcDc = Native.GetDC(IntPtr.Zero);
-                    if (srcDc != IntPtr.Zero)
-                    {
-                        try
-                        {
-                            if (dib.Ensure(srcDc, srcW, srcH))
-                            {
-                                captured = Native.BitBlt(dib.MemDc, 0, 0, srcW, srcH, srcDc, srcX, srcY, Native.SRCCOPY);
-                                if (captured) cursorHash = ScreenHelpers.DrawCursor(dib.MemDc, srcX, srcY);
-                            }
-                        }
-                        finally
-                        {
-                            Native.ReleaseDC(IntPtr.Zero, srcDc);
-                        }
+                        double sc = Math.Min(1.0, (double)FallbackMaxWidth / Math.Max(srcW, srcH));
+                        outW = Math.Max(128, ((int)Math.Round(srcW * sc)) & ~7);
+                        outH = Math.Max(128, ((int)Math.Round(srcH * sc)) & ~7);
                     }
 
                     if (captured && dib.BitsPtr != IntPtr.Zero)
@@ -1173,7 +1494,14 @@ sealed class ScreenStreamer : IDisposable
         finally
         {
             bool idle = sinks.IsEmpty;
-            if (idle) SetMode("");
+            if (idle)
+            {
+                SetMode("");
+                if (monitorIndex == 0)
+                {
+                    lock (gate) { currentTarget = ScreenTarget.Full; liveInputBounds = Rectangle.Empty; }
+                }
+            }
             lock (pipeGate) pipeDone = true;
             try { encodeSig.Release(); } catch { }
             try { encodeThread.Join(600); } catch { }

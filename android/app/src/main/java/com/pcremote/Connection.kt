@@ -121,6 +121,8 @@ class ConnectionManager(
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
     val audioOutputs = MutableStateFlow<List<AudioOutputItem>>(emptyList())
     val openWindows = MutableStateFlow<List<OpenWindowItem>>(emptyList())
+    val peekWindows = MutableStateFlow<List<PeekWindowItem>>(emptyList())
+    val screenTarget = MutableStateFlow(ScreenTargetState())
     val cursorPos = MutableSharedFlow<Pair<Int, Int>>(extraBufferCapacity = 4)
     val audioStream = MutableStateFlow(false)
     val audioStreamMode = MutableStateFlow("")
@@ -777,9 +779,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.0 on PC")
+                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.1 on PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.0 for crisp H.264")
+                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.1 for crisp H.264")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1162,6 +1164,33 @@ class ConnectionManager(
                     proc = it.optString("proc"),
                     title = it.optString("title"),
                 )
+            }
+            "peek.list" -> peekWindows.value = list(o.optJSONArray("items")) {
+                PeekWindowItem(
+                    hwnd = it.optLong("hwnd", 0L),
+                    proc = it.optString("proc"),
+                    title = it.optString("title"),
+                    width = it.optInt("w", 0),
+                    height = it.optInt("h", 0),
+                    minimized = it.optBoolean("min"),
+                    active = it.optBoolean("active"),
+                )
+            }
+            "screen.target" -> {
+                val next = ScreenTargetState(
+                    kind = o.optString("kind", "full"),
+                    hwnd = o.optLong("hwnd", 0L),
+                    title = o.optString("title"),
+                    proc = o.optString("proc"),
+                    x = o.optDouble("x", 0.0).toFloat(),
+                    y = o.optDouble("y", 0.0).toFloat(),
+                    w = o.optDouble("w", 1.0).toFloat(),
+                    h = o.optDouble("h", 1.0).toFloat(),
+                    minimized = o.optBoolean("minimized"),
+                )
+                screenTarget.value = next
+                val note = o.optString("note")
+                if (note.isNotBlank()) Core.toasts.tryEmit("$note — returned to Full Screen")
             }
             "mouse.pos" -> cursorPos.tryEmit(o.optInt("x", 500) to o.optInt("y", 500))
             "sys" -> sys.value = SysInfo(
@@ -1578,6 +1607,10 @@ class ConnectionManager(
         if (screenStream.value) {
             ensureMonitorStream(0)
         } else {
+            screenTarget.value = ScreenTargetState()
+            Core.screenCropEditing.value = false
+            Core.screenCropReturnToSplit.value = false
+            Core.screenCropPrevTarget.value = null
             screenClient.frame.value = null
             screenClient.hasVideoFrame.value = false
             screenClient.isH264.value = false
@@ -1605,6 +1638,31 @@ class ConnectionManager(
         send("audio.output.set") { put("id", id) }
     }
     fun requestOpenWindows() = send("windows.list")
+    fun requestPeekWindows() = send("peek.list")
+    fun setScreenTargetFull() {
+        screenTarget.value = ScreenTargetState()
+        send("screen.target") { put("kind", "full") }
+    }
+    fun setScreenTargetWindow(hwnd: Long) {
+        send("screen.target") {
+            put("kind", "window")
+            put("hwnd", hwnd)
+        }
+    }
+    fun setScreenTargetCrop(x: Float, y: Float, w: Float, h: Float) {
+        val nw = w.coerceIn(0.08f, 1f)
+        val nh = h.coerceIn(0.08f, 1f)
+        val nx = x.coerceIn(0f, 1f - nw)
+        val ny = y.coerceIn(0f, 1f - nh)
+        send("screen.target") {
+            put("kind", "crop")
+            put("x", nx.toDouble())
+            put("y", ny.toDouble())
+            put("w", nw.toDouble())
+            put("h", nh.toDouble())
+        }
+    }
+    fun restorePeekWindow(hwnd: Long) = send("window.restore") { put("hwnd", hwnd) }
     fun requestCursorPos() = send("mouse.pos")
 
     fun seek(sec: Double) {
@@ -1702,6 +1760,10 @@ class ConnectionManager(
                 reconnectNow(rediscoverFirst = true)
             }
         } else {
+            screenTarget.value = ScreenTargetState()
+            Core.screenCropEditing.value = false
+            Core.screenCropReturnToSplit.value = false
+            Core.screenCropPrevTarget.value = null
             screenClient.frame.value = null
             screenClient.hasVideoFrame.value = false
             screenClient.isH264.value = false
@@ -1931,7 +1993,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(20_000L) { waiter.await() }
         if (res == null) {
             pendingSnaps.remove(reqId)
-            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.0 is running on Windows")
+            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.1 is running on Windows")
         }
         return res
     }
@@ -1955,7 +2017,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(8000L) { waiter.await() }
         if (res == null) {
             pendingHandoffSends.remove(reqId)
-            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.0)")
+            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.1)")
         }
         return res
     }

@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -71,12 +72,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.ScreenRotation
@@ -163,6 +167,9 @@ fun App() {
             Core.padKb.value = false
             Core.padGyro.value = false
             Core.screenFullscreen.value = false
+            Core.screenCropEditing.value = false
+            Core.screenCropReturnToSplit.value = false
+            Core.screenCropPrevTarget.value = null
             Core.gamepadMode.value = false
             Core.extDisplayMode.value = false
             Core.snapScannerMode.value = false
@@ -209,6 +216,55 @@ private fun PageContent() {
     }
 }
 
+private fun enterCropEditor(fromFullscreen: Boolean) {
+    val prev = Core.conn.screenTarget.value
+    Core.screenCropPrevTarget.value = prev
+    Core.screenCropReturnToSplit.value = !fromFullscreen
+    if (prev.isActive) {
+        // Kembalikan ke layar penuh sejenak agar user bebas memilih area mana pun di monitor
+        Core.conn.setScreenTargetFull()
+    }
+    Core.padKb.value = false
+    Core.padGyro.value = false
+    Core.screenCropEditing.value = true
+    Core.screenFullscreen.value = true
+}
+
+private fun cancelCropEditor() {
+    val prev = Core.screenCropPrevTarget.value
+    val returnSplit = Core.screenCropReturnToSplit.value
+    Core.screenCropEditing.value = false
+    Core.screenCropReturnToSplit.value = false
+    Core.screenCropPrevTarget.value = null
+    if (prev != null) {
+        when {
+            prev.isWindow -> Core.conn.setScreenTargetWindow(prev.hwnd)
+            prev.isCrop -> Core.conn.setScreenTargetCrop(prev.x, prev.y, prev.w, prev.h)
+        }
+    }
+    if (returnSplit) Core.screenFullscreen.value = false
+}
+
+private fun applyCropEditor(x: Float, y: Float, w: Float, h: Float) {
+    val returnSplit = Core.screenCropReturnToSplit.value
+    Core.screenCropEditing.value = false
+    Core.screenCropReturnToSplit.value = false
+    Core.screenCropPrevTarget.value = null
+    Core.conn.setScreenTargetCrop(x, y, w, h)
+    Core.toasts.tryEmit("Live Area Crop applied")
+    if (returnSplit) Core.screenFullscreen.value = false
+}
+
+private fun resetFullFromCropEditor() {
+    val returnSplit = Core.screenCropReturnToSplit.value
+    Core.screenCropEditing.value = false
+    Core.screenCropReturnToSplit.value = false
+    Core.screenCropPrevTarget.value = null
+    Core.conn.setScreenTargetFull()
+    Core.toasts.tryEmit("Switched to Full Screen")
+    if (returnSplit) Core.screenFullscreen.value = false
+}
+
 @Composable
 private fun ScreenMonitorView(
     fillPane: Boolean,
@@ -225,6 +281,7 @@ private fun ScreenMonitorView(
     val hasVideoFrame by Core.conn.screenHasVideoFrame.collectAsStateWithLifecycle()
     val videoSize by Core.conn.screenVideoSize.collectAsStateWithLifecycle()
     val connected by Core.conn.screenConnected.collectAsStateWithLifecycle()
+    val screenTarget by Core.conn.screenTarget.collectAsStateWithLifecycle()
     val connState by Core.conn.state.collectAsStateWithLifecycle()
     val sens by Core.store.padSens.collectAsStateWithLifecycle(initialValue = 1.4f)
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
@@ -236,6 +293,7 @@ private fun ScreenMonitorView(
     val hf = LocalHapticFeedback.current
     val landscape = isLandscape()
     val hasContent = if (isH264) hasVideoFrame else frame != null
+    val cropEditing = fullscreen && Core.screenCropEditing.value
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -243,8 +301,12 @@ private fun ScreenMonitorView(
     var showKb by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
     var hudTick by remember { mutableIntStateOf(0) }
+    var showPeekSheet by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = fullscreen && showKb) {
+    BackHandler(enabled = cropEditing) {
+        cancelCropEditor()
+    }
+    BackHandler(enabled = fullscreen && showKb && !cropEditing) {
         showKb = false
     }
 
@@ -258,17 +320,29 @@ private fun ScreenMonitorView(
             hudTick++
         }
     }
-    LaunchedEffect(fullscreen, showHud, showKb, hudTick) {
-        if (fullscreen && showHud && !showKb) {
+    LaunchedEffect(cropEditing) {
+        if (cropEditing) {
+            scale = 1f
+            offset = Offset.Zero
+            showKb = false
+            showPeekSheet = false
+        }
+    }
+    LaunchedEffect(screenTarget.kind, screenTarget.hwnd, screenTarget.x, screenTarget.y, screenTarget.w, screenTarget.h) {
+        scale = 1f
+        offset = Offset.Zero
+    }
+    LaunchedEffect(fullscreen, showHud, showKb, showPeekSheet, cropEditing, hudTick) {
+        if (fullscreen && showHud && !showKb && !showPeekSheet && !cropEditing) {
             delay(4200L)
             showHud = false
         }
     }
 
-    val aspect = remember(isH264, videoSize, frame?.width, frame?.height) {
-        val w = if (isH264) videoSize.first else (frame?.width ?: 0)
-        val h = if (isH264) videoSize.second else (frame?.height ?: 0)
-        if (w > 0 && h > 0) (w.toFloat() / h.toFloat()).coerceIn(1.33f, 2.6f)
+    val vidW = if (isH264) videoSize.first else (frame?.width ?: 0)
+    val vidH = if (isH264) videoSize.second else (frame?.height ?: 0)
+    val aspect = remember(vidW, vidH) {
+        if (vidW > 0 && vidH > 0) (vidW.toFloat() / vidH.toFloat()).coerceIn(0.35f, 4.5f)
         else 16f / 9f
     }
 
@@ -285,17 +359,17 @@ private fun ScreenMonitorView(
             .clipToBounds()
         else -> modifier
             .fillMaxWidth()
-            .heightIn(max = previewMaxHeight)
+            .heightIn(min = 96.dp, max = previewMaxHeight)
             .clip(shape)
             .background(ScreenBackdrop)
             .clipToBounds()
     }
 
     Box(boxMod, contentAlignment = Alignment.Center) {
-        val innerMod = (if (fullscreen || fillPane) {
-            Modifier.fillMaxSize()
-        } else {
-            Modifier.fillMaxWidth().aspectRatio(aspect)
+        val innerMod = (when {
+            fullscreen || fillPane -> Modifier.fillMaxSize()
+            aspect < 1.35f -> Modifier.fillMaxWidth().height(previewMaxHeight)
+            else -> Modifier.fillMaxWidth().aspectRatio(aspect)
         }).clipToBounds()
 
         BoxWithConstraints(innerMod, contentAlignment = Alignment.Center) {
@@ -431,11 +505,11 @@ private fun ScreenMonitorView(
                 }
             }
 
-            // Lapisan gestur sentuh di atas video (di bawah HUD & Keyboard):
+            // Lapisan gestur sentuh di atas video (dinonaktifkan saat mode pilih Live Area Crop):
             // - Mode split: cubit 2 jari untuk zoom + geser untuk pan.
             // - Mode layar penuh: Trackpad penuh atau Sentuh Langsung, scroll 2 jari mulus di kedua mode,
             //   cubit 2 jari untuk zoom (1x-4x), 2 jari ketuk = klik kanan, 3 jari ketuk = toggle HUD.
-            Box(
+            if (!cropEditing) Box(
                 Modifier
                     .fillMaxSize()
                     .pointerInput(fullscreen, directTouch, boxWpx, boxHpx, dispWpx, dispHpx) {
@@ -698,7 +772,20 @@ private fun ScreenMonitorView(
                     },
             )
 
-            if (fullscreen) {
+            if (cropEditing) {
+                LiveAreaCropOverlay(
+                    boxWpx = boxWpx,
+                    boxHpx = boxHpx,
+                    dispWpx = dispWpx,
+                    dispHpx = dispHpx,
+                    srcW = vidW,
+                    srcH = vidH,
+                    initialTarget = Core.screenCropPrevTarget.value,
+                    onApply = { x, y, w, h -> applyCropEditor(x, y, w, h) },
+                    onResetFull = { resetFullFromCropEditor() },
+                    onCancel = { cancelCropEditor() },
+                )
+            } else if (fullscreen) {
                 // Tombol sudut mungil saat HUD tersembunyi agar kontrol selalu mudah dipanggil 1 ketuk
                 if (!showHud) {
                     Box(
@@ -813,6 +900,46 @@ private fun ScreenMonitorView(
                                 )
                             }
                         }
+                        // Window Peek
+                        Box(
+                            Modifier
+                                .size(pillH)
+                                .clip(RoundedCornerShape(pillRad))
+                                .background(if (screenTarget.isWindow) Accent else Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showKb = false
+                                    showPeekSheet = true
+                                    hudTick++
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.PictureInPictureAlt,
+                                contentDescription = "Window Peek",
+                                tint = Ink,
+                                modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
+                            )
+                        }
+                        // Live Area Crop
+                        Box(
+                            Modifier
+                                .size(pillH)
+                                .clip(RoundedCornerShape(pillRad))
+                                .background(if (screenTarget.isCrop) Accent else Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    enterCropEditor(fromFullscreen = true)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.Crop,
+                                contentDescription = "Live Area Crop",
+                                tint = Ink,
+                                modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
+                            )
+                        }
                         if (scale > 1.02f) {
                             Row(
                                 Modifier
@@ -923,9 +1050,54 @@ private fun ScreenMonitorView(
                             maxLines = 1,
                         )
                     }
+                } else if (showHud && screenTarget.isActive) {
+                    Row(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .windowInsetsPadding(WindowInsets.displayCutout)
+                            .padding(12.dp)
+                            .widthIn(max = 220.dp)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Surf.copy(alpha = 0.92f))
+                            .border(1.dp, AccentTint.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (screenTarget.isWindow) showPeekSheet = true
+                                else enterCropEditor(fromFullscreen = true)
+                            }
+                            .padding(start = 10.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(AccentTint))
+                        Text(
+                            if (screenTarget.isWindow) screenTarget.title.ifBlank { screenTarget.proc } else "Crop",
+                            color = Ink,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Box(
+                            Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    Core.conn.setScreenTargetFull()
+                                    Core.toasts.tryEmit("Switched to Full Screen")
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Close, "Full Screen", tint = Ink, modifier = Modifier.size(14.dp))
+                        }
+                    }
                 }
             } else {
-                // Mode preview split: tombol Fullscreen mengambang di pojok kanan atas (V2)
+                // Mode preview split: tombol Peek, Crop & Fullscreen mengambang di pojok kanan atas (V2)
                 Row(
                     Modifier
                         .align(Alignment.TopEnd)
@@ -951,6 +1123,44 @@ private fun ScreenMonitorView(
                             Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(14.dp))
                             Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (screenTarget.isWindow) Accent else Color(0xD9121214))
+                            .border(1.dp, if (screenTarget.isWindow) AccentTint.copy(alpha = 0.6f) else Color(0x29FFFFFF), RoundedCornerShape(10.dp))
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showPeekSheet = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.PictureInPictureAlt,
+                            contentDescription = "Window Peek",
+                            tint = Ink,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (screenTarget.isCrop) Accent else Color(0xD9121214))
+                            .border(1.dp, if (screenTarget.isCrop) AccentTint.copy(alpha = 0.6f) else Color(0x29FFFFFF), RoundedCornerShape(10.dp))
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                enterCropEditor(fromFullscreen = false)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Crop,
+                            contentDescription = "Live Area Crop",
+                            tint = Ink,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                     if (showFullscreenBtn) {
                         Box(
@@ -993,9 +1203,91 @@ private fun ScreenMonitorView(
                             maxLines = 1,
                         )
                     }
+                } else if (screenTarget.isActive) {
+                    Row(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .widthIn(max = 165.dp)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xD9121214))
+                            .border(1.dp, AccentTint.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (screenTarget.isWindow) showPeekSheet = true
+                                else enterCropEditor(fromFullscreen = false)
+                            }
+                            .padding(start = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(AccentTint))
+                        Text(
+                            if (screenTarget.isWindow) screenTarget.title.ifBlank { screenTarget.proc } else "Crop",
+                            color = Ink,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Box(
+                            Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Surf2)
+                                .clickable {
+                                    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    Core.conn.setScreenTargetFull()
+                                    Core.toasts.tryEmit("Switched to Full Screen")
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Close, "Full Screen", tint = Ink, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+            }
+
+            // Banner status bila jendela yang sedang di-Peek diminimize di PC -> 1 ketuk Restore
+            if (!cropEditing && screenTarget.isWindow && screenTarget.minimized) {
+                Row(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = if (fullscreen) 20.dp else 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Surf.copy(alpha = 0.94f))
+                        .border(1.dp, Color(0x29FFFFFF), RoundedCornerShape(14.dp))
+                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Window minimized", color = Ink, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Box(
+                        Modifier
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Accent)
+                            .clickable {
+                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                Core.conn.restorePeekWindow(screenTarget.hwnd)
+                            }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Restore", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
+    }
+
+    if (showPeekSheet) {
+        WindowPeekSheet(
+            currentTarget = screenTarget,
+            onDismiss = { showPeekSheet = false },
+        )
     }
 }
 
@@ -1202,7 +1494,12 @@ private fun MainScreen() {
     var fsPortrait by remember { mutableStateOf(false) }
 
     LaunchedEffect(fullscreen) {
-        if (!fullscreen) fsPortrait = false
+        if (!fullscreen) {
+            fsPortrait = false
+            Core.screenCropEditing.value = false
+            Core.screenCropReturnToSplit.value = false
+            Core.screenCropPrevTarget.value = null
+        }
     }
     DisposableEffect(context, fullscreen) {
         val act = context.findActivity()
@@ -1235,7 +1532,7 @@ private fun MainScreen() {
     BackHandler(enabled = Core.padKb.value) {
         Core.padKb.value = false
     }
-    BackHandler(enabled = fullscreen) {
+    BackHandler(enabled = fullscreen && !Core.screenCropEditing.value) {
         Core.screenFullscreen.value = false
     }
     DisposableEffect(view, keepScreenOn) {

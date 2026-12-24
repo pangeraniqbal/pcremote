@@ -198,7 +198,7 @@ static class DriverManager
         bool hadSingleMonitor = Screen.AllScreens.Length <= 1;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/26.0 (Windows)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/26.1 (Windows)");
 
         if (installVigem && !IsViGEmInstalled())
         {

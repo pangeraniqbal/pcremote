@@ -669,11 +669,18 @@ static class Input
     /// <summary>Pindahkan kursor ke koordinat absolut [0..1] pada monitor target (0 = utama, 1 = layar eksternal) + aksi klik/drag opsional.</summary>
     public static void MoveAbs(double nx, double ny, string? action, int monitorIndex = 0)
     {
+        if (!DisplayManager.TryGetMonitor(monitorIndex, out var b, out _))
+            b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        MoveAbsInRect(b, nx, ny, action);
+    }
+
+    /// <summary>Pindahkan kursor ke koordinat absolut [0..1] dalam area persegi panjang tertentu (Full Monitor / Live Crop / Window Peek).</summary>
+    public static void MoveAbsInRect(Rectangle b, double nx, double ny, string? action)
+    {
         FlushMove();
         nx = Math.Clamp(nx, 0.0, 1.0);
         ny = Math.Clamp(ny, 0.0, 1.0);
-
-        if (!DisplayManager.TryGetMonitor(monitorIndex, out var b, out _))
+        if (b.Width < 1 || b.Height < 1)
             b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
 
         int px = b.Left + (int)Math.Round(nx * Math.Max(1, b.Width - 1));

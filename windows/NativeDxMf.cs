@@ -149,6 +149,17 @@ static class DxMf
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct D3D11_BOX
+    {
+        public uint left;
+        public uint top;
+        public uint front;
+        public uint right;
+        public uint bottom;
+        public uint back;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct DXGI_OUTDUPL_POINTER_POSITION
     {
         public int X;
@@ -354,7 +365,7 @@ static class DxMf
         /*43*/ void _RSSetState();
         /*44*/ void _RSSetViewports();
         /*45*/ void _RSSetScissorRects();
-        /*46*/ void _CopySubresourceRegion();
+        /*46*/ void CopySubresourceRegion(IntPtr pDstResource, uint DstSubresource, uint DstX, uint DstY, uint DstZ, IntPtr pSrcResource, uint SrcSubresource, ref D3D11_BOX pSrcBox);
         /*47*/ void CopyResource(IntPtr pDstResource, IntPtr pSrcResource);
     }
 

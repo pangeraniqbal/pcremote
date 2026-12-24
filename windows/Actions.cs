@@ -995,7 +995,7 @@ static class WindowControl
         return root != IntPtr.Zero ? root : fg;
     }
 
-    static void BringToFront(IntPtr target)
+    public static void BringToFront(IntPtr target)
     {
         if (target == IntPtr.Zero) return;
         if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
@@ -1116,12 +1116,109 @@ static class WindowControl
                 GetWindowThreadProcessId(h, out uint pid);
                 if (pid == 0) continue;
                 string proc = ResolveRealProcess(h, pid);
-                if (proc.Length == 0 || proc == "pcremote") continue;
+                if (proc.Length == 0 || proc is "pcremote" or "alldeck") continue;
                 if (seen.Add(proc)) res.Add(new ActiveApp(proc, title));
             }
         }
         catch { }
         return res.OrderBy(x => x.Proc, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public sealed record PeekWindowInfo(long Hwnd, string Proc, string Title, int Width, int Height, bool Minimized, bool Active);
+
+    /// <summary>
+    /// Mengambil persegi panjang jendela utuh (GetWindowRect) dan batas tampak tanpa bayangan Win11 (DWMWA_EXTENDED_FRAME_BOUNDS).
+    /// Mengembalikan false bila jendela sudah tertutup atau tidak valid.
+    /// </summary>
+    public static bool TryGetWindowCaptureRects(IntPtr hwnd, out Rectangle winRect, out Rectangle visRect, out bool minimized)
+    {
+        winRect = Rectangle.Empty;
+        visRect = Rectangle.Empty;
+        minimized = false;
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        minimized = IsIconic(hwnd);
+        if (minimized) return true;
+
+        if (!GetWindowRect(hwnd, out var wr)) return false;
+        int rawW = wr.Right - wr.Left;
+        int rawH = wr.Bottom - wr.Top;
+        if (rawW < 16 || rawH < 16) return false;
+        winRect = new Rectangle(wr.Left, wr.Top, rawW, rawH);
+
+        if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT er, Marshal.SizeOf<RECT>()) == 0 &&
+            er.Right > er.Left && er.Bottom > er.Top)
+        {
+            int l = Math.Clamp(er.Left, wr.Left, wr.Right - 1);
+            int t = Math.Clamp(er.Top, wr.Top, wr.Bottom - 1);
+            int r = Math.Clamp(er.Right, l + 1, wr.Right);
+            int b = Math.Clamp(er.Bottom, t + 1, wr.Bottom);
+            if (r - l >= 16 && b - t >= 16)
+            {
+                visRect = new Rectangle(l, t, r - l, b - t);
+                return true;
+            }
+        }
+
+        visRect = winRect;
+        return true;
+    }
+
+    /// <summary>Mendaftar semua jendela top-level yang dapat di-Peek (termasuk beberapa jendela dari aplikasi yang sama, urut Z-order).</summary>
+    public static List<PeekWindowInfo> ListPeekWindows()
+    {
+        var res = new List<PeekWindowInfo>();
+        int myPid = Environment.ProcessId;
+        IntPtr fg = ActiveRoot();
+        try
+        {
+            foreach (var h in ListWindows())
+            {
+                GetWindowThreadProcessId(h, out uint pid);
+                if (pid == 0 || pid == (uint)myPid) continue;
+                string proc = ResolveRealProcess(h, pid);
+                if (proc.Length == 0 || proc is "pcremote" or "alldeck" or "progman" or "workerw") continue;
+
+                var sb = new StringBuilder(256);
+                int len = GetWindowTextW(h, sb, sb.Capacity);
+                string title = len > 0 ? sb.ToString().Trim() : "";
+                if (title.Length == 0) continue;
+                if (proc == "explorer" && title.Equals("Program Manager", StringComparison.OrdinalIgnoreCase)) continue;
+
+                bool min = IsIconic(h);
+                int w = 0, ht = 0;
+                if (!min && TryGetWindowCaptureRects(h, out _, out var vr, out _))
+                {
+                    w = vr.Width;
+                    ht = vr.Height;
+                    if (w < 64 || ht < 64) continue;
+                }
+                res.Add(new PeekWindowInfo(h.ToInt64(), proc, title, w, ht, min, h == fg));
+            }
+        }
+        catch { }
+        return res;
+    }
+
+    public static bool TryGetWindowInfo(IntPtr hwnd, out string proc, out string title)
+    {
+        proc = "";
+        title = "";
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid != 0) proc = ResolveRealProcess(hwnd, pid);
+        var sb = new StringBuilder(256);
+        int len = GetWindowTextW(hwnd, sb, sb.Capacity);
+        if (len > 0) title = sb.ToString().Trim();
+        if (title.Length == 0) title = proc.Length > 0 ? proc : "Window";
+        return true;
+    }
+
+    public static bool RestoreWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        BringToFront(hwnd);
+        return true;
     }
 
     static IntPtr FindWindowByTarget(string target)

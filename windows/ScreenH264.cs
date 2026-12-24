@@ -27,6 +27,7 @@ sealed class H264ScreenEngine : IDisposable
     DxMf.ID3D11Texture2D? xvpInTex;
     DxMf.ID3D11Texture2D? stagingTex;
     DxMf.ID3D11Texture2D? xvpNv12Tex;
+    readonly ScreenDibSurface winDib = new();
     bool canGdiCursor;
     IntPtr hWaitTimer;
     bool highResWait;
@@ -59,13 +60,37 @@ sealed class H264ScreenEngine : IDisposable
     byte[]? encScratch;
 
     readonly int monitorIndex;
+    readonly ScreenTarget target;
+    readonly Action<Rectangle>? onInputBounds;
+    readonly Action<bool>? onMinimized;
+    readonly bool isWindow;
+    readonly bool isCrop;
+    readonly IntPtr targetHwnd;
     string targetDevName = "";
     long lastBoundsCheckTick;
-    int monLeft, monTop, srcW, srcH, outW, outH;
+    int monLeft, monTop, monW, monH, cropX, cropY, srcW, srcH, outW, outH;
+    int winVisW, winVisH;
+    long pendingResizeSince;
+    long lastWinPollTick;
+    long lastWinChangeTick;
+    ulong lastWinHash;
+    bool lastWinMinimized;
+    Rectangle lastReportedBounds;
+    public bool WindowClosed { get; private set; }
 
-    public H264ScreenEngine(int monitorIndex = 0)
+    public H264ScreenEngine(
+        int monitorIndex = 0,
+        ScreenTarget? target = null,
+        Action<Rectangle>? onInputBounds = null,
+        Action<bool>? onMinimized = null)
     {
         this.monitorIndex = monitorIndex;
+        this.target = monitorIndex == 0 && target != null ? target : ScreenTarget.Full;
+        this.onInputBounds = onInputBounds;
+        this.onMinimized = onMinimized;
+        isWindow = this.target.IsWindow;
+        isCrop = !isWindow && this.target.IsCrop;
+        targetHwnd = isWindow ? new IntPtr(this.target.Hwnd) : IntPtr.Zero;
     }
     int curBitrate = 12_000_000;
     long lastBitrateAdjustTick;
@@ -99,15 +124,45 @@ sealed class H264ScreenEngine : IDisposable
             if (DxMf.MFStartup(DxMf.MF_VERSION, DxMf.MFSTARTUP_NOSOCKET) < 0) return false;
             mfStarted = true;
 
-            if (monitorIndex > 0)
+            if (isWindow)
+            {
+                if (!WindowControl.TryGetWindowCaptureRects(targetHwnd, out _, out var vr, out bool isMin))
+                {
+                    WindowClosed = true;
+                    return false;
+                }
+                if (isMin)
+                {
+                    // Bila jendela sempat diminimize tepat saat mulai Peek, kembalikan ke normal agar segera tampil
+                    WindowControl.RestoreWindow(targetHwnd);
+                    Thread.Sleep(90);
+                    if (!WindowControl.TryGetWindowCaptureRects(targetHwnd, out _, out vr, out isMin) || isMin)
+                    {
+                        if (!Native.IsWindow(targetHwnd)) WindowClosed = true;
+                        return false;
+                    }
+                }
+                if (!InitD3D11()) return false;
+                winVisW = vr.Width;
+                winVisH = vr.Height;
+                monLeft = vr.Left;
+                monTop = vr.Top;
+                monW = Math.Clamp((vr.Width + 1) & ~1, 128, 3840);
+                monH = Math.Clamp((vr.Height + 1) & ~1, 128, 2160);
+                srcW = monW;
+                srcH = monH;
+                lastReportedBounds = vr;
+                try { onInputBounds?.Invoke(vr); } catch { }
+            }
+            else if (monitorIndex > 0)
             {
                 if (!DisplayManager.TryGetMonitor(monitorIndex, out var monB, out var devName))
                     return false;
                 targetDevName = devName;
                 monLeft = monB.Left;
                 monTop = monB.Top;
-                srcW = monB.Width;
-                srcH = monB.Height;
+                monW = monB.Width;
+                monH = monB.Height;
                 if (!InitD3D11ForSecondaryMonitor(devName))
                 {
                     if (!InitD3D11()) return false;
@@ -123,6 +178,7 @@ sealed class H264ScreenEngine : IDisposable
             if (srcW < 64 || srcH < 64) return false;
 
             if (!CreateCaptureTextures()) return false;
+            if (isWindow && !canGdiCursor) return false;
 
             // Coba Tier 1 & 2: Hardware H.264 MFT (Intel QuickSync / NVENC / AMF)
             bool ok = TryInitHardwarePipeline();
@@ -242,7 +298,7 @@ sealed class H264ScreenEngine : IDisposable
                                     monTop = desc.Top;
                                     int w = desc.Right - desc.Left;
                                     int h = desc.Bottom - desc.Top;
-                                    if (w >= 64 && h >= 64) { srcW = w; srcH = h; }
+                                    if (w >= 64 && h >= 64) { monW = w; monH = h; }
                                     return true;
                                 }
                             }
@@ -299,7 +355,7 @@ sealed class H264ScreenEngine : IDisposable
                 monTop = desc.Top;
                 int w = desc.Right - desc.Left;
                 int h = desc.Bottom - desc.Top;
-                if (w >= 64 && h >= 64) { srcW = w; srcH = h; }
+                if (w >= 64 && h >= 64) { monW = w; monH = h; }
             }
 
             devPtr = Marshal.GetIUnknownForObject(d3dDev);
@@ -353,7 +409,7 @@ sealed class H264ScreenEngine : IDisposable
                         monTop = desc.Top;
                         int w = desc.Right - desc.Left;
                         int h = desc.Bottom - desc.Top;
-                        if (w >= 64 && h >= 64) { srcW = w; srcH = h; }
+                        if (w >= 64 && h >= 64) { monW = w; monH = h; }
                         return true;
                     }
                     dup = null;
@@ -381,16 +437,43 @@ sealed class H264ScreenEngine : IDisposable
 
     void DetermineDimensions()
     {
-        if (srcW < 64 || srcH < 64)
+        if (!isWindow)
         {
-            if (DisplayManager.TryGetMonitor(monitorIndex, out var b, out _))
+            if (monW < 64 || monH < 64)
             {
-                monLeft = b.Left; monTop = b.Top; srcW = b.Width; srcH = b.Height;
+                if (DisplayManager.TryGetMonitor(monitorIndex, out var b, out _))
+                {
+                    monLeft = b.Left; monTop = b.Top; monW = b.Width; monH = b.Height;
+                }
+                else if (monitorIndex == 0)
+                {
+                    var p = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                    monLeft = p.Left; monTop = p.Top; monW = p.Width; monH = p.Height;
+                }
             }
-            else if (monitorIndex == 0)
+            if (isCrop && monW >= 128 && monH >= 128)
             {
-                var p = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-                monLeft = p.Left; monTop = p.Top; srcW = p.Width; srcH = p.Height;
+                int cw = Math.Clamp(((int)Math.Round(target.CropW * monW)) & ~1, 128, monW & ~1);
+                int ch = Math.Clamp(((int)Math.Round(target.CropH * monH)) & ~1, 128, monH & ~1);
+                int cx = Math.Clamp(((int)Math.Round(target.CropX * monW)) & ~1, 0, Math.Max(0, monW - cw));
+                int cy = Math.Clamp(((int)Math.Round(target.CropY * monH)) & ~1, 0, Math.Max(0, monH - ch));
+                cropX = cx;
+                cropY = cy;
+                srcW = cw;
+                srcH = ch;
+                var cropBounds = new Rectangle(monLeft + cx, monTop + cy, cw, ch);
+                lastReportedBounds = cropBounds;
+                try { onInputBounds?.Invoke(cropBounds); } catch { }
+            }
+            else
+            {
+                cropX = 0;
+                cropY = 0;
+                srcW = monW;
+                srcH = monH;
+                var fullBounds = new Rectangle(monLeft, monTop, monW, monH);
+                lastReportedBounds = fullBounds;
+                try { onInputBounds?.Invoke(fullBounds); } catch { }
             }
         }
         // Pastikan dimensi genap untuk NV12/H.264 dan tajam di Landscape (hingga 2400x1080 untuk layar 20:9!) maupun Portrait (1080x2400)
@@ -403,8 +486,8 @@ sealed class H264ScreenEngine : IDisposable
     static void ComputeOutputSize(int w, int h, int maxW, int maxH, out int ow, out int oh)
     {
         double scale = Math.Min(1.0, Math.Min((double)maxW / Math.Max(1, w), (double)maxH / Math.Max(1, h)));
-        ow = Math.Max(64, ((int)Math.Round(w * scale)) & ~1);
-        oh = Math.Max(64, ((int)Math.Round(h * scale)) & ~1);
+        ow = Math.Max(128, ((int)Math.Round(w * scale)) & ~1);
+        oh = Math.Max(128, ((int)Math.Round(h * scale)) & ~1);
     }
 
     bool CreateCaptureTextures()
@@ -417,23 +500,29 @@ sealed class H264ScreenEngine : IDisposable
         hasValidClean = false;
         hasValidBgra = false;
 
-        var cleanDesc = new DxMf.D3D11_TEXTURE2D_DESC
-        {
-            Width = (uint)srcW,
-            Height = (uint)srcH,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = DxMf.DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc = new DxMf.DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
-            Usage = DxMf.D3D11_USAGE_DEFAULT,
-            BindFlags = DxMf.D3D11_BIND_SHADER_RESOURCE,
-            CPUAccessFlags = 0,
-            MiscFlags = 0,
-        };
-        if (d3dDev.CreateTexture2D(ref cleanDesc, IntPtr.Zero, out cleanTex) < 0 || cleanTex == null)
-            return false;
+        int capTexW = isWindow ? srcW : monW;
+        int capTexH = isWindow ? srcH : monH;
 
-        // Tekstur input bersih khusus VideoProcessorMFT (TANPA GDI_COMPATIBLE agar tidak ditolak E_INVALIDARG di Intel Iris Xe!)
+        if (!isWindow)
+        {
+            var cleanDesc = new DxMf.D3D11_TEXTURE2D_DESC
+            {
+                Width = (uint)capTexW,
+                Height = (uint)capTexH,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = DxMf.DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc = new DxMf.DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+                Usage = DxMf.D3D11_USAGE_DEFAULT,
+                BindFlags = DxMf.D3D11_BIND_SHADER_RESOURCE,
+                CPUAccessFlags = 0,
+                MiscFlags = 0,
+            };
+            if (d3dDev.CreateTexture2D(ref cleanDesc, IntPtr.Zero, out cleanTex) < 0 || cleanTex == null)
+                return false;
+        }
+
+        // Tekstur input bersih khusus VideoProcessorMFT (ukuran srcW x srcH -> 1:1 untuk Full, Crop, maupun Window Peek!)
         var xvpDesc = new DxMf.D3D11_TEXTURE2D_DESC
         {
             Width = (uint)srcW,
@@ -452,8 +541,8 @@ sealed class H264ScreenEngine : IDisposable
 
         var bgraDesc = new DxMf.D3D11_TEXTURE2D_DESC
         {
-            Width = (uint)srcW,
-            Height = (uint)srcH,
+            Width = (uint)capTexW,
+            Height = (uint)capTexH,
             MipLevels = 1,
             ArraySize = 1,
             Format = DxMf.DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -1041,25 +1130,34 @@ sealed class H264ScreenEngine : IDisposable
     {
         fatalEncoderError = false;
         needRebuild = false;
-        if (disposed || d3dCtx == null || bgraTex == null || cleanTex == null || encMft == null)
+        if (disposed || d3dCtx == null || bgraTex == null || (!isWindow && cleanTex == null) || encMft == null)
         {
             fatalEncoderError = true;
             return false;
         }
 
-        // 1. Tangkap layar terbaru ke bgraTex (+ kursor presisi)
-        bool dirty = CaptureFrameToBgraTex(waitTimeoutMs);
+        // 1. Tangkap layar / jendela Peek terbaru ke bgraTex (+ kursor presisi)
+        bool dirty = isWindow ? CaptureWindowToBgraTex(forceIdr) : CaptureFrameToBgraTex(waitTimeoutMs);
+        if (WindowClosed)
+            return false;
         if (resolutionChanged)
         {
             needRebuild = true;
             return false;
         }
         if (!dirty && !forceIdr) return false;
-        if (!hasValidClean) return false;
-        if (!hasValidBgra)
+        if (isWindow)
         {
-            // Pastikan bgraTex selalu terisi dari cleanTex sebelum encode IDR (anti frame awal hitam)
-            CopyCleanToBgraWithCursor();
+            if (!hasValidBgra) return false;
+        }
+        else
+        {
+            if (!hasValidClean) return false;
+            if (!hasValidBgra)
+            {
+                // Pastikan bgraTex selalu terisi dari cleanTex sebelum encode IDR (anti frame awal hitam)
+                CopyCleanToBgraWithCursor();
+            }
         }
 
         // 2. Paksa IDR Keyframe seketika bila diminta klien baru / rotasi / fullscreen / recovery
@@ -1091,7 +1189,7 @@ sealed class H264ScreenEngine : IDisposable
         {
             lastBoundsCheckTick = now;
             if (!DisplayManager.TryGetMonitor(monitorIndex, out var mb, out var dn) ||
-                mb.Left != monLeft || mb.Top != monTop || mb.Width != srcW || mb.Height != srcH ||
+                mb.Left != monLeft || mb.Top != monTop || mb.Width != monW || mb.Height != monH ||
                 !string.Equals(dn, targetDevName, StringComparison.OrdinalIgnoreCase))
             {
                 resolutionChanged = true;
@@ -1103,8 +1201,8 @@ sealed class H264ScreenEngine : IDisposable
         if (dup == null && now - lastDupRetryTick >= 350)
         {
             lastDupRetryTick = now;
-            int prevW = srcW, prevH = srcH;
-            if (InitDuplication() && (srcW != prevW || srcH != prevH))
+            int prevW = monW, prevH = monH;
+            if (InitDuplication() && (monW != prevW || monH != prevH))
             {
                 resolutionChanged = true;
                 return false;
@@ -1251,7 +1349,7 @@ sealed class H264ScreenEngine : IDisposable
                 {
                     try
                     {
-                        ok = Native.BitBlt(dstDc, 0, 0, srcW, srcH, scrDc, monLeft, monTop, Native.SRCCOPY);
+                        ok = Native.BitBlt(dstDc, 0, 0, monW, monH, scrDc, monLeft, monTop, Native.SRCCOPY);
                     }
                     finally { Native.ReleaseDC(IntPtr.Zero, scrDc); }
                 }
@@ -1273,6 +1371,128 @@ sealed class H264ScreenEngine : IDisposable
             return true;
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// Menangkap jendela tunggal (Window Peek) secara anti-tertutup via DWM PrintWindow(PW_RENDERFULLCONTENT),
+    /// memangkas margin bayangan Win11, dan mendeteksi perubahan piksel 256-titik agar 0% GPU/Wi-Fi saat diam.
+    /// </summary>
+    bool CaptureWindowToBgraTex(bool forceIdr)
+    {
+        if (d3dCtx == null || bgraTex == null || !canGdiCursor) return false;
+        if (!WindowControl.TryGetWindowCaptureRects(targetHwnd, out var wr, out var vr, out bool isMin))
+        {
+            WindowClosed = true;
+            return false;
+        }
+        if (isMin != lastWinMinimized)
+        {
+            lastWinMinimized = isMin;
+            try { onMinimized?.Invoke(isMin); } catch { }
+        }
+        if (isMin) return false;
+
+        long now = Environment.TickCount64;
+        if (vr != lastReportedBounds)
+        {
+            lastReportedBounds = vr;
+            try { onInputBounds?.Invoke(vr); } catch { }
+        }
+
+        if (Math.Abs(vr.Width - winVisW) >= 4 || Math.Abs(vr.Height - winVisH) >= 4)
+        {
+            if (pendingResizeSince == 0) pendingResizeSince = now;
+            else if (now - pendingResizeSince >= 320)
+            {
+                resolutionChanged = true;
+                return false;
+            }
+        }
+        else
+        {
+            pendingResizeSince = 0;
+        }
+
+        long minGap = (now - lastWinChangeTick < 1200) ? 20 : 55;
+        if (!forceIdr && hasValidBgra && now - lastWinPollTick < minGap)
+            return false;
+        lastWinPollTick = now;
+
+        IntPtr scrDc = Native.GetDC(IntPtr.Zero);
+        if (scrDc == IntPtr.Zero) return false;
+        bool pwOk = false;
+        try
+        {
+            if (!winDib.Ensure(scrDc, wr.Width, wr.Height)) return false;
+            pwOk = Native.PrintWindow(targetHwnd, winDib.MemDc, Native.PW_RENDERFULLCONTENT);
+            if (!pwOk) pwOk = Native.PrintWindow(targetHwnd, winDib.MemDc, 0);
+        }
+        finally { Native.ReleaseDC(IntPtr.Zero, scrDc); }
+        if (!pwOk || winDib.BitsPtr == IntPtr.Zero) return false;
+
+        int offX = Math.Clamp(vr.Left - wr.Left, 0, Math.Max(0, wr.Width - 1));
+        int offY = Math.Clamp(vr.Top - wr.Top, 0, Math.Max(0, wr.Height - 1));
+        int copyW = Math.Min(srcW, Math.Min(vr.Width, wr.Width - offX));
+        int copyH = Math.Min(srcH, Math.Min(vr.Height, wr.Height - offY));
+        if (copyW < 8 || copyH < 8) return false;
+
+        ulong curHash = ScreenHelpers.GetCursorHashInside(vr.Left, vr.Top, copyW, copyH);
+        ulong pixHash = ScreenHelpers.ComputeSparseHashRect(winDib.BitsPtr, wr.Width, wr.Height, offX, offY, copyW, copyH)
+            ^ (curHash * 1099511628211UL);
+        if (!forceIdr && hasValidBgra && pixHash == lastWinHash)
+            return false;
+
+        lastWinHash = pixHash;
+        lastWinChangeTick = now;
+
+        try
+        {
+            var surf = (DxMf.IDXGISurface1)bgraTex;
+            if (surf.GetDC(true, out IntPtr dstDc) < 0 || dstDc == IntPtr.Zero) return false;
+            try
+            {
+                if (copyW < srcW || copyH < srcH)
+                    Native.BitBlt(dstDc, 0, 0, srcW, srcH, IntPtr.Zero, 0, 0, Native.BLACKNESS);
+                Native.BitBlt(dstDc, 0, 0, copyW, copyH, winDib.MemDc, offX, offY, Native.SRCCOPY);
+                ScreenHelpers.DrawCursorIfInside(dstDc, vr.Left, vr.Top, copyW, copyH);
+            }
+            finally { surf.ReleaseDC(IntPtr.Zero); }
+            hasValidBgra = true;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    void CopyBgraToTargetTex(DxMf.ID3D11Texture2D dstTex)
+    {
+        if (d3dCtx == null || bgraTex == null) return;
+        IntPtr dstPtr = DxMf.GetTexPtr(dstTex);
+        IntPtr srcPtr = DxMf.GetTexPtr(bgraTex);
+        try
+        {
+            if (isCrop)
+            {
+                var box = new DxMf.D3D11_BOX
+                {
+                    left = (uint)cropX,
+                    top = (uint)cropY,
+                    front = 0,
+                    right = (uint)(cropX + srcW),
+                    bottom = (uint)(cropY + srcH),
+                    back = 1,
+                };
+                d3dCtx.CopySubresourceRegion(dstPtr, 0, 0, 0, 0, srcPtr, 0, ref box);
+            }
+            else
+            {
+                d3dCtx.CopyResource(dstPtr, srcPtr);
+            }
+        }
+        finally
+        {
+            Marshal.Release(srcPtr);
+            Marshal.Release(dstPtr);
+        }
     }
 
     int EncodeCurrentBgra(bool forceIdr, Action<EncodedFrame> onFrame)
@@ -1325,15 +1545,8 @@ sealed class H264ScreenEngine : IDisposable
         outSampleRaw = IntPtr.Zero;
         if (xvpMft == null || d3dCtx == null || bgraTex == null || xvpInTex == null) return false;
 
-        // GPU-to-GPU blit (< 0.04 ms) ke xvpInTex (MiscFlags = 0) memakai pointer ID3D11Resource* yang benar!
-        IntPtr xvpDstPtr = DxMf.GetTexPtr(xvpInTex);
-        IntPtr bgraSrcPtr = DxMf.GetTexPtr(bgraTex);
-        try { d3dCtx.CopyResource(xvpDstPtr, bgraSrcPtr); }
-        finally
-        {
-            Marshal.Release(bgraSrcPtr);
-            Marshal.Release(xvpDstPtr);
-        }
+        // GPU-to-GPU blit (< 0.04 ms) ke xvpInTex (penuh atau sub-region Crop zero-copy!)
+        CopyBgraToTargetTex(xvpInTex);
 
         DxMf.IMFSample? tempInSample = null;
         DxMf.IMFMediaBuffer? tempInBuf = null;
@@ -1434,17 +1647,7 @@ sealed class H264ScreenEngine : IDisposable
     {
         if (d3dCtx == null || bgraTex == null || stagingTex == null) return null;
 
-        IntPtr stPtr = DxMf.GetTexPtr(stagingTex);
-        IntPtr srcPtr = DxMf.GetTexPtr(bgraTex);
-        try
-        {
-            d3dCtx.CopyResource(stPtr, srcPtr);
-        }
-        finally
-        {
-            Marshal.Release(srcPtr);
-            Marshal.Release(stPtr);
-        }
+        CopyBgraToTargetTex(stagingTex);
 
         IntPtr mapPtr = DxMf.GetTexPtr(stagingTex);
         try
@@ -1955,6 +2158,7 @@ sealed class H264ScreenEngine : IDisposable
         DxMf.SafeFinalRelease(ref xvpInTex);
         DxMf.SafeFinalRelease(ref bgraTex);
         DxMf.SafeFinalRelease(ref cleanTex);
+        winDib.Dispose();
         DxMf.SafeFinalRelease(ref dxgiMgr);
         DxMf.ClearAndFlushContext(d3dCtx);
         DxMf.SafeFinalRelease(ref d3dCtx);

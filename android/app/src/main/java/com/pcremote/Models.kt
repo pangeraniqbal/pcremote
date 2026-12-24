@@ -188,6 +188,32 @@ data class HandoffIncoming(
     val source: String = "",
 )
 
+data class PeekWindowItem(
+    val hwnd: Long,
+    val proc: String,
+    val title: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val minimized: Boolean = false,
+    val active: Boolean = false,
+)
+
+data class ScreenTargetState(
+    val kind: String = "full",   // "full" | "window" | "crop"
+    val hwnd: Long = 0L,
+    val title: String = "",
+    val proc: String = "",
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val w: Float = 1f,
+    val h: Float = 1f,
+    val minimized: Boolean = false,
+) {
+    val isWindow: Boolean get() = kind == "window" && hwnd != 0L
+    val isCrop: Boolean get() = kind == "crop" && (w < 0.99f || h < 0.99f)
+    val isActive: Boolean get() = isWindow || isCrop
+}
+
 /**
  * Profil kelancaran streaming layar & audio (v19.0):
  * - AUTO: mengukur jitter jaringan nyata & memilih profil optimal otomatis (cepat naik, lambat turun).

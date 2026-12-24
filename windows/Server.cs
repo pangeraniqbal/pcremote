@@ -117,7 +117,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "26.0";
+    public const string AppVersion = "26.1";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -181,6 +181,7 @@ sealed class RemoteServer : IDisposable
         extScreenStream.ModeChanged += OnExtScreenModeChanged;
         screenStream.IdleStopped += OnScreenIdleStopped;
         extScreenStream.IdleStopped += OnScreenIdleStopped;
+        screenStream.TargetChanged += OnScreenTargetChanged;
         MemoryTrimmer.IsBusyCheck = () => screenStream.HasClients || extScreenStream.HasClients || audioStream.IsRunning;
         audioWatcher = new AudioEndpointWatcher(
             onDefaultChanged: id => OnDefaultOutputChanged(id),
@@ -202,6 +203,23 @@ sealed class RemoteServer : IDisposable
     void OnMixerDirty() => KickMixer(80);
 
     void OnScreenIdleStopped() => MemoryTrimmer.ScheduleTrim(1500, compactLoh: true);
+
+    static object ScreenTargetMsg(ScreenTarget t, string note = "") => new
+    {
+        t = "screen.target",
+        kind = t.Kind,
+        hwnd = t.Hwnd,
+        title = t.Title,
+        proc = t.Proc,
+        x = t.CropX,
+        y = t.CropY,
+        w = t.CropW,
+        h = t.CropH,
+        minimized = t.Minimized,
+        note,
+    };
+
+    void OnScreenTargetChanged(ScreenTarget t, string note) => Broadcast(ScreenTargetMsg(t, note));
 
     void OnDefaultOutputChanged(string newDevId)
     {
@@ -1135,6 +1153,40 @@ sealed class RemoteServer : IDisposable
                     await SendAsync(c, new { t = "windows.list", items });
                 });
                 break;
+            case "peek.list":
+                _ = Task.Run(async () =>
+                {
+                    var items = WindowControl.ListPeekWindows()
+                        .Select(x => new { hwnd = x.Hwnd, proc = x.Proc, title = x.Title, w = x.Width, h = x.Height, min = x.Minimized, active = x.Active })
+                        .ToList();
+                    await SendAsync(c, new { t = "peek.list", items });
+                });
+                break;
+            case "screen.target":
+            {
+                string kind = J.Str(r, "kind") ?? "full";
+                long hwnd = r.TryGetProperty("hwnd", out var hw) && hw.ValueKind == JsonValueKind.Number ? hw.GetInt64() : 0L;
+                double cx = J.Dbl(r, "x", 0.0);
+                double cy = J.Dbl(r, "y", 0.0);
+                double cw = J.Dbl(r, "w", 1.0);
+                double ch = J.Dbl(r, "h", 1.0);
+                _ = Task.Run(async () =>
+                {
+                    var applied = screenStream.SetTarget(kind, hwnd, cx, cy, cw, ch, out var err);
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        await SendAsync(c, new { t = "err", msg = err });
+                        await SendAsync(c, ScreenTargetMsg(applied));
+                    }
+                });
+                break;
+            }
+            case "window.restore":
+            {
+                long hwnd = r.TryGetProperty("hwnd", out var hw) && hw.ValueKind == JsonValueKind.Number ? hw.GetInt64() : 0L;
+                if (hwnd != 0) _ = Task.Run(() => WindowControl.RestoreWindow(new IntPtr(hwnd)));
+                break;
+            }
             case "vol.set":
                 AudioController.QueueVolume(J.Int(r, "v"));
                 break;
@@ -1281,7 +1333,17 @@ sealed class RemoteServer : IDisposable
                 if (act == "down") Interlocked.Or(ref c.HeldBtnMask, 1);
                 else if (act == "up" || act == "click") Interlocked.And(ref c.HeldBtnMask, ~1);
                 else if (act == "rclick") Interlocked.And(ref c.HeldBtnMask, ~2);
-                Input.MoveAbs(nx, ny, act, mon);
+                if (mon == 0)
+                {
+                    screenStream.TryGetDirectTouchTarget(out var bounds, out var focusHwnd);
+                    if (focusHwnd != IntPtr.Zero && act is "click" or "dclick" or "rclick" or "mclick" or "down")
+                        WindowControl.BringToFront(focusHwnd);
+                    Input.MoveAbsInRect(bounds, nx, ny, act);
+                }
+                else
+                {
+                    Input.MoveAbs(nx, ny, act, mon);
+                }
                 break;
             }
 
@@ -1695,6 +1757,7 @@ sealed class RemoteServer : IDisposable
             var a = await Task.Run(AudioController.Snapshot);
             await SendAsync(c, AudioMsg(a));
             await SendAsync(c, new { t = "sounds", ids = Soundboard.CachedIds() });
+            await SendAsync(c, ScreenTargetMsg(screenStream.CurrentTarget));
             var m = await media.SnapshotAsync();
             c.LastArtId = m.ArtId;
             await SendAsync(c, MediaMsg(m, includeArt: true));
