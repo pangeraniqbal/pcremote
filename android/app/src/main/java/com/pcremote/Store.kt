@@ -217,7 +217,7 @@ class Store(private val ctx: Context) {
                 steps = if (st == null) emptyList() else (0 until st.length()).map { st.getJSONObject(it).toStep() },
                 folder = o.optString("folder"),
                 repeat = normRepeat(o.optInt("repeat", 1)),
-                stepDelayMs = o.optInt("stepDelayMs", 100).coerceIn(0, 2000),
+                stepDelayMs = o.optInt("stepDelayMs", 100).coerceIn(0, 20000),
             )
         }
 
@@ -228,7 +228,7 @@ class Store(private val ctx: Context) {
                 .put("name", it.name)
                 .put("folder", it.folder)
                 .put("repeat", normRepeat(it.repeat))
-                .put("stepDelayMs", it.stepDelayMs.coerceIn(0, 2000))
+                .put("stepDelayMs", it.stepDelayMs.coerceIn(0, 20000))
                 .put("steps", JSONArray(it.steps.map { s -> s.toJson() }))
         }).toString()
 
@@ -575,7 +575,7 @@ class Store(private val ctx: Context) {
                         steps = steps,
                         folder = x.optString("folder"),
                         repeat = normRepeat(x.optInt("repeat", 1)),
-                        stepDelayMs = x.optInt("stepDelayMs", 100).coerceIn(0, 2000),
+                        stepDelayMs = x.optInt("stepDelayMs", 100).coerceIn(0, 20000),
                     )
                 }
             }

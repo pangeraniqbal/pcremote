@@ -503,10 +503,28 @@ private fun MacroEditorScreen(
         s <= 0 -> 1
         else -> (s + 1).coerceIn(2, 51)
     }
+    // Konversi slider Step Delay (0..20 = 0..1000 ms per 50 ms; 21..96 = 1.25..20 s per 250 ms)
+    fun stepDelayToSlider(ms: Int): Int {
+        val c = ms.coerceIn(0, 20000)
+        return if (c <= 1000) ((c + 25) / 50).coerceIn(0, 20)
+        else (20 + (c - 1000 + 125) / 250).coerceIn(21, 96)
+    }
+    fun sliderToStepDelay(pos: Int): Int {
+        val p = pos.coerceIn(0, 96)
+        return if (p <= 20) p * 50 else 1000 + (p - 20) * 250
+    }
+    fun formatStepDelay(ms: Int): String = when {
+        ms <= 0 -> "0 ms"
+        ms < 1000 -> "$ms ms"
+        ms % 1000 == 0 -> "${ms / 1000} s"
+        ms % 100 == 0 -> "${"%.1f".format(java.util.Locale.US, ms / 1000.0)} s"
+        else -> "${"%.2f".format(java.util.Locale.US, ms / 1000.0)} s"
+    }
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var folder by remember { mutableStateOf(initial?.folder ?: "") }
     var repeatSlider by remember { mutableIntStateOf(repeatToSlider(initial?.repeat ?: 1)) }
-    var stepDelayMs by remember { mutableIntStateOf(initial?.stepDelayMs ?: 100) }
+    var stepDelayMs by remember { mutableIntStateOf((initial?.stepDelayMs ?: 100).coerceIn(0, 20000)) }
+    var stepDelaySlider by remember { mutableIntStateOf(stepDelayToSlider(initial?.stepDelayMs ?: 100)) }
     val steps = remember {
         mutableStateListOf<EditStep>().also { l ->
             initial?.steps?.forEach { l.add(EditStep(step = it)) }
@@ -594,7 +612,7 @@ private fun MacroEditorScreen(
             steps = clean,
             folder = folder.trim(),
             repeat = cleanRep,
-            stepDelayMs = stepDelayMs.coerceIn(0, 2000),
+            stepDelayMs = stepDelayMs.coerceIn(0, 20000),
         )
     }
 
@@ -649,13 +667,30 @@ private fun MacroEditorScreen(
                 InsetDivider(startInset = 14.dp)
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    V2SectionLabel("Step Delay")
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0, 50, 100, 150, 300).forEach { d ->
-                            Pill(if (d == 0) "0 ms" else "${d}ms", stepDelayMs == d, compact = true, unselectedBg = Surf2) { stepDelayMs = d }
-                        }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        V2SectionLabel("Step Delay", Modifier.weight(1f))
+                        Text(
+                            formatStepDelay(stepDelayMs),
+                            color = if (stepDelayMs > 0) Ink else Muted,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    CleanSlider(
+                        value = stepDelaySlider.toFloat(),
+                        onValueChange = {
+                            val p = kotlin.math.round(it).toInt().coerceIn(0, 96)
+                            stepDelaySlider = p
+                            stepDelayMs = sliderToStepDelay(p)
+                        },
+                        valueRange = 0f..96f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("0 ms", color = Muted, fontSize = 11.sp)
+                        Text("20 s", color = Muted, fontSize = 11.sp)
                     }
                 }
             }

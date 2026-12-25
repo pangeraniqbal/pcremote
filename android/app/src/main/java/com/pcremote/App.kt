@@ -1101,7 +1101,7 @@ private fun ScreenMonitorView(
                     }
                 }
             } else {
-                // Mode preview split: tombol Peek, Crop & Fullscreen mengambang di pojok kanan atas (V2)
+                // Mode preview split: hanya Reset Zoom (saat zoom aktif) & Fullscreen; Peek & Crop tampil di mode Fullscreen
                 Row(
                     Modifier
                         .align(Alignment.TopEnd)
@@ -1127,44 +1127,6 @@ private fun ScreenMonitorView(
                             Icon(Icons.Default.Refresh, "Reset zoom", tint = Ink, modifier = Modifier.size(14.dp))
                             Text("${"%.1f".format(scale)}×", color = Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
-                    }
-                    Box(
-                        Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (screenTarget.isWindow) Accent else Color(0xD9121214))
-                            .border(1.dp, if (screenTarget.isWindow) AccentTint.copy(alpha = 0.6f) else Color(0x29FFFFFF), RoundedCornerShape(10.dp))
-                            .clickable {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showPeekSheet = true
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Default.PictureInPictureAlt,
-                            contentDescription = "Window Peek",
-                            tint = Ink,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (screenTarget.isCrop) Accent else Color(0xD9121214))
-                            .border(1.dp, if (screenTarget.isCrop) AccentTint.copy(alpha = 0.6f) else Color(0x29FFFFFF), RoundedCornerShape(10.dp))
-                            .clickable {
-                                hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                enterCropEditor(fromFullscreen = false)
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Default.Crop,
-                            contentDescription = "Live Area Crop",
-                            tint = Ink,
-                            modifier = Modifier.size(16.dp),
-                        )
                     }
                     if (showFullscreenBtn) {
                         Box(

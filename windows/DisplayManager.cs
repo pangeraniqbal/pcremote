@@ -38,6 +38,23 @@ static class DisplayManager
 
     const uint CDS_UPDATEREGISTRY = 0x00000001;
     const uint CDS_NORESET = 0x10000000;
+    const uint MONITORINFOF_PRIMARY = 0x00000001;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEXW
+    {
+        public int cbSize;
+        public Native.RECT rcMonitor;
+        public Native.RECT rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
+    sealed record LiveMonitor(string DeviceName, Rectangle Bounds, bool IsPrimary);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct DEVMODEW
@@ -113,24 +130,64 @@ static class DisplayManager
         catch { return false; }
     }
 
-    public static Screen? GetSecondaryScreen()
+    static List<LiveMonitor> EnumerateMonitorsLive()
     {
-        var all = Screen.AllScreens;
-        if (all.Length < 2) return null;
-        return all.FirstOrDefault(s => !s.Primary) ?? all[1];
+        var list = new List<LiveMonitor>(4);
+        try
+        {
+            Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (hMon, _, _, _) =>
+            {
+                var mi = new MONITORINFOEXW { cbSize = Marshal.SizeOf<MONITORINFOEXW>() };
+                if (GetMonitorInfoW(hMon, ref mi))
+                {
+                    var r = mi.rcMonitor;
+                    var b = new Rectangle(r.Left, r.Top, Math.Max(0, r.Right - r.Left), Math.Max(0, r.Bottom - r.Top));
+                    if (b.Width >= 64 && b.Height >= 64)
+                    {
+                        list.Add(new LiveMonitor(
+                            mi.szDevice ?? "",
+                            b,
+                            (mi.dwFlags & MONITORINFOF_PRIMARY) != 0));
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        return list;
     }
 
-    /// <summary>Ambil kotak virtual desktop & DeviceName untuk monitorIndex (0 = Utama, 1 = Monitor ke-2).</summary>
+    static LiveMonitor? GetPrimaryMonitorLive()
+    {
+        var all = EnumerateMonitorsLive();
+        return all.FirstOrDefault(m => m.IsPrimary) ?? all.FirstOrDefault();
+    }
+
+    static LiveMonitor? GetSecondaryMonitorLive()
+    {
+        var all = EnumerateMonitorsLive();
+        if (all.Count < 2) return null;
+        return all.FirstOrDefault(m => !m.IsPrimary) ?? all[1];
+    }
+
+    /// <summary>Ambil kotak virtual desktop &amp; DeviceName real-time (bebas cache WinForms Screen.AllScreens) untuk monitorIndex (0 = Utama, 1 = Monitor ke-2).</summary>
     public static bool TryGetMonitor(int monitorIndex, out Rectangle bounds, out string deviceName)
     {
         if (monitorIndex <= 0)
         {
-            var p = Screen.PrimaryScreen;
-            bounds = p?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-            deviceName = p?.DeviceName ?? @"\\.\DISPLAY1";
+            var p = GetPrimaryMonitorLive();
+            if (p != null)
+            {
+                bounds = p.Bounds;
+                deviceName = p.DeviceName;
+                return true;
+            }
+            var ps = Screen.PrimaryScreen;
+            bounds = ps?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+            deviceName = ps?.DeviceName ?? @"\\.\DISPLAY1";
             return true;
         }
-        var sec = GetSecondaryScreen();
+        var sec = GetSecondaryMonitorLive();
         if (sec != null)
         {
             bounds = sec.Bounds;
@@ -146,7 +203,8 @@ static class DisplayManager
     {
         lock (Gate)
         {
-            var sec = GetSecondaryScreen();
+            var all = EnumerateMonitorsLive();
+            var sec = all.Count >= 2 ? (all.FirstOrDefault(m => !m.IsPrimary) ?? all[1]) : null;
             int w = sec?.Bounds.Width ?? curW;
             int h = sec?.Bounds.Height ?? curH;
             return new ExtDisplaySnap(
@@ -157,7 +215,7 @@ static class DisplayManager
                 Portrait: h > w,
                 ExtendedByUs: extendedByUs,
                 VddInstalled: DriverManager.IsVddInstalled(),
-                MonitorCount: Screen.AllScreens.Length);
+                MonitorCount: Math.Max(1, all.Count));
         }
     }
 
@@ -167,32 +225,32 @@ static class DisplayManager
         lock (Gate)
         {
             bool vddOk = DriverManager.IsVddInstalled();
-            var sec = GetSecondaryScreen();
+            var sec = GetSecondaryMonitorLive();
 
             if (sec == null)
             {
                 if (!ApplyExtend())
                 {
                     return new ExtDisplaySnap(
-                        false, 0, 0, side, portrait, false, vddOk, Screen.AllScreens.Length,
+                        false, 0, 0, side, portrait, false, vddOk, Math.Max(1, EnumerateMonitorsLive().Count),
                         vddOk
                             ? "Failed to enable external display on Windows."
-                            : "Virtual Display driver is not installed. Click 'Gamepad & Display Drivers' in AllDeck Windows.");
+                            : "Virtual Display driver is not installed. Click 'Extra Drivers' in AllDeck Windows.");
                 }
                 // Tunggu Windows menyelesaikan transisi topologi Extend (maks ~2.8 detik)
                 for (int i = 0; i < 24; i++)
                 {
                     Thread.Sleep(120);
-                    sec = GetSecondaryScreen();
+                    sec = GetSecondaryMonitorLive();
                     if (sec != null) break;
                 }
                 if (sec == null)
                 {
                     return new ExtDisplaySnap(
-                        false, 0, 0, side, portrait, false, vddOk, Screen.AllScreens.Length,
+                        false, 0, 0, side, portrait, false, vddOk, Math.Max(1, EnumerateMonitorsLive().Count),
                         vddOk
-                            ? "Virtual display is not responding. Try reinstalling the driver in AllDeck Windows."
-                            : "No second monitor found. Install the Virtual Display Driver in AllDeck Windows.");
+                            ? "Virtual display is not responding. Try reinstalling Extra Drivers in AllDeck Windows."
+                            : "No second monitor found. Install Extra Drivers in AllDeck Windows.");
                 }
                 extendedByUs = true;
             }
@@ -205,15 +263,15 @@ static class DisplayManager
             active = true;
             ApplySettingsLocked(sec.DeviceName, width, height, side, portrait);
 
-            // Baca ulang dimensi aktual monitor ke-2 setelah penerapan
-            var updated = GetSecondaryScreen();
-            int aw = updated?.Bounds.Width ?? Math.Max(640, width);
-            int ah = updated?.Bounds.Height ?? Math.Max(480, height);
+            // Baca ulang dimensi aktual monitor ke-2 langsung dari OS (tanpa cache WinForms!)
+            var updated = GetSecondaryMonitorLive();
+            int aw = updated?.Bounds.Width ?? Math.Max(640, portrait ? Math.Min(width, height) : Math.Max(width, height));
+            int ah = updated?.Bounds.Height ?? Math.Max(480, portrait ? Math.Max(width, height) : Math.Min(width, height));
             curW = aw;
             curH = ah;
             curPortrait = ah > aw;
             curSide = NormalizeSide(side);
-            return new ExtDisplaySnap(true, aw, ah, curSide, curPortrait, extendedByUs, vddOk, Screen.AllScreens.Length);
+            return new ExtDisplaySnap(true, aw, ah, curSide, curPortrait, extendedByUs, vddOk, Math.Max(1, EnumerateMonitorsLive().Count));
         }
     }
 
@@ -221,21 +279,21 @@ static class DisplayManager
     {
         lock (Gate)
         {
-            var sec = GetSecondaryScreen();
+            var sec = GetSecondaryMonitorLive();
             if (sec == null) return Activate(width, height, side, portrait);
             ApplySettingsLocked(sec.DeviceName, width, height, side, portrait);
-            var updated = GetSecondaryScreen();
-            int aw = updated?.Bounds.Width ?? Math.Max(640, width);
-            int ah = updated?.Bounds.Height ?? Math.Max(480, height);
+            var updated = GetSecondaryMonitorLive();
+            int aw = updated?.Bounds.Width ?? Math.Max(640, portrait ? Math.Min(width, height) : Math.Max(width, height));
+            int ah = updated?.Bounds.Height ?? Math.Max(480, portrait ? Math.Max(width, height) : Math.Min(width, height));
             curW = aw;
             curH = ah;
             curPortrait = ah > aw;
             curSide = NormalizeSide(side);
-            return new ExtDisplaySnap(true, aw, ah, curSide, curPortrait, extendedByUs, DriverManager.IsVddInstalled(), Screen.AllScreens.Length);
+            return new ExtDisplaySnap(true, aw, ah, curSide, curPortrait, extendedByUs, DriverManager.IsVddInstalled(), Math.Max(1, EnumerateMonitorsLive().Count));
         }
     }
 
-    /// <summary>Keluar dari Mode Layar Eksternal: matikan monitor virtual bila dibuka oleh kita agar 0% idle GPU & jendela kembali ke laptop.</summary>
+    /// <summary>Keluar dari Mode Layar Eksternal: matikan monitor virtual bila dibuka oleh kita agar 0% idle GPU &amp; jendela kembali ke laptop.</summary>
     public static ExtDisplaySnap Deactivate()
     {
         lock (Gate)
@@ -248,7 +306,7 @@ static class DisplayManager
                 ApplyInternalOnly();
                 Thread.Sleep(250);
             }
-            return new ExtDisplaySnap(false, 0, 0, curSide, false, false, DriverManager.IsVddInstalled(), Screen.AllScreens.Length);
+            return new ExtDisplaySnap(false, 0, 0, curSide, false, false, DriverManager.IsVddInstalled(), Math.Max(1, EnumerateMonitorsLive().Count));
         }
     }
 
@@ -260,79 +318,106 @@ static class DisplayManager
         _ => "right",
     };
 
+    static bool TryApplyMode(string devName, Rectangle pri, int longSide, int shortSide, int hz, string side, bool portrait)
+    {
+        var dm = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+        if (!EnumDisplaySettingsW(devName, ENUM_CURRENT_SETTINGS, ref dm)) return false;
+
+        uint targetW = portrait ? (uint)shortSide : (uint)longSide;
+        uint targetH = portrait ? (uint)longSide : (uint)shortSide;
+        uint orient = portrait ? DMDO_90 : DMDO_DEFAULT;
+
+        int posX, posY;
+        switch (side)
+        {
+            case "left":
+                posX = pri.Left - (int)targetW;
+                posY = pri.Top + (pri.Height - (int)targetH) / 2;
+                break;
+            case "top":
+                posX = pri.Left + (pri.Width - (int)targetW) / 2;
+                posY = pri.Top - (int)targetH;
+                break;
+            case "bottom":
+                posX = pri.Left + (pri.Width - (int)targetW) / 2;
+                posY = pri.Bottom;
+                break;
+            default: // right
+                posX = pri.Right;
+                posY = pri.Top + (pri.Height - (int)targetH) / 2;
+                break;
+        }
+
+        dm.dmPelsWidth = targetW;
+        dm.dmPelsHeight = targetH;
+        dm.dmDisplayOrientation = orient;
+        dm.dmDisplayFixedOutput = 0;
+        dm.dmPositionX = posX;
+        dm.dmPositionY = posY;
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION | DM_POSITION;
+        if (hz > 0)
+        {
+            dm.dmDisplayFrequency = (uint)hz;
+            dm.dmFields |= DM_DISPLAYFREQUENCY;
+        }
+
+        int r = ChangeDisplaySettingsExW(devName, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
+        if (r != 0 && hz > 0)
+        {
+            // Coba lagi tanpa memaksa refresh rate bila driver membatasi Hz pada mode Portrait
+            dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION | DM_POSITION;
+            r = ChangeDisplaySettingsExW(devName, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
+        }
+        if (r == 0)
+        {
+            int commit = ChangeDisplaySettingsExW(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+            if (commit == 0)
+            {
+                Thread.Sleep(260);
+                return true;
+            }
+        }
+        return false;
+    }
+
     static void ApplySettingsLocked(string devName, int reqW, int reqH, string? side, bool portrait)
     {
         try
         {
-            var dm = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
-            if (!EnumDisplaySettingsW(devName, ENUM_CURRENT_SETTINGS, ref dm)) return;
+            var pri = GetPrimaryMonitorLive()?.Bounds ?? Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+            string s = NormalizeSide(side);
 
-            // Dimensi landscape yang diminta (w >= h), lalu cari mode terdekat yang didukung monitor/VDD
             int wantLong = Math.Max(640, Math.Max(reqW, reqH));
             int wantShort = Math.Max(480, Math.Min(reqW, reqH));
             var (bestW, bestH, bestHz) = FindClosestMode(devName, wantLong, wantShort);
 
-            uint targetW = portrait ? (uint)bestH : (uint)bestW;
-            uint targetH = portrait ? (uint)bestW : (uint)bestH;
-            uint orient = portrait ? DMDO_90 : DMDO_DEFAULT;
+            if (TryApplyMode(devName, pri, bestW, bestH, bestHz, s, portrait)) return;
 
-            var pri = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-            string s = NormalizeSide(side);
-            int posX, posY;
-            switch (s)
+            // Jika driver menolak resolusi pilihan pada mode Portrait, coba resolusi standar yang paling dekat & stabil!
+            if (portrait)
             {
-                case "left":
-                    posX = pri.Left - (int)targetW;
-                    posY = pri.Top + (pri.Height - (int)targetH) / 2;
-                    break;
-                case "top":
-                    posX = pri.Left + (pri.Width - (int)targetW) / 2;
-                    posY = pri.Top - (int)targetH;
-                    break;
-                case "bottom":
-                    posX = pri.Left + (pri.Width - (int)targetW) / 2;
-                    posY = pri.Bottom;
-                    break;
-                default: // right
-                    posX = pri.Right;
-                    posY = pri.Top + (pri.Height - (int)targetH) / 2;
-                    break;
-            }
-
-            dm.dmPelsWidth = targetW;
-            dm.dmPelsHeight = targetH;
-            dm.dmDisplayOrientation = orient;
-            dm.dmPositionX = posX;
-            dm.dmPositionY = posY;
-            dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION | DM_POSITION;
-            if (bestHz > 0)
-            {
-                dm.dmDisplayFrequency = (uint)bestHz;
-                dm.dmFields |= DM_DISPLAYFREQUENCY;
-            }
-
-            int r = ChangeDisplaySettingsExW(devName, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
-            if (r == 0)
-            {
-                ChangeDisplaySettingsExW(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
-                Thread.Sleep(220);
-            }
-            else
-            {
-                // Cadangan: hanya atur posisi bila driver menolak ganti resolusi/rotasi
-                var dm2 = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
-                if (EnumDisplaySettingsW(devName, ENUM_CURRENT_SETTINGS, ref dm2))
+                (int W, int H)[] fallbacks = { (1800, 810), (1920, 1080), (1600, 720), (1280, 720) };
+                foreach (var (fw, fh) in fallbacks)
                 {
-                    int cw = (int)dm2.dmPelsWidth;
-                    int ch = (int)dm2.dmPelsHeight;
-                    dm2.dmPositionX = s == "left" ? pri.Left - cw : s == "right" ? pri.Right : pri.Left + (pri.Width - cw) / 2;
-                    dm2.dmPositionY = s == "top" ? pri.Top - ch : s == "bottom" ? pri.Bottom : pri.Top + (pri.Height - ch) / 2;
-                    dm2.dmFields = DM_POSITION;
-                    if (ChangeDisplaySettingsExW(devName, ref dm2, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero) == 0)
-                    {
-                        ChangeDisplaySettingsExW(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
-                        Thread.Sleep(150);
-                    }
+                    var (cw, ch, chz) = FindClosestMode(devName, fw, fh);
+                    if (cw == bestW && ch == bestH) continue;
+                    if (TryApplyMode(devName, pri, cw, ch, chz, s, portrait: true)) return;
+                }
+            }
+
+            // Cadangan terakhir: hanya atur posisi bila driver menolak ganti resolusi/rotasi
+            var dm2 = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+            if (EnumDisplaySettingsW(devName, ENUM_CURRENT_SETTINGS, ref dm2))
+            {
+                int cw = (int)dm2.dmPelsWidth;
+                int ch = (int)dm2.dmPelsHeight;
+                dm2.dmPositionX = s == "left" ? pri.Left - cw : s == "right" ? pri.Right : pri.Left + (pri.Width - cw) / 2;
+                dm2.dmPositionY = s == "top" ? pri.Top - ch : s == "bottom" ? pri.Bottom : pri.Top + (pri.Height - ch) / 2;
+                dm2.dmFields = DM_POSITION;
+                if (ChangeDisplaySettingsExW(devName, ref dm2, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero) == 0)
+                {
+                    ChangeDisplaySettingsExW(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+                    Thread.Sleep(160);
                 }
             }
         }

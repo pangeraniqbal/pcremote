@@ -121,6 +121,7 @@ class ConnectionManager(
     val mixer = MutableStateFlow<List<MixerItem>>(emptyList())
     val audioOutputs = MutableStateFlow<List<AudioOutputItem>>(emptyList())
     val openWindows = MutableStateFlow<List<OpenWindowItem>>(emptyList())
+    val liveWindows = MutableStateFlow<List<LiveWindowItem>>(emptyList())
     val peekWindows = MutableStateFlow<List<PeekWindowItem>>(emptyList())
     val screenTarget = MutableStateFlow(ScreenTargetState())
     val cursorPos = MutableSharedFlow<Pair<Int, Int>>(extraBufferCapacity = 4)
@@ -162,6 +163,7 @@ class ConnectionManager(
     fun attachScreenSurface(surface: Surface) = screenClient.attachSurface(surface)
     fun detachScreenSurface(surface: Surface) = screenClient.detachSurface(surface)
     private val pcSounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val liveIconCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val pendingSoundSaves = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val pendingSnaps = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<SnapResponse>>()
     private val pendingHandoffSends = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<HandoffSendResponse>>()
@@ -679,6 +681,8 @@ class ConnectionManager(
             gamepadKeepAlive.value = false
             gamepadStatus.value = GamepadStatus()
             extDisplay.value = ExtDisplayInfo()
+            liveWindows.value = emptyList()
+            liveIconCache.clear()
             AudioStreamService.stop(ctx)
             stop()
             store.clearSaved()
@@ -744,6 +748,8 @@ class ConnectionManager(
             gamepadKeepAlive.value = false
             gamepadStatus.value = GamepadStatus()
             extDisplay.value = ExtDisplayInfo()
+            liveWindows.value = emptyList()
+            liveIconCache.clear()
             AudioStreamService.stop(ctx)
             send("unpair")
             delay(200)
@@ -815,9 +821,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.3 on PC")
+                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.4 on PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.3 for crisp H.264")
+                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.4 for crisp H.264")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1225,6 +1231,27 @@ class ConnectionManager(
                 OpenWindowItem(
                     proc = it.optString("proc"),
                     title = it.optString("title"),
+                )
+            }
+            "live.windows" -> liveWindows.value = list(o.optJSONArray("items")) {
+                val proc = it.optString("proc")
+                val iconKey = it.optString("iconKey").ifBlank { proc }
+                val rawIcon = it.optString("icon")
+                val resolvedIcon = if (rawIcon.isNotBlank()) {
+                    if (liveIconCache.size > 160) liveIconCache.clear()
+                    liveIconCache[iconKey] = rawIcon
+                    rawIcon
+                } else {
+                    liveIconCache[iconKey].orEmpty()
+                }
+                LiveWindowItem(
+                    hwnd = it.optLong("hwnd", 0L),
+                    proc = proc,
+                    title = it.optString("title"),
+                    iconKey = iconKey,
+                    icon = resolvedIcon,
+                    minimized = it.optBoolean("min"),
+                    active = it.optBoolean("active"),
                 )
             }
             "peek.list" -> peekWindows.value = list(o.optJSONArray("items")) {
@@ -2040,6 +2067,39 @@ class ConnectionManager(
 
     fun watchMixer(on: Boolean) = send("mixer.watch") { put("on", on) }
 
+    fun watchLiveWindows(on: Boolean) = send("live.watch") { put("on", on) }
+
+    fun focusWindow(hwnd: Long) {
+        if (hwnd == 0L) return
+        liveWindows.value = liveWindows.value.map {
+            if (it.hwnd == hwnd) it.copy(active = true, minimized = false) else it.copy(active = false)
+        }
+        send("win.focus") { put("hwnd", hwnd) }
+    }
+
+    fun windowAction(hwnd: Long, act: String) {
+        if (hwnd == 0L) return
+        when (act) {
+            "focus" -> {
+                liveWindows.value = liveWindows.value.map {
+                    if (it.hwnd == hwnd) it.copy(active = true, minimized = false) else it.copy(active = false)
+                }
+            }
+            "min" -> {
+                liveWindows.value = liveWindows.value.map {
+                    if (it.hwnd == hwnd) it.copy(active = false, minimized = true) else it
+                }
+            }
+            "close" -> {
+                liveWindows.value = liveWindows.value.filterNot { it.hwnd == hwnd }
+            }
+        }
+        send("win.act") {
+            put("hwnd", hwnd)
+            put("act", act)
+        }
+    }
+
     fun setBrightness(v: Int) {
         val x = v.coerceIn(0, 100)
         sys.value = sys.value.copy(brightness = x)
@@ -2171,7 +2231,7 @@ class ConnectionManager(
                 put("name", m.name)
                 put("steps", JSONArray(flatSteps.map { it.toJson() }))
                 put("repeat", m.repeat)
-                put("stepDelay", m.stepDelayMs.coerceIn(0, 2000))
+                put("stepDelay", m.stepDelayMs.coerceIn(0, 20000))
             }
         } else {
             scope.launch(Dispatchers.IO) {
@@ -2183,7 +2243,7 @@ class ConnectionManager(
                     put("name", m.name)
                     put("steps", JSONArray(flatSteps.map { it.toJson() }))
                     put("repeat", m.repeat)
-                    put("stepDelay", m.stepDelayMs.coerceIn(0, 2000))
+                    put("stepDelay", m.stepDelayMs.coerceIn(0, 20000))
                 }
             }
         }
@@ -2225,7 +2285,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(20_000L) { waiter.await() }
         if (res == null) {
             pendingSnaps.remove(reqId)
-            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.3 is running on Windows")
+            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.4 is running on Windows")
         }
         return res
     }
@@ -2249,7 +2309,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(8000L) { waiter.await() }
         if (res == null) {
             pendingHandoffSends.remove(reqId)
-            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.3)")
+            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.4)")
         }
         return res
     }

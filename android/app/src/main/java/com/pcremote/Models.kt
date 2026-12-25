@@ -42,6 +42,16 @@ data class OpenWindowItem(
     val title: String = "",
 )
 
+data class LiveWindowItem(
+    val hwnd: Long,
+    val proc: String,
+    val title: String,
+    val iconKey: String = "",
+    val icon: String = "",
+    val minimized: Boolean = false,
+    val active: Boolean = false,
+)
+
 data class AudioInfo(val vol: Int = 0, val muted: Boolean = false, val mic: String = "none")
 data class SysInfo(
     val wifi: String = "",
@@ -82,7 +92,7 @@ data class Macro(
     val steps: List<Step>,
     val folder: String = "",
     val repeat: Int = 1,                    // 0 = loop terus (∞) sampai Stop, 1..99 = jumlah pengulangan
-    val stepDelayMs: Int = 100,             // jeda antar-langkah (0..2000 ms)
+    val stepDelayMs: Int = 100,             // jeda antar-langkah (0..20000 ms)
 )
 data class MacroProgress(
     val running: Boolean = false,

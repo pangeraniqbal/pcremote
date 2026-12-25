@@ -216,11 +216,18 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
         }
     }
 
-    val aspect = remember(isH264, videoSize, frame?.width, frame?.height, portrait) {
+    val aspect = remember(isH264, videoSize, frame?.width, frame?.height, portrait, extInfo.width, extInfo.height) {
         val w = if (isH264) videoSize.first else (frame?.width ?: 0)
         val h = if (isH264) videoSize.second else (frame?.height ?: 0)
-        if (w > 0 && h > 0) (w.toFloat() / h.toFloat()).coerceIn(0.35f, 3.0f)
-        else if (portrait) 9f / 20f else 20f / 9f
+        val frameMatchesOrient = w > 0 && h > 0 && ((portrait && h > w) || (!portrait && w >= h))
+        when {
+            frameMatchesOrient -> (w.toFloat() / h.toFloat()).coerceIn(0.35f, 3.0f)
+            extInfo.width > 0 && extInfo.height > 0 && ((portrait && extInfo.height > extInfo.width) || (!portrait && extInfo.width >= extInfo.height)) ->
+                (extInfo.width.toFloat() / extInfo.height.toFloat()).coerceIn(0.35f, 3.0f)
+            w > 0 && h > 0 -> (w.toFloat() / h.toFloat()).coerceIn(0.35f, 3.0f)
+            portrait -> 9f / 20f
+            else -> 20f / 9f
+        }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {

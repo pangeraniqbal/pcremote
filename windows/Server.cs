@@ -104,6 +104,10 @@ sealed class Client
     public volatile bool AudioUdpEverOk;
     public volatile bool MixerWatch;
     public volatile bool MixerNeedsInitial;
+    public volatile bool LiveWatch;
+    public volatile bool LiveNeedsInitial;
+    public readonly object LiveIconsGate = new();
+    public readonly HashSet<string> SentLiveIcons = new(StringComparer.OrdinalIgnoreCase);
     public IPEndPoint? AudioUdpEp;
     public long AudioUdpLastSeen;
     public uint AudioSeq;
@@ -118,7 +122,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "26.3";
+    public const string AppVersion = "26.4";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -1283,7 +1287,50 @@ sealed class RemoteServer : IDisposable
             case "window.restore":
             {
                 long hwnd = r.TryGetProperty("hwnd", out var hw) && hw.ValueKind == JsonValueKind.Number ? hw.GetInt64() : 0L;
-                if (hwnd != 0) _ = Task.Run(() => WindowControl.RestoreWindow(new IntPtr(hwnd)));
+                if (hwnd != 0) _ = Task.Run(() => { WindowControl.RestoreWindow(new IntPtr(hwnd)); Kick(80); });
+                break;
+            }
+            case "live.watch":
+            {
+                bool on = J.Bool(r, "on");
+                c.LiveWatch = on;
+                if (on)
+                {
+                    lock (c.LiveIconsGate) c.SentLiveIcons.Clear();
+                    c.LiveNeedsInitial = true;
+                    Kick();
+                }
+                else
+                {
+                    c.LiveNeedsInitial = false;
+                }
+                break;
+            }
+            case "win.focus":
+            {
+                long hwnd = r.TryGetProperty("hwnd", out var hw) && hw.ValueKind == JsonValueKind.Number ? hw.GetInt64() : 0L;
+                if (hwnd != 0) _ = Task.Run(() => { WindowControl.RestoreWindow(new IntPtr(hwnd)); Kick(80); Kick(260); });
+                break;
+            }
+            case "win.act":
+            {
+                long hwnd = r.TryGetProperty("hwnd", out var hw) && hw.ValueKind == JsonValueKind.Number ? hw.GetInt64() : 0L;
+                string act = (J.Str(r, "act") ?? "focus").ToLowerInvariant();
+                if (hwnd != 0)
+                {
+                    _ = Task.Run(() =>
+                    {
+                        var ptr = new IntPtr(hwnd);
+                        switch (act)
+                        {
+                            case "min": WindowControl.MinimizeWindow(ptr); break;
+                            case "close": WindowControl.CloseWindow(ptr); break;
+                            default: WindowControl.RestoreWindow(ptr); break;
+                        }
+                        Kick(120);
+                        Kick(420);
+                    });
+                }
                 break;
             }
             case "vol.set":
@@ -1806,6 +1853,43 @@ sealed class RemoteServer : IDisposable
         timerAction = s.TimerAction, timerSec = s.TimerSec,
     };
     static object ActiveMsg(ActiveApp a) => new { t = "active", proc = a.Proc, title = a.Title };
+
+    static string LiveFingerprint(List<WindowControl.LiveWindowInfo> list)
+    {
+        var sb = new StringBuilder(list.Count * 40);
+        foreach (var x in list)
+        {
+            sb.Append(x.Hwnd).Append('|')
+              .Append(x.Active ? '1' : '0')
+              .Append(x.Minimized ? '1' : '0').Append('|')
+              .Append(x.Proc).Append('|')
+              .Append(x.Title).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    static object LiveWindowsMsgForClient(Client c, List<WindowControl.LiveWindowInfo> list)
+    {
+        var items = new List<object>(list.Count);
+        lock (c.LiveIconsGate)
+        {
+            foreach (var x in list)
+            {
+                bool sendIcon = x.Icon.Length > 0 && c.SentLiveIcons.Add(x.IconKey);
+                items.Add(new
+                {
+                    hwnd = x.Hwnd,
+                    proc = x.Proc,
+                    title = x.Title,
+                    iconKey = x.IconKey,
+                    icon = sendIcon ? x.Icon : "",
+                    min = x.Minimized,
+                    active = x.Active,
+                });
+            }
+        }
+        return new { t = "live.windows", items };
+    }
     static object MacroMsg(MacroState s) => new
     {
         t = "macro.state", running = s.Running, id = s.Id, name = s.Name,
@@ -1979,6 +2063,7 @@ sealed class RemoteServer : IDisposable
         AudioSnap? lastA = null;
         ActiveApp? lastAct = null;
         SysSnap? lastSys = null;
+        string lastLiveFp = "";
         long lastSysCheckAt = 0;
         long lastSysSentAt = 0;
         bool hadAuthed = false;
@@ -1988,8 +2073,10 @@ sealed class RemoteServer : IDisposable
         {
             try
             {
+                bool anyLiveWait = clients.Values.Any(x => x.Authed && x.LiveWatch);
+                int waitMs = Input.HasHeldButtons ? 400 : (anyLiveWait ? 600 : 1000);
                 using var d = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                await Task.WhenAny(Task.Delay(Input.HasHeldButtons ? 400 : 1000, d.Token), wake.WaitAsync(d.Token));
+                await Task.WhenAny(Task.Delay(waitMs, d.Token), wake.WaitAsync(d.Token));
                 d.Cancel();
             }
             catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
@@ -1999,7 +2086,7 @@ sealed class RemoteServer : IDisposable
                 long now = Environment.TickCount64;
                 foreach (var c in clients.Values)
                 {
-                    if (now - Volatile.Read(ref c.LastWsSeen) > ((c.Authed || c.IsScreen || c.IsAudio) ? 35000 : 10000))
+                    if (now - Volatile.Read(ref c.LastWsSeen) > ((c.Authed || c.IsScreen || c.IsAudio || c.IsWebcam) ? 35000 : 10000))
                     {
                         Kill(c);
                     }
@@ -2028,7 +2115,7 @@ sealed class RemoteServer : IDisposable
                         DisplayManager.Deactivate();
                         Raise();
                     }
-                    lastM = null; lastA = null; lastAct = null; lastSys = null;
+                    lastM = null; lastA = null; lastAct = null; lastSys = null; lastLiveFp = "";
                     if (hadAuthed)
                     {
                         hadAuthed = false;
@@ -2053,6 +2140,31 @@ sealed class RemoteServer : IDisposable
 
                 var act = WindowControl.GetActiveApp();
                 if (act != lastAct) { lastAct = act; Broadcast(ActiveMsg(act)); }
+
+                // Real-time daftar aplikasi terbuka (kategori Live di Launcher Apps Android) — nol beban saat tidak ditonton
+                if (clients.Values.Any(x => x.Authed && x.LiveWatch))
+                {
+                    bool needInit = clients.Values.Any(x => x.Authed && x.LiveWatch && x.LiveNeedsInitial);
+                    var liveList = await Task.Run(WindowControl.ListLiveWindows);
+                    string fp = LiveFingerprint(liveList);
+                    bool changed = fp != lastLiveFp;
+                    if (changed) lastLiveFp = fp;
+                    if (changed || needInit)
+                    {
+                        foreach (var cl in clients.Values)
+                        {
+                            if (cl.Authed && cl.LiveWatch && (changed || cl.LiveNeedsInitial))
+                            {
+                                cl.LiveNeedsInitial = false;
+                                _ = SendAsync(cl, LiveWindowsMsgForClient(cl, liveList));
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    lastLiveFp = "";
+                }
 
                 var m = await media.SnapshotAsync();
                 var a = await Task.Run(AudioController.Snapshot);

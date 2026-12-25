@@ -146,23 +146,19 @@ static class Launcher
     static readonly Dictionary<string, string> IconCache = new();
     static Guid ImageFactoryGuid = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
 
-    static string ExtractIconBase64(string id)
+    internal static string ExtractPathIconBase64(string filePath)
     {
-        if (IconCache.TryGetValue(id, out var cached)) return cached;
-        string b64 = "";
+        if (string.IsNullOrWhiteSpace(filePath)) return "";
         IShellItemImageFactory? factory = null;
         IntPtr hbmp = IntPtr.Zero;
         try
         {
-            string parsePath = (File.Exists(id) || Directory.Exists(id)) ? id : @"shell:AppsFolder\" + id;
-            int hr = SHCreateItemFromParsingName(parsePath, IntPtr.Zero, ref ImageFactoryGuid, out factory);
+            int hr = SHCreateItemFromParsingName(filePath, IntPtr.Zero, ref ImageFactoryGuid, out factory);
             if (hr == 0 && factory != null)
             {
                 // 0x4 = SIIGBF_ICONONLY
                 if (factory.GetImage(new SIZE { cx = 44, cy = 44 }, 0x4, out hbmp) == 0 && hbmp != IntPtr.Zero)
-                {
-                    b64 = HBitmapToPngBase64(hbmp);
-                }
+                    return HBitmapToPngBase64(hbmp);
             }
         }
         catch { }
@@ -171,11 +167,19 @@ static class Launcher
             if (hbmp != IntPtr.Zero) DeleteObject(hbmp);
             if (factory != null && Marshal.IsComObject(factory)) Marshal.ReleaseComObject(factory);
         }
+        return "";
+    }
+
+    static string ExtractIconBase64(string id)
+    {
+        if (IconCache.TryGetValue(id, out var cached)) return cached;
+        string parsePath = (File.Exists(id) || Directory.Exists(id)) ? id : @"shell:AppsFolder\" + id;
+        string b64 = ExtractPathIconBase64(parsePath);
         if (IconCache.Count < 400) IconCache[id] = b64;
         return b64;
     }
 
-    static string HBitmapToPngBase64(IntPtr hbmp)
+    internal static string HBitmapToPngBase64(IntPtr hbmp)
     {
         try
         {
@@ -217,6 +221,7 @@ static class Launcher
             cachedAt = DateTime.MinValue;
             IconCache.Clear();
         }
+        WindowControl.TrimLiveIconCache();
     }
 
     /// <summary>Daftar semua aplikasi (desktop + Store) seperti di menu Start, via shell:AppsFolder beserta ikon asli.</summary>
@@ -520,7 +525,7 @@ sealed class MacroRunner
         // repeat == 0 berarti Loop terus (∞) sampai Stop; 1..99 untuk jumlah ulang spesifik
         bool infinite = repeat == 0;
         int totalLoops = infinite ? 0 : Math.Clamp(repeat, 1, 99);
-        int interDelay = Math.Clamp(stepDelayMs, 0, 2000);
+        int interDelay = Math.Clamp(stepDelayMs, 0, 20000);
 
         var local = new CancellationTokenSource();
         var prev = Interlocked.Exchange(ref cts, local);
@@ -920,8 +925,16 @@ static class WindowControl
         "sihost", "ctfmon", "runtimebroker", "searchhost", "shellexperiencehost",
     };
 
-    static string ResolveRealProcess(IntPtr hwnd, uint pid)
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> LiveIconCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public static void TrimLiveIconCache() => LiveIconCache.Clear();
+
+    static string ResolveRealProcess(IntPtr hwnd, uint pid) => ResolveRealProcess(hwnd, pid, out _);
+
+    static string ResolveRealProcess(IntPtr hwnd, uint pid, out uint realPid)
     {
+        realPid = pid;
         string proc = "";
         try
         {
@@ -951,12 +964,97 @@ static class WindowControl
                 {
                     using var cp = Process.GetProcessById((int)realChildPid);
                     string childProc = (cp.ProcessName ?? "").ToLowerInvariant();
-                    if (childProc.Length > 0) return childProc;
+                    if (childProc.Length > 0)
+                    {
+                        realPid = realChildPid;
+                        return childProc;
+                    }
                 }
                 catch { }
             }
         }
         return proc;
+    }
+
+    static string TryGetProcessExePath(uint pid)
+    {
+        if (pid == 0) return "";
+        IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero) return "";
+        try
+        {
+            var sb = new StringBuilder(512);
+            uint size = (uint)sb.Capacity;
+            if (QueryFullProcessImageNameW(hProc, 0, sb, ref size) && size > 0)
+                return sb.ToString();
+        }
+        catch { }
+        finally { CloseHandle(hProc); }
+        return "";
+    }
+
+    static string HIconToPngBase64(IntPtr hIcon)
+    {
+        if (hIcon == IntPtr.Zero) return "";
+        try
+        {
+            using var ico = Icon.FromHandle(hIcon);
+            using var bmp = ico.ToBitmap();
+            if (bmp.Width <= 0 || bmp.Height <= 0) return "";
+            using var ms = new MemoryStream();
+            bmp.Save(ms, ImageFormat.Png);
+            return Convert.ToBase64String(ms.ToArray());
+        }
+        catch { return ""; }
+    }
+
+    static string ExtractLiveIconBase64(IntPtr hwnd, string exePath, string cacheKey)
+    {
+        if (LiveIconCache.TryGetValue(cacheKey, out var cached)) return cached;
+
+        string b64 = "";
+        // Tier 1: Shell image factory pada file .exe (ikon HD 44x44 Win11 paling tajam)
+        if (exePath.Length > 0 && File.Exists(exePath))
+            b64 = Launcher.ExtractPathIconBase64(exePath);
+
+        // Tier 2: WM_GETICON / GCLP_HICON dengan timeout 70 ms (aman dari aplikasi hang & mendukung UWP/Electron)
+        if (b64.Length == 0 && hwnd != IntPtr.Zero)
+        {
+            IntPtr hIcon = IntPtr.Zero;
+            if (SendMessageTimeoutW(hwnd, WM_GETICON, (IntPtr)ICON_BIG, IntPtr.Zero, SMTO_ABORTIFHUNG | SMTO_BLOCK, 70, out var r1) != IntPtr.Zero && r1 != IntPtr.Zero)
+                hIcon = r1;
+            else if (SendMessageTimeoutW(hwnd, WM_GETICON, (IntPtr)ICON_SMALL2, IntPtr.Zero, SMTO_ABORTIFHUNG | SMTO_BLOCK, 70, out var r2) != IntPtr.Zero && r2 != IntPtr.Zero)
+                hIcon = r2;
+            else if (SendMessageTimeoutW(hwnd, WM_GETICON, (IntPtr)ICON_SMALL, IntPtr.Zero, SMTO_ABORTIFHUNG | SMTO_BLOCK, 70, out var r3) != IntPtr.Zero && r3 != IntPtr.Zero)
+                hIcon = r3;
+            else
+            {
+                hIcon = GetClassLongPtrW(hwnd, GCLP_HICON);
+                if (hIcon == IntPtr.Zero) hIcon = GetClassLongPtrW(hwnd, GCLP_HICONSM);
+            }
+            if (hIcon != IntPtr.Zero) b64 = HIconToPngBase64(hIcon);
+        }
+
+        // Tier 3: ExtractAssociatedIcon fallback
+        if (b64.Length == 0 && exePath.Length > 0 && File.Exists(exePath))
+        {
+            try
+            {
+                using var ico = Icon.ExtractAssociatedIcon(exePath);
+                if (ico != null)
+                {
+                    using var bmp = ico.ToBitmap();
+                    using var ms = new MemoryStream();
+                    bmp.Save(ms, ImageFormat.Png);
+                    b64 = Convert.ToBase64String(ms.ToArray());
+                }
+            }
+            catch { }
+        }
+
+        if (LiveIconCache.Count >= 160) LiveIconCache.Clear();
+        LiveIconCache[cacheKey] = b64;
+        return b64;
     }
 
     static bool IsAltTabWindow(IntPtr h, IntPtr shell)
@@ -1125,6 +1223,41 @@ static class WindowControl
     }
 
     public sealed record PeekWindowInfo(long Hwnd, string Proc, string Title, int Width, int Height, bool Minimized, bool Active);
+    public sealed record LiveWindowInfo(long Hwnd, string Proc, string Title, string IconKey, string Icon, bool Minimized, bool Active);
+
+    /// <summary>Mendaftar semua jendela aplikasi aktif secara real-time (urut Z-order Alt+Tab + ikon asli ter-cache) untuk Launcher kategori Live.</summary>
+    public static List<LiveWindowInfo> ListLiveWindows()
+    {
+        var res = new List<LiveWindowInfo>();
+        int myPid = Environment.ProcessId;
+        IntPtr fg = ActiveRoot();
+        try
+        {
+            foreach (var h in ListWindows())
+            {
+                GetWindowThreadProcessId(h, out uint pid);
+                if (pid == 0 || pid == (uint)myPid) continue;
+                string proc = ResolveRealProcess(h, pid, out uint realPid);
+                if (proc.Length == 0 || proc is "pcremote" or "alldeck" or "progman" or "workerw") continue;
+
+                var sb = new StringBuilder(256);
+                int len = GetWindowTextW(h, sb, sb.Capacity);
+                string title = len > 0 ? sb.ToString().Trim() : "";
+                if (title.Length == 0) continue;
+                if (proc == "explorer" && title.Equals("Program Manager", StringComparison.OrdinalIgnoreCase)) continue;
+
+                string exePath = TryGetProcessExePath(realPid);
+                string iconKey = exePath.Length > 0
+                    ? exePath.ToLowerInvariant()
+                    : (proc == "applicationframehost" ? $"{proc}:{title.ToLowerInvariant()}" : proc);
+                string icon = ExtractLiveIconBase64(h, exePath, iconKey);
+                res.Add(new LiveWindowInfo(h.ToInt64(), proc, title, iconKey, icon, IsIconic(h), h == fg));
+                if (res.Count >= 48) break;
+            }
+        }
+        catch { }
+        return res;
+    }
 
     /// <summary>
     /// Mengambil persegi panjang jendela utuh (GetWindowRect) dan batas tampak tanpa bayangan Win11 (DWMWA_EXTENDED_FRAME_BOUNDS).
@@ -1219,6 +1352,18 @@ static class WindowControl
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
         BringToFront(hwnd);
         return true;
+    }
+
+    public static bool MinimizeWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        return ShowWindow(hwnd, SW_MINIMIZE);
+    }
+
+    public static bool CloseWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        return PostMessageW(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
     }
 
     static IntPtr FindWindowByTarget(string target)

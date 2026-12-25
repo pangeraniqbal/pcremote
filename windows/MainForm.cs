@@ -354,7 +354,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v26.3", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v26.4", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -706,7 +706,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "AllDeck v26.3";
+        tray.Text = "AllDeck v26.4";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -929,7 +929,7 @@ sealed class MainForm : Form
             ? "●  Connected · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Ready, waiting for phone";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "AllDeck — Connected" : "AllDeck v26.3";
+        tray.Text = hasConn ? "AllDeck — Connected" : "AllDeck v26.4";
         trayStatusItem.Text = hasConn ? "●  Connected · " + string.Join(", ", names) : "●  Ready";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 

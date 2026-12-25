@@ -50,12 +50,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
@@ -65,6 +69,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +83,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -110,6 +116,7 @@ import kotlin.math.roundToInt
 
 private const val PAGE_COLS = 3
 private const val PAGE_ROWS = 3
+private const val LIVE_FOLDER_KEY = "__LIVE__"
 private val APP_QUICK_FOLDERS = listOf("Work", "Coding", "Design", "Media", "Gaming")
 
 private val iconBmpCache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
@@ -204,6 +211,7 @@ private fun <T> PagedLauncherGrid(
     rows: Int = PAGE_ROWS,
     gap: Dp = 10.dp,
     tileRadius: Dp = 20.dp,
+    showAddTile: Boolean = true,
     onTap: (T) -> Unit,
     onLongTap: (T) -> Unit,
     onAddClick: () -> Unit,
@@ -222,7 +230,7 @@ private fun <T> PagedLauncherGrid(
     val safeRows = rows.coerceIn(1, PAGE_ROWS)
     val pageSize = safeCols * safeRows
     val shown = if (draggingKey != null) working else items
-    val totalSlots = if (reordering) shown.size else shown.size + 1
+    val totalSlots = if (reordering || !showAddTile) shown.size else shown.size + 1
     val pageCount = maxOf(1, (totalSlots + pageSize - 1) / pageSize)
 
     val latestItems = rememberUpdatedState(items)
@@ -412,7 +420,7 @@ private fun <T> PagedLauncherGrid(
                                         tileContent(item, false)
                                     }
                                 }
-                            } else if (!reordering && idx == shown.size) {
+                            } else if (!reordering && showAddTile && idx == shown.size) {
                                 // Ubin "+ Tambah" di akhir daftar (Figma V2: border #3A3A3CD9, aksen biru #4DA3FF)
                                 val (addInt, addScale) = rememberPressInteraction(0.95f)
                                 Column(
@@ -624,6 +632,7 @@ fun AppsPage() {
     val apps = appsState.orEmpty()
     val macros = macrosState.orEmpty()
     val pcApps by Core.conn.pcApps.collectAsStateWithLifecycle()
+    val liveWindows by Core.conn.liveWindows.collectAsStateWithLifecycle()
     val connState by Core.conn.state.collectAsStateWithLifecycle()
     val drivers by Core.conn.drivers.collectAsStateWithLifecycle()
     val soundToMic by Core.conn.soundToMic.collectAsStateWithLifecycle()
@@ -635,6 +644,7 @@ fun AppsPage() {
     var appMenu by remember { mutableStateOf<AppItem?>(null) }
     var appFolderEdit by remember { mutableStateOf<AppItem?>(null) }
     var macroMenu by remember { mutableStateOf<Macro?>(null) }
+    var liveMenu by remember { mutableStateOf<LiveWindowItem?>(null) }
     var appReordering by remember { mutableStateOf(false) }
     var macroReordering by remember { mutableStateOf(false) }
     var curAppFolder by rememberSaveable { mutableStateOf("") }
@@ -673,13 +683,29 @@ fun AppsPage() {
         macros.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
     }
     LaunchedEffect(appsState != null, appFolders) {
-        if (appsState != null && curAppFolder.isNotEmpty() && curAppFolder !in appFolders) curAppFolder = ""
+        if (appsState != null && curAppFolder.isNotEmpty() && curAppFolder != LIVE_FOLDER_KEY && curAppFolder !in appFolders) curAppFolder = ""
     }
     LaunchedEffect(macrosState != null, macroFolders) {
         if (macrosState != null && curMacroFolder.isNotEmpty() && curMacroFolder !in macroFolders) curMacroFolder = ""
     }
+    val isAppsTab = activeTab == 0
+    val isLiveView = isAppsTab && curAppFolder == LIVE_FOLDER_KEY
+
+    // Aktifkan stream real-time daftar aplikasi terbuka PC hanya saat kategori Live sedang dilihat
+    DisposableEffect(isLiveView, connState) {
+        if (isLiveView && connState is Conn.Online) {
+            Core.conn.watchLiveWindows(true)
+        }
+        onDispose {
+            if (isLiveView && Core.conn.state.value is Conn.Online) {
+                Core.conn.watchLiveWindows(false)
+            }
+        }
+    }
+
     val visibleApps = remember(apps, curAppFolder) {
-        if (curAppFolder.isEmpty()) apps else apps.filter { it.folder.trim().equals(curAppFolder, ignoreCase = true) }
+        if (curAppFolder.isEmpty() || curAppFolder == LIVE_FOLDER_KEY) apps
+        else apps.filter { it.folder.trim().equals(curAppFolder, ignoreCase = true) }
     }
     val visibleMacros = remember(macros, curMacroFolder) {
         if (curMacroFolder.isEmpty()) macros else macros.filter { it.folder.trim().equals(curMacroFolder, ignoreCase = true) }
@@ -697,9 +723,15 @@ fun AppsPage() {
     val appSlots = if (appReordering) visibleApps.size else visibleApps.size + 1
     val macroSlots = if (macroReordering) visibleMacros.size else visibleMacros.size + 1
     val appPageCount = maxOf(1, (appSlots + pageSize - 1) / pageSize)
+    val livePageCount = maxOf(1, (liveWindows.size + pageSize - 1) / pageSize)
     val macroPageCount = maxOf(1, (macroSlots + pageSize - 1) / pageSize)
     val appPager = rememberPagerState(initialPage = 0, pageCount = { appPageCount })
+    val livePager = rememberPagerState(initialPage = 0, pageCount = { livePageCount })
     val macroPager = rememberPagerState(initialPage = 0, pageCount = { macroPageCount })
+
+    LaunchedEffect(isLiveView) {
+        if (isLiveView && livePager.currentPage != 0) livePager.scrollToPage(0)
+    }
 
     var prevAppsFolder by remember { mutableStateOf(curAppFolder) }
     var prevAppsCount by remember { mutableIntStateOf(-1) }
@@ -747,7 +779,6 @@ fun AppsPage() {
         }
     }
 
-    val isAppsTab = activeTab == 0
     val curReordering = if (isAppsTab) appReordering else macroReordering
     val curFolders = if (isAppsTab) appFolders else macroFolders
     val curFolder = if (isAppsTab) curAppFolder else curMacroFolder
@@ -795,9 +826,20 @@ fun AppsPage() {
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (curFolders.isNotEmpty() || wide) {
+                    if (isAppsTab || curFolders.isNotEmpty() || wide) {
                         Pill("All", curFolder.isEmpty(), compact = compact) {
                             if (isAppsTab) curAppFolder = "" else curMacroFolder = ""
+                        }
+                        if (isAppsTab) {
+                            LiveFilterPill(
+                                selected = curAppFolder == LIVE_FOLDER_KEY,
+                                online = connState is Conn.Online,
+                                compact = compact,
+                                onClick = {
+                                    appReordering = false
+                                    curAppFolder = LIVE_FOLDER_KEY
+                                },
+                            )
                         }
                         curFolders.forEach { f ->
                             Pill(f, curFolder.equals(f, ignoreCase = true), compact = compact) {
@@ -884,7 +926,7 @@ fun AppsPage() {
                 fontSize = if (narrow) 13.sp else 14.5.sp,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (curReordering || curFolders.isNotEmpty() || showToMicPill) {
+            if (curReordering || isAppsTab || curFolders.isNotEmpty() || showToMicPill) {
                 filterRow(Modifier.fillMaxWidth())
             }
         }
@@ -897,46 +939,113 @@ fun AppsPage() {
         ) { appsSelected ->
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp)) {
                 if (appsSelected) {
-                    PagedLauncherGrid(
-                        items = visibleApps,
-                        keyOf = { it.id },
-                        pagerState = appPager,
-                        reordering = appReordering,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        cols = gridCols,
-                        rows = gridRows,
-                        gap = gap,
-                        tileRadius = tileRadius,
-                        onTap = { a ->
-                            if (Core.conn.state.value !is Conn.Online) {
-                                Core.toasts.tryEmit("Not connected to PC")
-                            } else {
-                                Core.conn.launch(a.id)
-                                Core.toasts.tryEmit("Opening ${a.name} on PC…")
-                            }
-                        },
-                        onLongTap = { a -> appMenu = a },
-                        onAddClick = { picker = true },
-                        onReorder = { reorderedVisible ->
-                            Core.scope.launch {
-                                if (curAppFolder.isEmpty()) {
-                                    Core.store.setApps(reorderedVisible)
-                                } else {
-                                    var k = 0
-                                    val merged = apps.map { existing ->
-                                        if (existing.folder.trim().equals(curAppFolder, ignoreCase = true) && k < reorderedVisible.size) {
-                                            reorderedVisible[k++]
-                                        } else existing
-                                    }
-                                    Core.store.setApps(merged)
+                    if (curAppFolder == LIVE_FOLDER_KEY) {
+                        if (liveWindows.isEmpty()) {
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(tileRadius))
+                                    .background(Surf)
+                                    .padding(16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.DesktopWindows,
+                                        contentDescription = null,
+                                        tint = Muted,
+                                        modifier = Modifier.size(if (compact) 26.dp else 32.dp),
+                                    )
+                                    Text(
+                                        if (connState is Conn.Online) "No open windows on PC" else "Not connected to PC",
+                                        color = Muted,
+                                        fontSize = if (compact) 12.5.sp else 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                    )
                                 }
                             }
-                        },
-                    ) { app, isGhost ->
-                        AppGridTile(app = app, wide = wide, compact = compact || narrow, ghost = isGhost)
-                    }
-                    if (appPageCount > 1) {
-                        PageDots(appPageCount, appPager.currentPage, Modifier.fillMaxWidth())
+                        } else {
+                            PagedLauncherGrid(
+                                items = liveWindows,
+                                keyOf = { it.hwnd.toString() },
+                                pagerState = livePager,
+                                reordering = false,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                cols = gridCols,
+                                rows = gridRows,
+                                gap = gap,
+                                tileRadius = tileRadius,
+                                showAddTile = false,
+                                onTap = { w ->
+                                    if (Core.conn.state.value !is Conn.Online) {
+                                        Core.toasts.tryEmit("Not connected to PC")
+                                    } else {
+                                        Core.conn.focusWindow(w.hwnd)
+                                        Core.toasts.tryEmit("Switched to ${friendlyLiveAppName(w.proc)}")
+                                    }
+                                },
+                                onLongTap = { w -> liveMenu = w },
+                                onAddClick = {},
+                                onReorder = {},
+                            ) { w, _ ->
+                                LiveWindowTile(
+                                    window = w,
+                                    wide = wide,
+                                    compact = compact || narrow,
+                                    tileRadius = tileRadius,
+                                )
+                            }
+                            if (livePageCount > 1) {
+                                PageDots(livePageCount, livePager.currentPage, Modifier.fillMaxWidth())
+                            }
+                        }
+                    } else {
+                        PagedLauncherGrid(
+                            items = visibleApps,
+                            keyOf = { it.id },
+                            pagerState = appPager,
+                            reordering = appReordering,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            cols = gridCols,
+                            rows = gridRows,
+                            gap = gap,
+                            tileRadius = tileRadius,
+                            onTap = { a ->
+                                if (Core.conn.state.value !is Conn.Online) {
+                                    Core.toasts.tryEmit("Not connected to PC")
+                                } else {
+                                    Core.conn.launch(a.id)
+                                    Core.toasts.tryEmit("Opening ${a.name} on PC…")
+                                }
+                            },
+                            onLongTap = { a -> appMenu = a },
+                            onAddClick = { picker = true },
+                            onReorder = { reorderedVisible ->
+                                Core.scope.launch {
+                                    if (curAppFolder.isEmpty()) {
+                                        Core.store.setApps(reorderedVisible)
+                                    } else {
+                                        var k = 0
+                                        val merged = apps.map { existing ->
+                                            if (existing.folder.trim().equals(curAppFolder, ignoreCase = true) && k < reorderedVisible.size) {
+                                                reorderedVisible[k++]
+                                            } else existing
+                                        }
+                                        Core.store.setApps(merged)
+                                    }
+                                }
+                            },
+                        ) { app, isGhost ->
+                            AppGridTile(app = app, wide = wide, compact = compact || narrow, ghost = isGhost)
+                        }
+                        if (appPageCount > 1) {
+                            PageDots(appPageCount, appPager.currentPage, Modifier.fillMaxWidth())
+                        }
                     }
                 } else {
                     PagedLauncherGrid(
@@ -1016,10 +1125,34 @@ fun AppsPage() {
         AppPickerDialog(
             selected = apps.map { it.id }.toSet(),
             onPick = { a ->
-                val target = if (curAppFolder.isNotEmpty()) a.copy(folder = curAppFolder) else a
+                val target = if (curAppFolder.isNotEmpty() && curAppFolder != LIVE_FOLDER_KEY) a.copy(folder = curAppFolder) else a
                 Core.scope.launch { Core.store.toggleApp(target) }
             },
             onDismiss = { picker = false },
+        )
+    }
+
+    liveMenu?.let { w ->
+        val appLabel = friendlyLiveAppName(w.proc)
+        LiveWindowActionSheet(
+            window = w,
+            appLabel = appLabel,
+            onFocus = {
+                liveMenu = null
+                Core.conn.windowAction(w.hwnd, "focus")
+                Core.toasts.tryEmit("Switched to $appLabel")
+            },
+            onMinimize = {
+                liveMenu = null
+                Core.conn.windowAction(w.hwnd, "min")
+                Core.toasts.tryEmit("Minimized $appLabel")
+            },
+            onClose = {
+                liveMenu = null
+                Core.conn.windowAction(w.hwnd, "close")
+                Core.toasts.tryEmit("Closed $appLabel")
+            },
+            onDismiss = { liveMenu = null },
         )
     }
 
@@ -1226,6 +1359,311 @@ private fun AppFolderSheet(
                 ) {
                     Text("Save", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveFilterPill(
+    selected: Boolean,
+    online: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit,
+) {
+    val (interaction, scale) = rememberPressInteraction(0.94f)
+    val bg by animateColorAsState(if (selected) Accent else Surf, tween(160), label = "livePillBg")
+    val fg by animateColorAsState(if (selected) Ink else ChipText, tween(160), label = "livePillFg")
+    val dotColor by animateColorAsState(
+        when {
+            !online -> Muted
+            selected -> Ink
+            else -> Good
+        },
+        tween(180),
+        label = "livePillDot",
+    )
+    Row(
+        Modifier
+            .scaleLayer(scale)
+            .height(if (compact) 32.dp else 38.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
+            .padding(horizontal = if (compact) 12.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+        Text(
+            "Live",
+            color = fg,
+            fontSize = if (compact) 12.sp else 13.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+private fun friendlyLiveAppName(proc: String): String {
+    val p = proc.trim().lowercase().removeSuffix(".exe")
+    return when (p) {
+        "chrome" -> "Chrome"
+        "msedge" -> "Edge"
+        "brave" -> "Brave"
+        "firefox" -> "Firefox"
+        "opera" -> "Opera"
+        "vivaldi" -> "Vivaldi"
+        "code" -> "VS Code"
+        "cursor" -> "Cursor"
+        "antigravity" -> "Antigravity"
+        "devenv" -> "Visual Studio"
+        "idea64" -> "IntelliJ"
+        "studio64" -> "Android Studio"
+        "explorer" -> "File Explorer"
+        "windowsterminal", "wt" -> "Terminal"
+        "cmd" -> "Command Prompt"
+        "powershell", "pwsh" -> "PowerShell"
+        "discord" -> "Discord"
+        "spotify" -> "Spotify"
+        "whatsapp", "whatsapp.root" -> "WhatsApp"
+        "telegram" -> "Telegram"
+        "slack" -> "Slack"
+        "ms-teams", "teams" -> "Teams"
+        "zoom" -> "Zoom"
+        "vlc" -> "VLC"
+        "obs64", "obs32" -> "OBS Studio"
+        "photoshop" -> "Photoshop"
+        "illustrator" -> "Illustrator"
+        "afterfx" -> "After Effects"
+        "adobe premiere pro" -> "Premiere Pro"
+        "figma" -> "Figma"
+        "blender" -> "Blender"
+        "capcut" -> "CapCut"
+        "notepad" -> "Notepad"
+        "notepad++" -> "Notepad++"
+        "winword" -> "Word"
+        "excel" -> "Excel"
+        "powerpnt" -> "PowerPoint"
+        "onenote" -> "OneNote"
+        "outlook", "olk" -> "Outlook"
+        "steam", "steamwebhelper" -> "Steam"
+        "robloxplayerbeta" -> "Roblox"
+        "systemsettings" -> "Settings"
+        "calculatorapp" -> "Calculator"
+        "photos" -> "Photos"
+        "microsoft.media.player" -> "Media Player"
+        "applicationframehost" -> "App"
+        else -> p.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }.ifBlank { "Window" }
+    }
+}
+
+private fun cleanLiveSubtitle(title: String, appName: String, minimized: Boolean): String {
+    val raw = title.trim()
+    val stripped = listOf(
+        " - Google Chrome",
+        " - Microsoft\u200B Edge",
+        " - Microsoft Edge",
+        " - Brave",
+        " — Mozilla Firefox",
+        " - Mozilla Firefox",
+        " - Visual Studio Code",
+        " - $appName",
+        " — $appName",
+    ).fold(raw) { acc, suffix ->
+        if (acc.endsWith(suffix, ignoreCase = true) && acc.length > suffix.length + 1) {
+            acc.dropLast(suffix.length).trim()
+        } else acc
+    }
+    return when {
+        minimized && stripped.isNotBlank() && !stripped.equals(appName, ignoreCase = true) -> "Min · $stripped"
+        minimized -> "Minimized"
+        stripped.equals(appName, ignoreCase = true) -> "Open"
+        stripped.isNotBlank() -> stripped
+        else -> "Open"
+    }
+}
+
+@Composable
+private fun LiveAppIconBadge(iconB64: String, label: String, size: Dp, fontSize: TextUnit, dimmed: Boolean) {
+    val cached = remember(iconB64) { if (iconB64.isBlank()) null else iconBmpCache[iconB64] }
+    val bmp by produceState(initialValue = cached, key1 = iconB64) {
+        if (iconB64.isBlank()) {
+            value = null
+        } else if (value == null) {
+            value = withContext(Dispatchers.Default) { decodeAppIcon(iconB64) }
+        }
+    }
+    val rad = if (size <= 38.dp) 10.dp else 13.dp
+    val img = bmp
+    val alphaMod = if (dimmed) Modifier.alpha(0.58f) else Modifier
+    if (img != null) {
+        Image(
+            bitmap = img,
+            contentDescription = label,
+            modifier = alphaMod.size(size).clip(RoundedCornerShape(rad)),
+            contentScale = ContentScale.Fit,
+        )
+    } else {
+        Box(
+            alphaMod.size(size).clip(RoundedCornerShape(rad)).background(Surf2),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?",
+                color = Ink,
+                fontSize = fontSize,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveWindowTile(
+    window: LiveWindowItem,
+    wide: Boolean,
+    compact: Boolean,
+    tileRadius: Dp = 20.dp,
+) {
+    val appName = remember(window.proc) { friendlyLiveAppName(window.proc) }
+    val sub = remember(window.title, appName, window.minimized) {
+        cleanLiveSubtitle(window.title, appName, window.minimized)
+    }
+    val bg by animateColorAsState(if (window.active) PlayingCardBg else Surf, tween(170), label = "liveTileBg")
+    val tileShape = RoundedCornerShape(tileRadius)
+    val baseMod = Modifier
+        .fillMaxSize()
+        .background(bg)
+        .let { if (window.active) it.border(1.5.dp, PlayingCardBorder, tileShape) else it }
+
+    Box(baseMod) {
+        if (wide) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LiveAppIconBadge(window.icon, appName, size = 38.dp, fontSize = 16.sp, dimmed = window.minimized)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (window.active) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Good))
+                        }
+                        Text(
+                            appName,
+                            color = if (window.minimized) Ink.copy(alpha = 0.78f) else Ink,
+                            fontSize = 13.5.sp,
+                            lineHeight = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        sub,
+                        color = if (window.active) AccentTint else Muted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(if (compact) 6.dp else 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                LiveAppIconBadge(
+                    iconB64 = window.icon,
+                    label = appName,
+                    size = if (compact) 34.dp else 42.dp,
+                    fontSize = if (compact) 14.sp else 17.sp,
+                    dimmed = window.minimized,
+                )
+                Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+                Text(
+                    appName,
+                    color = if (window.minimized) Ink.copy(alpha = 0.78f) else Ink,
+                    fontSize = if (compact) 11.5.sp else 13.sp,
+                    lineHeight = if (compact) 14.sp else 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    sub,
+                    color = if (window.active) AccentTint else Muted,
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    lineHeight = if (compact) 12.sp else 14.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (window.active) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(if (compact) 7.dp else 9.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Good),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveWindowActionSheet(
+    window: LiveWindowItem,
+    appLabel: String,
+    onFocus: () -> Unit,
+    onMinimize: () -> Unit,
+    onClose: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    V2BottomSheet(onDismiss = onDismiss) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(appLabel, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (window.title.isNotBlank()) {
+                    Text(window.title, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            GroupedCard(radius = 16.dp, bg = Surf) {
+                ActionSheetRow("Switch to window", Icons.Default.OpenInNew, onClick = onFocus)
+                InsetDivider(startInset = 50.dp)
+                if (window.minimized) {
+                    ActionSheetRow("Restore window", Icons.Default.DesktopWindows, onClick = onFocus)
+                } else {
+                    ActionSheetRow("Minimize window", Icons.Default.Remove, onClick = onMinimize)
+                }
+                InsetDivider(startInset = 50.dp)
+                ActionSheetRow("Close window", Icons.Default.Close, danger = true, showChevron = false, onClick = onClose)
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Surf2)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Cancel", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

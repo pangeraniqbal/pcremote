@@ -270,10 +270,22 @@ static class Input
         }
     }
 
+    static INPUT KLayout(ushort vk, IntPtr hkl, bool up)
+    {
+        uint flags = (up ? KEYEVENTF_KEYUP : 0u) | (Extended.Contains(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
+        ushort scan = (ushort)(hkl != IntPtr.Zero ? MapVirtualKeyExW(vk, 0, hkl) : MapVirtualKeyW(vk, 0));
+        return new INPUT
+        {
+            type = INPUT_KEYBOARD,
+            u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags } }
+        };
+    }
+
     /// <summary>
-    /// Hapus <paramref name="del"/> karakter lalu ketik teks (Unicode + surrogate pair aman untuk Windows 11).
-    /// Karakter tunggal dikirim instan (0 ms); string multi-karakter (seperti Dikte Suara / Macro) dikirim per karakter
-    /// dengan jeda presisi 6–10 ms via Waitable Timer agar antrean VK_PACKET Windows 11 / Chromium / WinUI3 tidak korup.
+    /// Hapus <paramref name="del"/> karakter lalu ketik teks (bebas bug pengulangan VK_PACKET Windows 11!).
+    /// Seluruh karakter ASCII / layout keyboard aktif dikirim sebagai hardware Virtual-Key + ScanCode asli via VkKeyScanExW
+    /// (kebal total bug Windows 11 TSF/Chromium "aaaaaa ddddd kskkk" pada KEYEVENTF_UNICODE);
+    /// hanya karakter Unicode/emoji di luar layout yang memakai KEYEVENTF_UNICODE dengan jeda aman.
     /// </summary>
     public static void Type(int del, string? ins)
     {
@@ -284,10 +296,19 @@ static class Input
             int insLen = ins?.Length ?? 0;
             if (del == 0 && insLen == 0) return;
 
+            uint curTid = GetCurrentThreadId();
+            uint fgTid = GetWindowThreadProcessId(GetForegroundWindow(), out _);
+            IntPtr hkl = GetKeyboardLayout(fgTid);
+            bool capsOn;
+            bool att = fgTid != 0 && fgTid != curTid && AttachThreadInput(curTid, fgTid, true);
+            try { capsOn = (GetKeyState(0x14) & 1) != 0; } // VK_CAPITAL
+            finally { if (att) AttachThreadInput(curTid, fgTid, false); }
+
             bool multi = del > 1 || insLen > 1 || (del > 0 && insLen > 0);
             IntPtr hTimer = multi
                 ? CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)
                 : IntPtr.Zero;
+            var single = new INPUT[1];
             var pair = new INPUT[2];
             var quad = new INPUT[4];
             try
@@ -299,9 +320,9 @@ static class Input
                     for (int i = 0; i < del; i++)
                     {
                         SendInput(2, pair, Size);
-                        if (i + 1 < del) WaitPreciseMs(hTimer, 4);
+                        if (i + 1 < del) WaitPreciseMs(hTimer, 3);
                     }
-                    if (insLen > 0) WaitPreciseMs(hTimer, 6);
+                    if (insLen > 0) WaitPreciseMs(hTimer, 5);
                 }
 
                 if (string.IsNullOrEmpty(ins)) return;
@@ -313,25 +334,25 @@ static class Input
                     if (c == '\r') continue;
 
                     int code;
+                    bool usedUnicode = false;
                     if (c == '\n')
                     {
-                        pair[0] = K(0x0D, false);
-                        pair[1] = K(0x0D, true);
+                        pair[0] = KLayout(0x0D, hkl, false);
+                        pair[1] = KLayout(0x0D, hkl, true);
                         SendInput(2, pair, Size);
                         code = '\n';
                     }
                     else if (c == '\t')
                     {
-                        pair[0] = K(0x09, false);
-                        pair[1] = K(0x09, true);
+                        pair[0] = KLayout(0x09, hkl, false);
+                        pair[1] = KLayout(0x09, hkl, true);
                         SendInput(2, pair, Size);
                         code = '\t';
                     }
                     else if (c == ' ' || c == '\u00A0')
                     {
-                        // Kirim spasi sebagai VK_SPACE asli agar batas kata / spellcheck / IME di Win11 tidak macet
-                        pair[0] = K(0x20, false);
-                        pair[1] = K(0x20, true);
+                        pair[0] = KLayout(0x20, hkl, false);
+                        pair[1] = KLayout(0x20, hkl, true);
                         SendInput(2, pair, Size);
                         code = ' ';
                     }
@@ -344,18 +365,53 @@ static class Input
                         quad[3] = U(lo, true);
                         SendInput(4, quad, Size);
                         code = char.ConvertToUtf32(c, lo);
+                        usedUnicode = true;
                     }
                     else
                     {
-                        pair[0] = U(c, false);
-                        pair[1] = U(c, true);
-                        SendInput(2, pair, Size);
-                        code = c;
+                        short vkRes = hkl != IntPtr.Zero ? VkKeyScanExW(c, hkl) : VkKeyScanW(c);
+                        ushort vk = vkRes != -1 ? (ushort)(vkRes & 0xFF) : (ushort)0;
+                        byte modBits = vkRes != -1 ? (byte)((vkRes >> 8) & 0xFF) : (byte)0xFF;
+
+                        // Gunakan hardware Virtual-Key + ScanCode murni bila tidak butuh Ctrl/AltGr (modBits 0 atau Shift=1)
+                        if (vkRes != -1 && vk != 0 && (modBits == 0 || modBits == 1))
+                        {
+                            bool needShift = (modBits & 1) != 0;
+                            if (capsOn && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+                                needShift = !needShift;
+
+                            if (needShift)
+                            {
+                                quad[0] = KLayout(0xA0, hkl, false); // VK_LSHIFT down
+                                quad[1] = KLayout(vk, hkl, false);
+                                quad[2] = KLayout(vk, hkl, true);
+                                quad[3] = KLayout(0xA0, hkl, true);  // VK_LSHIFT up
+                                SendInput(4, quad, Size);
+                            }
+                            else
+                            {
+                                pair[0] = KLayout(vk, hkl, false);
+                                pair[1] = KLayout(vk, hkl, true);
+                                SendInput(2, pair, Size);
+                            }
+                            code = c;
+                        }
+                        else
+                        {
+                            // Fallback aman hanya untuk karakter Unicode/simbol khusus di luar layout keyboard aktif
+                            single[0] = U(c, false);
+                            SendInput(1, single, Size);
+                            if (multi) WaitPreciseMs(hTimer, 8);
+                            single[0] = U(c, true);
+                            SendInput(1, single, Size);
+                            code = c;
+                            usedUnicode = true;
+                        }
                     }
 
                     if (multi && i + 1 < ins.Length)
                     {
-                        int pauseMs = (code == prevCode || code == ' ' || prevCode == ' ') ? 10 : 6;
+                        int pauseMs = usedUnicode ? 18 : (code == prevCode ? 6 : 3);
                         WaitPreciseMs(hTimer, pauseMs);
                     }
                     prevCode = code;

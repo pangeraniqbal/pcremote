@@ -99,6 +99,7 @@ sealed class H264ScreenEngine : IDisposable
     bool hasValidClean;
     bool hasValidBgra;
     bool resolutionChanged;
+    bool isRotatedMonitor;
     int lastCurX = int.MinValue, lastCurY = int.MinValue;
     bool lastCurVis;
     uint frameSeq;
@@ -163,7 +164,15 @@ sealed class H264ScreenEngine : IDisposable
                 monTop = monB.Top;
                 monW = monB.Width;
                 monH = monB.Height;
-                if (!InitD3D11ForSecondaryMonitor(devName))
+                isRotatedMonitor = monH > monW;
+                // Pada monitor terotasi Portrait (DMDO_90), DXGI AcquireNextFrame mengirim tekstur Landscape belum terotasi
+                // (ukuran tidak cocok dengan cleanTex Portrait sehingga CopyResource gagal diam-diam -> layar hitam).
+                // Langsung pakai GPU utama (Intel QuickSync) + GDI BitBlt tegak lurus 60 FPS!
+                if (isRotatedMonitor)
+                {
+                    if (!InitD3D11()) return false;
+                }
+                else if (!InitD3D11ForSecondaryMonitor(devName))
                 {
                     if (!InitD3D11()) return false;
                 }
@@ -286,6 +295,14 @@ sealed class H264ScreenEngine : IDisposable
                             if (output1.GetDesc(out var desc) < 0) continue;
                             if (desc.AttachedToDesktop == 0) continue;
                             if (!string.Equals(desc.DeviceName, devName, StringComparison.OrdinalIgnoreCase)) continue;
+                            int dw = desc.Right - desc.Left;
+                            int dh = desc.Bottom - desc.Top;
+                            if (desc.Rotation > 1 || dh > dw)
+                            {
+                                isRotatedMonitor = true;
+                                if (dw >= 64 && dh >= 64) { monLeft = desc.Left; monTop = desc.Top; monW = dw; monH = dh; }
+                                return false;
+                            }
 
                             if (!InitD3D11(adapPtr)) continue;
 
@@ -356,6 +373,11 @@ sealed class H264ScreenEngine : IDisposable
                 int w = desc.Right - desc.Left;
                 int h = desc.Bottom - desc.Top;
                 if (w >= 64 && h >= 64) { monW = w; monH = h; }
+                if (desc.Rotation > 1 || h > w)
+                {
+                    isRotatedMonitor = true;
+                    return false;
+                }
             }
 
             devPtr = Marshal.GetIUnknownForObject(d3dDev);
@@ -403,6 +425,14 @@ sealed class H264ScreenEngine : IDisposable
                     if (output1 == null) continue;
                     if (output1.GetDesc(out var desc) < 0) continue;
                     if (!string.Equals(desc.DeviceName, targetDevName, StringComparison.OrdinalIgnoreCase)) continue;
+                    int dw = desc.Right - desc.Left;
+                    int dh = desc.Bottom - desc.Top;
+                    if (desc.Rotation > 1 || dh > dw)
+                    {
+                        isRotatedMonitor = true;
+                        if (dw >= 64 && dh >= 64) { monLeft = desc.Left; monTop = desc.Top; monW = dw; monH = dh; }
+                        return false;
+                    }
                     if (output1.DuplicateOutput(devPtr, out dup) >= 0 && dup != null)
                     {
                         monLeft = desc.Left;
@@ -476,10 +506,11 @@ sealed class H264ScreenEngine : IDisposable
                 try { onInputBounds?.Invoke(fullBounds); } catch { }
             }
         }
-        // Pastikan dimensi genap untuk NV12/H.264 dan tajam di Landscape (hingga 2400x1080 untuk layar 20:9!) maupun Portrait (1080x2400)
+        // Pastikan dimensi genap untuk NV12/H.264: Landscape tajam hingga 2400x1080 (20:9),
+        // Portrait dibatasi maxH = 1920 (mis. 864x1920 untuk 9:20) agar 100% aman di H.264 Level 4.2 QuickSync & MediaCodec!
         bool port = srcH > srcW;
         int maxW = port ? 1080 : (srcW > 1920 && srcH <= 1120 ? 2400 : 1920);
-        int maxH = port ? (srcH > 1920 && srcW <= 1120 ? 2400 : 1920) : 1080;
+        int maxH = port ? 1920 : 1080;
         ComputeOutputSize(srcW, srcH, maxW, maxH, out outW, out outH);
     }
 
@@ -1198,7 +1229,8 @@ sealed class H264ScreenEngine : IDisposable
         }
 
         // Bila DXGI sebelumnya putus (UAC / Win+L / ganti resolusi), coba hidupkan lagi tiap 350 ms
-        if (dup == null && now - lastDupRetryTick >= 350)
+        // (lewati bila monitor sedang Portrait/terotasi karena DXGI mengirim tekstur belum terotasi)
+        if (dup == null && !isRotatedMonitor && now - lastDupRetryTick >= 350)
         {
             lastDupRetryTick = now;
             int prevW = monW, prevH = monH;
