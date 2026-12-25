@@ -12,8 +12,12 @@
 //    - AllDeckVCam_PushJpeg: decodes JPEG via native WIC fallback.
 //    - AllDeckVCam_Stop: calls IMFVirtualCamera::Remove(), tears down decoders, unmaps & deletes SHM file (0 MB idle).
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 
 #include <windows.h>
 #include <initguid.h>
@@ -933,19 +937,19 @@ public:
     }
 
     // IKsControl
-    STDMETHODIMP_(NTSTATUS) KsProperty(PKSPROPERTY prop, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
+    STDMETHODIMP KsProperty(PKSPROPERTY prop, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
     {
         if (!prop || !bytesRet) return E_POINTER;
         *bytesRet = 0;
         return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
     }
-    STDMETHODIMP_(NTSTATUS) KsMethod(PKSMETHOD meth, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
+    STDMETHODIMP KsMethod(PKSMETHOD meth, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
     {
         if (!meth || !bytesRet) return E_POINTER;
         *bytesRet = 0;
         return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
     }
-    STDMETHODIMP_(NTSTATUS) KsEvent(PKSEVENT, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
+    STDMETHODIMP KsEvent(PKSEVENT, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
     {
         if (!bytesRet) return E_POINTER;
         *bytesRet = 0;
@@ -1247,19 +1251,19 @@ public:
     }
 
     // IKsControl
-    STDMETHODIMP_(NTSTATUS) KsProperty(PKSPROPERTY prop, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
+    STDMETHODIMP KsProperty(PKSPROPERTY prop, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
     {
         if (!prop || !bytesRet) return E_POINTER;
         *bytesRet = 0;
         return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
     }
-    STDMETHODIMP_(NTSTATUS) KsMethod(PKSMETHOD meth, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
+    STDMETHODIMP KsMethod(PKSMETHOD meth, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
     {
         if (!meth || !bytesRet) return E_POINTER;
         *bytesRet = 0;
         return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
     }
-    STDMETHODIMP_(NTSTATUS) KsEvent(PKSEVENT, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
+    STDMETHODIMP KsEvent(PKSEVENT, ULONG, LPVOID, ULONG, ULONG* bytesRet) override
     {
         if (!bytesRet) return E_POINTER;
         *bytesRet = 0;

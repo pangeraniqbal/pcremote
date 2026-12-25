@@ -19,7 +19,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -469,7 +469,7 @@ class ProWebcamStreamer(private val ctx: Context) {
                             writePcwcHeader(pkt, 1, rotQuarter, mirror, isKey, w, h)
                             if (prependCfg) System.arraycopy(cfg!!, 0, pkt, 12, prefixLen)
                             outBuf.get(pkt, 12 + prefixLen, sz)
-                            wSock.send(ByteString.of(pkt, 0, pkt.size))
+                            wSock.send(pkt.toByteString(0, pkt.size))
                             noteFrameSent("H.264")
                         }
                     }
@@ -548,7 +548,7 @@ class ProWebcamStreamer(private val ctx: Context) {
         val pkt = ByteArray(12 + jpg.size)
         writePcwcHeader(pkt, 2, rotQuarter, mirror, true, w, h)
         System.arraycopy(jpg, 0, pkt, 12, jpg.size)
-        wSock.send(ByteString.of(pkt, 0, pkt.size))
+        wSock.send(pkt.toByteString(0, pkt.size))
         noteFrameSent("JPEG")
     }
 
