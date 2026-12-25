@@ -27,6 +27,7 @@ object Core {
     val extDisplayMode = mutableStateOf(false)
     val snapScannerMode = mutableStateOf(false)
     val phoneMicMode = mutableStateOf(false)
+    val webcamMode = mutableStateOf(false)
     @Volatile var mainActivityVisible = false
     val volHudTick = mutableIntStateOf(0)
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)

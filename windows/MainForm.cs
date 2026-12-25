@@ -298,7 +298,7 @@ sealed class MainForm : Form
     readonly GroupedRowButton driverRow = new("Extra Drivers") { RightText = "Checking…" };
     readonly GroupedRowButton refreshNetRow = new("Refresh IP");
     bool driverBusy;
-    DriverStatus lastDriverStatus = new(false, false, false, false, false, false);
+    DriverStatus lastDriverStatus = new(false, false, false, false, false, false, false);
     readonly Font devNameFont = new("Segoe UI Semibold", 9.5f);
     readonly Font devTimeFont = new("Segoe UI", 8.6f);
     readonly ToolTip tip = new();
@@ -354,7 +354,7 @@ sealed class MainForm : Form
         };
         var verLbl = new Label
         {
-            Text = "v26.2", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
+            Text = "v26.3", AutoSize = false, Size = new Size(68, 26), Location = new Point(308, 4),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleRight,
             Font = new Font("Segoe UI Semibold", 8.8f), ForeColor = Muted, BackColor = Bg,
@@ -706,7 +706,7 @@ sealed class MainForm : Form
 
         // ---- Dark System Tray Menu (V2 788:4864)
         tray.Icon = Icon;
-        tray.Text = "AllDeck v26.2";
+        tray.Text = "AllDeck v26.3";
         tray.Visible = true;
         var menu = new ContextMenuStrip
         {
@@ -929,7 +929,7 @@ sealed class MainForm : Form
             ? "●  Connected · " + string.Join(", ", names) + (streamInfo.Length > 0 ? " · " + streamInfo : "")
             : "●  Ready, waiting for phone";
         status.ForeColor = hasConn ? Good : Muted;
-        tray.Text = hasConn ? "AllDeck — Connected" : "AllDeck v26.2";
+        tray.Text = hasConn ? "AllDeck — Connected" : "AllDeck v26.3";
         trayStatusItem.Text = hasConn ? "●  Connected · " + string.Join(", ", names) : "●  Ready";
         trayStatusItem.ForeColor = hasConn ? Good : Muted;
 
@@ -1216,23 +1216,24 @@ sealed class MainForm : Form
         {
             driverRow.RightText = "Ready ✓";
             driverRow.RightTextColor = Good;
-            tip.SetToolTip(driverRow, "ViGEmBus (Gamepad), Virtual Display, & VB-CABLE (Wireless Mic / Soundboard, auto-hidden when idle) installed. Click for removal options.");
+            tip.SetToolTip(driverRow, "ViGEmBus (Gamepad), Virtual Display, VB-CABLE (Wireless Mic, auto-hidden when idle), & Pro Webcam (auto-removed when idle) installed. Click for removal options.");
         }
-        else if (st.ViGEmInstalled || st.VddInstalled || st.VbCableInstalled)
+        else if (st.ViGEmInstalled || st.VddInstalled || st.VbCableInstalled || st.VCamInstalled)
         {
-            var missing = new List<string>(3);
+            var missing = new List<string>(4);
             if (!st.ViGEmInstalled) missing.Add("Gamepad");
             if (!st.VddInstalled) missing.Add("Display");
             if (!st.VbCableInstalled) missing.Add("Mic");
+            if (DriverManager.IsWin11() && !st.VCamInstalled) missing.Add("Webcam");
             driverRow.RightText = $"Install {string.Join("/", missing)} ›";
             driverRow.RightTextColor = AccentTint;
-            tip.SetToolTip(driverRow, "Click to automatically install missing drivers (requires internet & UAC).");
+            tip.SetToolTip(driverRow, "Click to automatically install missing components (requires internet & UAC).");
         }
         else
         {
             driverRow.RightText = "Install ›";
             driverRow.RightTextColor = AccentTint;
-            tip.SetToolTip(driverRow, "Automatically install Gamepad (ViGEmBus), External Display (Virtual Display), & Wireless Mic (VB-CABLE, auto-hidden when idle).");
+            tip.SetToolTip(driverRow, "Automatically install Gamepad (ViGEmBus), External Display, Wireless Mic (VB-CABLE), & Pro Webcam components.");
         }
     }
 
@@ -1243,13 +1244,14 @@ sealed class MainForm : Form
         if (!cur.AllInstalled)
         {
             if (MessageBox.Show(
-                    "Automatically install missing AllDeck drivers?\n\n" +
+                    "Automatically install missing AllDeck extra components?\n\n" +
                     "• Gamepad Mode (ViGEmBus Xbox 360)\n" +
                     "• External Display Mode (Virtual Display Driver)\n" +
-                    "• Wireless Pro Mic & Soundboard Injector (VB-CABLE)\n\n" +
-                    "• VB-CABLE stays hidden & never steals default audio while idle.\n" +
+                    "• Wireless Pro Mic & Soundboard Injector (VB-CABLE)\n" +
+                    "• Pro Webcam 1080p (Windows 11 Native Virtual Camera)\n\n" +
+                    "• Mic & Webcam stay completely hidden and never steal defaults while idle.\n" +
                     "• Automatically removed completely when AllDeck is uninstalled.",
-                    "AllDeck — Install Drivers",
+                    "AllDeck — Install Extra Drivers",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
@@ -1266,7 +1268,7 @@ sealed class MainForm : Form
                     ApplyDriverStatusUi(after);
                     server.NotifyDriversChanged();
                     if (after.AllInstalled)
-                        MessageBox.Show("Gamepad, External Display & Wireless Mic drivers are installed and ready!", "AllDeck");
+                        MessageBox.Show("Gamepad, External Display, Wireless Mic & Pro Webcam components are installed and ready!", "AllDeck");
                     else if (!ok)
                         MessageBox.Show("Installation cancelled or failed. Check internet connection and approve the Administrator prompt.", "AllDeck");
                 });
@@ -1275,7 +1277,7 @@ sealed class MainForm : Form
         else
         {
             if (MessageBox.Show(
-                    "Gamepad (ViGEmBus), External Display (Virtual Display), & Wireless Mic (VB-CABLE) drivers are installed.\n\nDo you want to remove all three drivers completely?",
+                    "Gamepad (ViGEmBus), External Display, Wireless Mic (VB-CABLE), & Pro Webcam components are installed.\n\nDo you want to remove all extra components completely?",
                     "AllDeck — Drivers Installed",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
@@ -1285,7 +1287,7 @@ sealed class MainForm : Form
             driverRow.RightTextColor = Muted;
             _ = Task.Run(() =>
             {
-                server.ShutdownVirtualMicBeforeDriverChange();
+                server.ShutdownVirtualDevicesBeforeDriverChange();
                 DriverManager.RunElevatedAction("--uninstall-drivers-all");
                 var after = DriverManager.GetStatus();
                 Post(() =>
@@ -1293,7 +1295,7 @@ sealed class MainForm : Form
                     driverBusy = false;
                     ApplyDriverStatusUi(after);
                     server.NotifyDriversChanged();
-                    MessageBox.Show("All drivers removed cleanly.", "AllDeck");
+                    MessageBox.Show("All extra drivers and components removed cleanly.", "AllDeck");
                 });
             });
         }

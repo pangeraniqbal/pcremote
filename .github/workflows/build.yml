@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 env:
-  APP_VERSION: '26.2'
+  APP_VERSION: '26.3'
 
 jobs:
   windows-exe:
@@ -15,6 +15,18 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - name: Compile Native Windows 11 Virtual Camera (AllDeckVCam.dll)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 build tools not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          Write-Host "Using MSVC from: $vsPath"
+          cmd.exe /c "`"$vcvars`" && cl.exe /nologo /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /LD windows\vcam\AllDeckVCam.cpp /Fe:out\AllDeckVCam.dll /Fo:out\AllDeckVCam.obj /link /DEF:windows\vcam\AllDeckVCam.def ole32.lib oleaut32.lib advapi32.lib mfplat.lib mf.lib mfuuid.lib wmcodecdspuuid.lib windowscodecs.lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "out\AllDeckVCam.dll" | Select-Object Name, Length
       - name: Publish AllDeck.exe (mandiri, tanpa perlu install runtime)
         working-directory: windows
         run: dotnet publish PCRemote.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o ../out

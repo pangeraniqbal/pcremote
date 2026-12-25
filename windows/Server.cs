@@ -86,6 +86,7 @@ sealed class Client
     public CancellationTokenSource? ScreenCts;
     public ScreenSink? ScreenSink;
     public volatile bool IsAudio;
+    public volatile bool IsWebcam;
     public int AudioSid;
     public CancellationTokenSource? AudioCts;
     public AudioSink? AudioSink;
@@ -117,7 +118,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "26.2";
+    public const string AppVersion = "26.3";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -183,7 +184,8 @@ sealed class RemoteServer : IDisposable
         extScreenStream.IdleStopped += OnScreenIdleStopped;
         screenStream.TargetChanged += OnScreenTargetChanged;
         VirtualMicManager.StateChanged += OnVirtualMicStateChanged;
-        MemoryTrimmer.IsBusyCheck = () => screenStream.HasClients || extScreenStream.HasClients || audioStream.IsRunning || VirtualMicManager.IsPhoneMicActive;
+        WebcamManager.StateChanged += OnWebcamStateChanged;
+        MemoryTrimmer.IsBusyCheck = () => screenStream.HasClients || extScreenStream.HasClients || audioStream.IsRunning || VirtualMicManager.IsPhoneMicActive || WebcamManager.IsActive;
         _ = Task.Run(VirtualMicManager.EnsureIdleHidden);
         audioWatcher = new AudioEndpointWatcher(
             onDefaultChanged: id => OnDefaultOutputChanged(id),
@@ -252,7 +254,28 @@ sealed class RemoteServer : IDisposable
         err = st.Error,
     };
 
-    public void ShutdownVirtualMicBeforeDriverChange() => VirtualMicManager.Shutdown();
+    public void ShutdownVirtualDevicesBeforeDriverChange()
+    {
+        VirtualMicManager.Shutdown();
+        WebcamManager.Shutdown();
+    }
+
+    void OnWebcamStateChanged(WebcamState st)
+    {
+        Broadcast(new
+        {
+            t = "webcam.state",
+            active = st.Active,
+            available = st.Available,
+            codec = st.Codec,
+            w = st.Width,
+            h = st.Height,
+            fps = st.Fps,
+            err = st.Error,
+        });
+        Broadcast(DriversMsg());
+        Raise();
+    }
 
     void OnMacroStateChanged(string kind)
     {
@@ -313,12 +336,14 @@ sealed class RemoteServer : IDisposable
             vigem = d.ViGEmInstalled,
             vdd = d.VddInstalled,
             vbcable = d.VbCableInstalled,
+            vcam = d.VCamInstalled,
             extActive = ext.Active,
             monitors = ext.MonitorCount,
             gamepadActive = gamepad.IsActive,
             gamepadMode = gamepad.ActiveModeCode,
             micActive = VirtualMicManager.IsPhoneMicActive,
             soundToMic = VirtualMicManager.IsSoundToMicActive,
+            webcamActive = WebcamManager.IsActive,
         };
     }
 
@@ -381,6 +406,8 @@ sealed class RemoteServer : IDisposable
         if (!string.IsNullOrEmpty(gm)) parts.Add(gm);
         string mm = VirtualMicManager.ActiveModeLabel;
         if (!string.IsNullOrEmpty(mm)) parts.Add(mm);
+        string wm = WebcamManager.ActiveModeLabel;
+        if (!string.IsNullOrEmpty(wm)) parts.Add(wm);
         long now = Environment.TickCount64;
         bool udpAud = clients.Values.Any(x => x.Authed && x.AudioWant && x.AudioUdpEp != null && now - Volatile.Read(ref x.AudioUdpLastSeen) < 12000);
         bool wsAud = clients.Values.Any(x => x.IsAudio);
@@ -490,9 +517,11 @@ sealed class RemoteServer : IDisposable
         bool wasScreen = c.IsScreen;
         int screenMon = c.ScreenMon;
         bool wasAudio = c.IsAudio;
+        bool wasWebcam = c.IsWebcam;
         c.Authed = false;
         c.IsScreen = false;
         c.IsAudio = false;
+        c.IsWebcam = false;
         c.AudioWant = false;
         c.AudioOpus = false;
         c.AudioUdpEverOk = false;
@@ -506,17 +535,18 @@ sealed class RemoteServer : IDisposable
         var asink = Interlocked.Exchange(ref c.AudioSink, null);
         asink?.Dispose();
         if (wasScreen) StreamFor(screenMon).Unregister(c.Id);
+        if (wasWebcam) WebcamManager.Stop(c.Id);
         bool closedGp = false;
-        if (!wasScreen && !wasAudio && gamepad.IsOwnedBy(c.Id))
+        if (!wasScreen && !wasAudio && !wasWebcam && gamepad.IsOwnedBy(c.Id))
         {
             Interlocked.Increment(ref gamepadOpGen);
             closedGp = gamepad.Close(c.Id);
         }
-        if (!wasScreen && !wasAudio && Volatile.Read(ref extOwnerClientId) == c.Id && DisplayManager.IsActive)
+        if (!wasScreen && !wasAudio && !wasWebcam && Volatile.Read(ref extOwnerClientId) == c.Id && DisplayManager.IsActive)
         {
             Volatile.Write(ref extAbandonedAt, Environment.TickCount64);
         }
-        if (!wasScreen && !wasAudio)
+        if (!wasScreen && !wasAudio && !wasWebcam)
         {
             fileReceiver.AbortAllForClient(c.Id);
             VirtualMicManager.OnClientDisconnected(c.Id, clients.Values.Any(x => x.Authed));
@@ -692,9 +722,15 @@ sealed class RemoteServer : IDisposable
                     if (r.MessageType == WebSocketMessageType.Close) return;
                     Volatile.Write(ref c.LastWsSeen, Environment.TickCount64);
                     ms.Write(buf, 0, r.Count);
-                    if (ms.Length > (c.Authed ? 8 * 1024 * 1024 : 65536)) return;
+                    if (ms.Length > ((c.Authed || c.IsWebcam) ? 8 * 1024 * 1024 : 65536)) return;
                 } while (!r.EndOfMessage);
 
+                if (r.MessageType == WebSocketMessageType.Binary)
+                {
+                    if (c.IsWebcam && ms.Length > 12)
+                        WebcamManager.PushPacket(c.Id, ms.GetBuffer(), (int)ms.Length);
+                    continue;
+                }
                 if (r.MessageType != WebSocketMessageType.Text) continue;
                 try { await Dispatch(c, ms.GetBuffer().AsMemory(0, (int)ms.Length)); }
                 catch (JsonException) { }                       // pesan rusak: abaikan, jangan putus
@@ -964,6 +1000,29 @@ sealed class RemoteServer : IDisposable
         }
     }
 
+    async Task WebcamSub(Client c, JsonElement r)
+    {
+        var dev = Cfg.Find(J.Str(r, "id"));
+        if (dev == null || !Cfg.Verify(dev, J.Str(r, "token")))
+        {
+            await SendAsync(c, new { t = "auth", ok = false, reason = "bad_token" });
+            return;
+        }
+        foreach (var old in clients.Values.Where(o => o != c && o.IsWebcam))
+            Kill(old);
+
+        c.DeviceId = dev.Id;
+        c.Name = dev.Name;
+        c.IsWebcam = true;
+        try { if (c.Tcp != null) c.Tcp.ReceiveBufferSize = 524288; } catch { }
+
+        int w = J.Int(r, "w", 1920);
+        int h = J.Int(r, "h", 1080);
+        var st = await Task.Run(() => WebcamManager.Start(c.Id, w, h));
+        await SendAsync(c, new { t = "webcam.ok", ok = st.Active, available = st.Available, err = st.Error });
+        if (!st.Active) Kill(c);
+    }
+
     // ------------------------------------------------------------ dispatch
     async Task Dispatch(Client c, ReadOnlyMemory<byte> data)
     {
@@ -1003,12 +1062,20 @@ sealed class RemoteServer : IDisposable
             return;
         }
 
+        if (c.IsWebcam)
+        {
+            if (t == "ping") _ = SendAsync(c, new { t = "pong" });
+            else if (t == "webcam.stop") WebcamManager.Stop(c.Id);
+            return;
+        }
+
         if (!c.Authed)
         {
             if (t == "hello") await Hello(c, r);
             else if (t == "pair") await Pair(c, r);
             else if (t == "screen.sub") await ScreenSub(c, r);
             else if (t == "audio.sub") await AudioSub(c, r);
+            else if (t == "webcam.sub") await WebcamSub(c, r);
             else Kill(c);
             return;
         }
@@ -2338,11 +2405,13 @@ sealed class RemoteServer : IDisposable
         extScreenStream.IdleStopped -= OnScreenIdleStopped;
         screenStream.TargetChanged -= OnScreenTargetChanged;
         VirtualMicManager.StateChanged -= OnVirtualMicStateChanged;
+        WebcamManager.StateChanged -= OnWebcamStateChanged;
         MemoryTrimmer.IsBusyCheck = null;
         try { audioWatcher?.Dispose(); } catch { }
         audioWatcher = null;
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
+        WebcamManager.Shutdown();
         VirtualMicManager.Shutdown();
         gamepad.Dispose();
         fileReceiver.Dispose();

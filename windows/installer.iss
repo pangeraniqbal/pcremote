@@ -7,7 +7,7 @@
 ; - Uninstall otomatis menghapus driver yang dipasang AllDeck, Task Scheduler Admin, & aturan Firewall
 
 #ifndef MyAppVersion
-  #define MyAppVersion "26.2"
+  #define MyAppVersion "26.3"
 #endif
 
 [Setup]
@@ -39,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
-Name: "drivers"; Description: "Automatically install Gamepad (ViGEmBus), External Display (Virtual Display) && Wireless Mic (VB-CABLE, auto-hidden when idle)"; GroupDescription: "Extra Features (requires internet, automatically removed completely on uninstall):"
+Name: "drivers"; Description: "Automatically install Gamepad (ViGEmBus), External Display (Virtual Display) && Wireless Mic (VB-CABLE, auto-hidden when idle)"; GroupDescription: "Extra Drivers (requires internet, automatically removed completely on uninstall):"
 
 [InstallDelete]
 ; Bersihkan executable & pintasan lama dari versi PC Remote agar tidak terjadi duplikat
@@ -49,6 +49,7 @@ Type: files; Name: "{autodesktop}\PC Remote.lnk"
 
 [Files]
 Source: "..\out\AllDeck.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\out\AllDeckVCam.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 
 [Icons]
 Name: "{autoprograms}\AllDeck"; Filename: "{app}\AllDeck.exe"
@@ -64,6 +65,8 @@ Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""AllDeck
 Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""AllDeck UDP"" dir=in action=allow protocol=UDP localport=45820 profile=any"; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Firewall rules..."
 ; Migrasikan auto-start Task Scheduler / Registry dari PC Remote ke AllDeck secara otomatis
 Filename: "{app}\AllDeck.exe"; Parameters: "--migrate-autostart"; Flags: runhidden waituntilterminated; StatusMsg: "Syncing auto-start settings..."
+; Daftarkan komponen Pro Webcam Windows 11 (offline, 0 kamera aktif saat idle, otomatis dihapus saat uninstall)
+Filename: "{app}\AllDeck.exe"; Parameters: "--register-vcam"; Flags: runhidden waituntilterminated; StatusMsg: "Registering Pro Webcam component..."
 ; Pasang otomatis driver ViGEmBus, MttVDD, & VB-CABLE jika belum terpasang (skip otomatis jika sudah ada!)
 Filename: "{app}\AllDeck.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Installing Gamepad, External Display & Wireless Mic drivers (may take 20-50 seconds)..."
 ; Jalankan AllDeck setelah pemasangan / update selesai (di sesi user normal)

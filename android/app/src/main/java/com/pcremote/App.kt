@@ -176,6 +176,7 @@ fun App() {
             Core.extDisplayMode.value = false
             Core.snapScannerMode.value = false
             Core.phoneMicMode.value = false
+            Core.webcamMode.value = false
         }
     }
     CompositionLocalProvider(LocalOverlayHost provides overlayHost) {
@@ -1487,7 +1488,8 @@ private fun MainScreen() {
     val extOn = Core.extDisplayMode.value
     val snapOn = Core.snapScannerMode.value
     val micScreenOn = Core.phoneMicMode.value
-    val specialMode = gamepadOn || extOn || snapOn || micScreenOn
+    val webcamOn = Core.webcamMode.value
+    val specialMode = gamepadOn || extOn || snapOn || micScreenOn || webcamOn
     val fullscreen = !specialMode && screenOn && Core.screenFullscreen.value
     val hideNav = !specialMode && Core.tab.intValue == 3 && Core.padKb.value
     val landscapeKb = !specialMode && !fullscreen && landscape && hideNav
@@ -1602,6 +1604,15 @@ private fun MainScreen() {
             )
         } else if (micScreenOn) {
             PhoneMicScreen(onExit = { Core.phoneMicMode.value = false })
+            SnackbarHost(
+                snack,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(bottom = 12.dp),
+            )
+        } else if (webcamOn) {
+            ProWebcamScreen(onExit = { Core.webcamMode.value = false })
             SnackbarHost(
                 snack,
                 modifier = Modifier

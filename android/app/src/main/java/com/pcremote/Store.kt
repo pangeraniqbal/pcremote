@@ -64,6 +64,11 @@ data class MicPrefs(
     val autoDefault: Boolean = true,
     val soundToMic: Boolean = true,
 )
+data class WebcamPrefs(
+    val use1080p: Boolean = true,
+    val frontCamera: Boolean = false,
+    val mirror: Boolean = false,
+)
 
 /** Semua yang harus bertahan: sesi pairing (token), daftar aplikasi, macro, hotkey, pengaturan pad, & klip soundboard. */
 class Store(private val ctx: Context) {
@@ -99,6 +104,9 @@ class Store(private val ctx: Context) {
         val MIC_PTT = booleanPreferencesKey("mic_ptt")
         val MIC_AUTO_DEF = booleanPreferencesKey("mic_auto_def")
         val MIC_SOUND = booleanPreferencesKey("mic_sound")
+        val WC_1080P = booleanPreferencesKey("wc_1080p")
+        val WC_FRONT = booleanPreferencesKey("wc_front")
+        val WC_MIRROR = booleanPreferencesKey("wc_mirror")
     }
 
     private fun soundsDir(): File = File(ctx.filesDir, "sounds").apply { mkdirs() }
@@ -342,6 +350,21 @@ class Store(private val ctx: Context) {
         }
     }
 
+    val webcamPrefs: Flow<WebcamPrefs> = ctx.ds.data.map { p ->
+        WebcamPrefs(
+            use1080p = p[K.WC_1080P] ?: true,
+            frontCamera = p[K.WC_FRONT] ?: false,
+            mirror = p[K.WC_MIRROR] ?: false,
+        )
+    }
+    suspend fun setWebcamPrefs(use1080p: Boolean, frontCamera: Boolean, mirror: Boolean) {
+        ctx.ds.edit {
+            it[K.WC_1080P] = use1080p
+            it[K.WC_FRONT] = frontCamera
+            it[K.WC_MIRROR] = mirror
+        }
+    }
+
     val voiceLang: Flow<String> = ctx.ds.data.map { raw ->
         when (raw[K.VOICE_LANG]) {
             "auto", "en-US", "id-ID" -> raw[K.VOICE_LANG]!!
@@ -439,6 +462,9 @@ class Store(private val ctx: Context) {
         val micPtt = prefs[K.MIC_PTT] ?: false
         val micAutoDef = prefs[K.MIC_AUTO_DEF] ?: true
         val micSound = prefs[K.MIC_SOUND] ?: true
+        val wc1080p = prefs[K.WC_1080P] ?: true
+        val wcFront = prefs[K.WC_FRONT] ?: false
+        val wcMirror = prefs[K.WC_MIRROR] ?: false
 
         val soundIds = LinkedHashSet<String>()
         for (m in macroList) {
@@ -499,6 +525,13 @@ class Store(private val ctx: Context) {
                     .put("ptt", micPtt)
                     .put("autoDefault", micAutoDef)
                     .put("soundToMic", micSound),
+            )
+            .put(
+                "webcam",
+                JSONObject()
+                    .put("use1080p", wc1080p)
+                    .put("frontCamera", wcFront)
+                    .put("mirror", wcMirror),
             )
             .put("sounds", soundsArr)
             .toString(2)
@@ -609,6 +642,13 @@ class Store(private val ctx: Context) {
                     ptt = mc.optBoolean("ptt", false),
                     autoDefault = mc.optBoolean("autoDefault", true),
                     soundToMic = mc.optBoolean("soundToMic", true),
+                )
+            }
+            o.optJSONObject("webcam")?.let { wc ->
+                setWebcamPrefs(
+                    use1080p = wc.optBoolean("use1080p", true),
+                    frontCamera = wc.optBoolean("frontCamera", false),
+                    mirror = wc.optBoolean("mirror", false),
                 )
             }
 

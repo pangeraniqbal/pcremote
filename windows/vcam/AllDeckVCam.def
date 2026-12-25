@@ -1,0 +1,12 @@
+EXPORTS
+    DllCanUnloadNow            PRIVATE
+    DllGetClassObject          PRIVATE
+    DllRegisterServer          PRIVATE
+    DllUnregisterServer        PRIVATE
+    AllDeckVCam_IsAvailable
+    AllDeckVCam_Start
+    AllDeckVCam_PushH264
+    AllDeckVCam_PushJpeg
+    AllDeckVCam_Heartbeat
+    AllDeckVCam_Stop
+    AllDeckVCam_GetLastError

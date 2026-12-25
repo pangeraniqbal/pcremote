@@ -14,11 +14,12 @@ sealed record DriverStatus(
     bool ViGEmInstalled,
     bool VddInstalled,
     bool VbCableInstalled,
+    bool VCamInstalled,
     bool ViGEmByUs,
     bool VddByUs,
     bool VbCableByUs)
 {
-    public bool AllInstalled => ViGEmInstalled && VddInstalled && VbCableInstalled;
+    public bool AllInstalled => ViGEmInstalled && VddInstalled && VbCableInstalled && (!DriverManager.IsWin11() || VCamInstalled);
 }
 
 /// <summary>
@@ -42,6 +43,74 @@ static class DriverManager
     const string VddHwId = @"Root\MttVDD";
     static readonly string VbCableStageDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AllDeck", "vbcable");
+    static readonly string ProgramDataAllDeckDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AllDeck");
+    const string VCamClsid = "{B8A4E210-7C41-4F92-9A55-D31E8B740C62}";
+    static string VCamDllPath => Path.Combine(AppContext.BaseDirectory, "AllDeckVCam.dll");
+
+    public static bool IsWin11() => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+
+    public static bool IsVCamRegistered()
+    {
+        if (!IsWin11()) return false;
+        try
+        {
+            using var rk = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\Classes\CLSID\{VCamClsid}\InprocServer32");
+            string? val = rk?.GetValue(null)?.ToString();
+            return !string.IsNullOrWhiteSpace(val) && File.Exists(val);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Mendaftarkan COM AllDeckVCam.dll di HKLM + mengatur izin folder %ProgramData%\AllDeck agar
+    /// Windows Camera Frame Server (LOCAL SERVICE / ALL APPLICATION PACKAGES) bisa membaca frame SHM secara aman.
+    /// </summary>
+    public static (bool Ok, string Message) RegisterVCam()
+    {
+        if (!IsWin11()) return (true, "Windows 11 is required for Pro Webcam.");
+        if (!IsElevated()) return (false, "Administrator privileges are required.");
+
+        string dll = VCamDllPath;
+        if (!File.Exists(dll)) return (false, "AllDeckVCam.dll not found alongside AllDeck.exe.");
+
+        try
+        {
+            Directory.CreateDirectory(ProgramDataAllDeckDir);
+            // Beri izin berbasis SID universal (independen bahasa Windows):
+            // *S-1-5-19 = LOCAL SERVICE (Read), *S-1-5-32-545 = Users (Modify), *S-1-15-2-1 = ALL APPLICATION PACKAGES (Read)
+            RunQuiet("icacls.exe", $"\"{ProgramDataAllDeckDir}\" /grant \"*S-1-5-19:(OI)(CI)R\" /grant \"*S-1-5-32-545:(OI)(CI)M\" /grant \"*S-1-15-2-1:(OI)(CI)R\"", 15_000);
+            RunQuiet("icacls.exe", $"\"{dll}\" /grant \"*S-1-5-19:(RX)\" /grant \"*S-1-15-2-1:(RX)\"", 15_000);
+        }
+        catch { }
+
+        int code = RunQuiet("regsvr32.exe", $"/s \"{dll}\"", 20_000);
+        if (IsVCamRegistered()) return (true, "Pro Webcam component registered.");
+        return (false, $"Failed to register AllDeckVCam.dll (code {code}).");
+    }
+
+    /// <summary>Menghapus total registrasi COM AllDeckVCam.dll &amp; buffer SHM tanpa sisa di Registry.</summary>
+    public static void UnregisterVCam()
+    {
+        try { WebcamManager.Shutdown(); } catch { }
+        try
+        {
+            string dll = VCamDllPath;
+            if (File.Exists(dll)) RunQuiet("regsvr32.exe", $"/u /s \"{dll}\"", 20_000);
+        }
+        catch { }
+        try
+        {
+            Registry.LocalMachine.DeleteSubKeyTree($@"SOFTWARE\Classes\CLSID\{VCamClsid}", throwOnMissingSubKey: false);
+        }
+        catch { }
+        try
+        {
+            string shm = Path.Combine(ProgramDataAllDeckDir, "vcam_shm.bin");
+            if (File.Exists(shm)) File.Delete(shm);
+        }
+        catch { }
+    }
 
     static readonly Guid GUID_DEVCLASS_DISPLAY = new("4D36E968-E325-11CE-BFC1-08002BE10318");
     static readonly Guid GUID_DEVCLASS_MEDIA = new("4D36E96C-E325-11CE-BFC1-08002BE10318");
@@ -268,6 +337,7 @@ static class DriverManager
             IsViGEmInstalled(),
             IsVddInstalled(),
             IsVbCableInstalled(),
+            IsVCamRegistered(),
             m.VigemByUs,
             m.VddByUs,
             m.VbCableByUs);
@@ -294,11 +364,12 @@ static class DriverManager
         catch { return false; }
     }
 
-    /// <summary>Memasang ViGEmBus, Virtual Display Driver, dan/atau VB-CABLE secara otomatis &amp; senyap (wajib Administrator).</summary>
+    /// <summary>Memasang ViGEmBus, Virtual Display Driver, VB-CABLE, &amp; Pro Webcam COM secara otomatis &amp; senyap (wajib Administrator).</summary>
     public static (bool Ok, string Message) InstallMissingDrivers(
         bool installVigem = true,
         bool installVdd = true,
-        bool installVbCable = true)
+        bool installVbCable = true,
+        bool installVCam = true)
     {
         if (!IsElevated()) return (false, "Administrator privileges are required.");
 
@@ -307,7 +378,7 @@ static class DriverManager
         bool hadSingleMonitor = Screen.AllScreens.Length <= 1;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/26.2 (Windows)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/26.3 (Windows)");
 
         if (installVigem && !IsViGEmInstalled())
         {
@@ -338,8 +409,14 @@ static class DriverManager
             VirtualMicManager.EnsureIdleHidden();
         }
 
+        if (installVCam && IsWin11() && !IsVCamRegistered() && File.Exists(VCamDllPath))
+        {
+            var (ok, err) = RegisterVCam();
+            if (!ok) errs.Add("Pro Webcam: " + err);
+        }
+
         if (errs.Count == 0)
-            return (true, "Gamepad, External Display & Wireless Mic drivers are ready.");
+            return (true, "Gamepad, External Display, Wireless Mic & Pro Webcam components are ready.");
         return (false, string.Join("\n", errs));
     }
 
@@ -638,6 +715,7 @@ static class DriverManager
         bool removeVigem = !onlyOwnedByUs || marker.VigemByUs;
         bool removeVbCable = !onlyOwnedByUs || marker.VbCableByUs;
 
+        UnregisterVCam();
         if (removeVbCable)
         {
             UninstallVbCable();

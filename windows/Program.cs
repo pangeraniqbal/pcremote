@@ -20,13 +20,23 @@ static class Program
         // tidak memulai GUI/tray dan langsung keluar dengan exit code 0 (berhasil) / 1 (gagal).
         if (args.Contains("--install-drivers"))
         {
-            var (ok, _) = DriverManager.InstallMissingDrivers(installVigem: true, installVdd: true, installVbCable: true);
+            var (ok, _) = DriverManager.InstallMissingDrivers(installVigem: true, installVdd: true, installVbCable: true, installVCam: true);
             return ok ? 0 : 1;
         }
         if (args.Contains("--install-vbcable"))
         {
-            var (ok, _) = DriverManager.InstallMissingDrivers(installVigem: false, installVdd: false, installVbCable: true);
+            var (ok, _) = DriverManager.InstallMissingDrivers(installVigem: false, installVdd: false, installVbCable: true, installVCam: false);
             return ok ? 0 : 1;
+        }
+        if (args.Contains("--register-vcam"))
+        {
+            var (ok, _) = DriverManager.RegisterVCam();
+            return ok ? 0 : 1;
+        }
+        if (args.Contains("--unregister-vcam"))
+        {
+            DriverManager.UnregisterVCam();
+            return 0;
         }
         if (args.Contains("--uninstall-drivers-owned"))
         {

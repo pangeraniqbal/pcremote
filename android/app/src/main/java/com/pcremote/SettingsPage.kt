@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -289,6 +290,12 @@ fun SettingsPage(onBack: () -> Unit) {
             drivers.loaded -> Warn
             else -> Muted
         }
+        val vcamDotColor = when {
+            !online -> Line
+            drivers.vcam || drivers.webcamActive -> Good
+            drivers.loaded -> Warn
+            else -> Muted
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             V2SectionLabel("Extra Modes", Modifier.padding(horizontal = 4.dp))
             GroupedCard(radius = 16.dp) {
@@ -385,6 +392,22 @@ fun SettingsPage(onBack: () -> Unit) {
                         ) {
                             Text("Stop", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                }
+                InsetDivider(startInset = 16.dp)
+                SettingsListRow(
+                    label = "Pro Webcam",
+                    icon = Icons.Default.Videocam,
+                    statusDotColor = vcamDotColor,
+                ) {
+                    if (!online) {
+                        Core.toasts.tryEmit("Not connected to PC")
+                    } else {
+                        Core.padKb.value = false
+                        Core.padGyro.value = false
+                        Core.screenFullscreen.value = false
+                        Core.showSettings.value = false
+                        Core.webcamMode.value = true
                     }
                 }
             }
@@ -605,7 +628,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Version", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("AllDeck v26.2", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("AllDeck v26.3", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

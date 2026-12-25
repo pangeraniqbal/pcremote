@@ -131,6 +131,8 @@ class ConnectionManager(
     val phoneMicMode = MutableStateFlow("")
     val phoneMicStatus = MutableStateFlow(PhoneMicStatus())
     val soundToMic = MutableStateFlow(false)
+    val webcamActive = MutableStateFlow(false)
+    val webcamStatus = MutableStateFlow(WebcamStatus())
     val screenStream = MutableStateFlow(false)
     val extScreenActive = MutableStateFlow(false)
     val drivers = MutableStateFlow(DriversStatus())
@@ -228,6 +230,10 @@ class ConnectionManager(
     private val audioPlayer = PhoneAudioPlayer(ctx)
     private val micStreamer = PhoneMicStreamer(ctx)
     val phoneMicLevel = micStreamer.level
+    private val webcamStreamer = ProWebcamStreamer(ctx)
+    val webcamConnected = webcamStreamer.connected
+    val webcamFps = webcamStreamer.fps
+    val webcamCodec = webcamStreamer.codecLabel
     private val streamExec = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pcremote-stream-ctl").apply { isDaemon = true }
     }
@@ -614,10 +620,12 @@ class ConnectionManager(
         micToggleGen.incrementAndGet()
         audioStreamMode.value = ""
         phoneMicMode.value = ""
+        webcamActive.value = false
         val clearScreen = !screenStream.value && !extScreenActive.value
         streamExec.execute {
             audioPlayer.stop()
             micStreamer.stop()
+            webcamStreamer.stop()
             screenClient.stop(clearFrame = clearScreen)
         }
         stopUdp()
@@ -664,6 +672,8 @@ class ConnectionManager(
             phoneMicMode.value = ""
             soundToMic.value = false
             phoneMicStatus.value = PhoneMicStatus()
+            webcamActive.value = false
+            webcamStatus.value = WebcamStatus()
             screenStream.value = false
             extScreenActive.value = false
             gamepadKeepAlive.value = false
@@ -805,9 +815,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.2 on PC")
+                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.3 on PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.2 for crisp H.264")
+                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.3 for crisp H.264")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -1320,14 +1330,32 @@ class ConnectionManager(
                 vigem = o.optBoolean("vigem"),
                 vdd = o.optBoolean("vdd"),
                 vbcable = o.optBoolean("vbcable"),
+                vcam = o.optBoolean("vcam"),
                 extActive = o.optBoolean("extActive"),
                 monitors = o.optInt("monitors", 1),
                 gamepadActive = o.optBoolean("gamepadActive"),
                 gamepadMode = o.optString("gamepadMode"),
                 micActive = o.optBoolean("micActive"),
                 soundToMic = o.optBoolean("soundToMic"),
+                webcamActive = o.optBoolean("webcamActive"),
                 loaded = true,
             )
+            "webcam.state" -> {
+                val active = o.optBoolean("active")
+                val avail = o.optBoolean("available")
+                val codec = o.optString("codec")
+                val w = o.optInt("w", 0)
+                val h = o.optInt("h", 0)
+                val fps = o.optInt("fps", 0)
+                val err = o.optString("err")
+                webcamStatus.value = WebcamStatus(active, avail, codec, w, h, fps, err)
+                drivers.value = drivers.value.copy(vcam = avail, webcamActive = active)
+                if (!active && webcamActive.value && err.isNotBlank()) {
+                    webcamActive.value = false
+                    streamExec.execute { webcamStreamer.stop() }
+                }
+                if (err.isNotBlank()) errors.tryEmit(err)
+            }
             "mic.state" -> {
                 val active = o.optBoolean("active")
                 val mode = o.optString("mode")
@@ -1910,6 +1938,40 @@ class ConnectionManager(
         send("mic.sound_route") { put("toMic", toMic) }
     }
 
+    fun setWebcamStream(on: Boolean, width: Int = 1920, height: Int = 1080) {
+        webcamActive.value = on
+        if (on) {
+            val host = curHost
+            val port = curPort
+            val fp = curFp
+            val devId = curDeviceId
+            val token = curToken
+            val wifiBind = lastGoodWifiBind
+            val online = state.value is Conn.Online && ws != null
+            if (online && host.isNotBlank() && devId.isNotBlank() && token.isNotBlank()) {
+                verifyControlAlive()
+                streamExec.execute {
+                    if (!webcamActive.value) return@execute
+                    webcamStreamer.start(host, port, fp, devId, token, width, height, wifiBind) { err ->
+                        errors.tryEmit(err)
+                        webcamActive.value = false
+                    }
+                }
+            } else {
+                webcamActive.value = false
+                errors.tryEmit("Not connected to PC")
+            }
+        } else {
+            streamExec.execute { webcamStreamer.stop() }
+        }
+    }
+
+    fun submitWebcamFrame(image: androidx.camera.core.ImageProxy, mirror: Boolean) {
+        webcamStreamer.submitImageProxy(image, mirror)
+    }
+
+    fun requestWebcamKeyFrame() = webcamStreamer.requestKeyFrame()
+
     fun setScreenStream(on: Boolean) {
         screenStream.value = on
         if (on) {
@@ -2163,7 +2225,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(20_000L) { waiter.await() }
         if (res == null) {
             pendingSnaps.remove(reqId)
-            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.2 is running on Windows")
+            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.3 is running on Windows")
         }
         return res
     }
@@ -2187,7 +2249,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(8000L) { waiter.await() }
         if (res == null) {
             pendingHandoffSends.remove(reqId)
-            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.2)")
+            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.3)")
         }
         return res
     }

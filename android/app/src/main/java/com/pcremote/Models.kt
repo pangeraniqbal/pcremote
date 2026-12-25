@@ -105,13 +105,24 @@ data class DriversStatus(
     val vigem: Boolean = false,
     val vdd: Boolean = false,
     val vbcable: Boolean = false,
+    val vcam: Boolean = false,
     val extActive: Boolean = false,
     val monitors: Int = 1,
     val gamepadActive: Boolean = false,
     val gamepadMode: String = "",
     val micActive: Boolean = false,
     val soundToMic: Boolean = false,
+    val webcamActive: Boolean = false,
     val loaded: Boolean = false,
+)
+data class WebcamStatus(
+    val active: Boolean = false,
+    val available: Boolean = false,
+    val codec: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Int = 0,
+    val err: String = "",
 )
 data class PhoneMicStatus(
     val active: Boolean = false,
