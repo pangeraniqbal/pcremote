@@ -404,7 +404,7 @@ static class AudioController
                 {
                     string id = d.ID ?? "";
                     string name = d.FriendlyName ?? "";
-                    if (id.Length > 0 && name.Length > 0)
+                    if (id.Length > 0 && name.Length > 0 && !VirtualMicManager.IsVbCableName(name))
                         res.Add(new AudioOutputDevice(id, name, string.Equals(id, defId, StringComparison.OrdinalIgnoreCase)));
                 }
                 catch { }
@@ -498,6 +498,7 @@ static class AudioController
                 {
                     string devId = d.ID ?? "";
                     string devName = d.FriendlyName ?? "";
+                    if (VirtualMicManager.IsVbCableName(devName)) continue;
                     bool isDefDev = string.Equals(devId, defId, StringComparison.OrdinalIgnoreCase);
                     // MMDevice baru sudah mengisi sesi segar saat AudioSessionManager dibuat (tidak perlu RefreshSessions 2x!)
                     var ss = d.AudioSessionManager.Sessions;
@@ -1400,6 +1401,9 @@ static class Soundboard
                 _ = Task.Run(handle.DisposeOnce);
             };
             playbackDone = handle.Done.Task;
+            // Suntikkan juga ke Virtual Mic (CABLE Input) bila Mic HP atau Soundboard-to-Mic aktif (monitor lokal tetap jalan!)
+            if (VirtualMicManager.ShouldInjectSoundboard)
+                VirtualMicManager.PlaySoundClip(path, vol);
             output.Play();
             EmitState(true, cid, clipName, durMs);
             return (true, null);
@@ -1437,6 +1441,7 @@ static class Soundboard
             current = null;
         }
         old?.DisposeOnce();
+        VirtualMicManager.StopSoundClip();
         EmitState(false, "", "", 0);
     }
 }

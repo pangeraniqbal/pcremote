@@ -20,7 +20,12 @@ static class Program
         // tidak memulai GUI/tray dan langsung keluar dengan exit code 0 (berhasil) / 1 (gagal).
         if (args.Contains("--install-drivers"))
         {
-            var (ok, _) = DriverManager.InstallMissingDrivers(installVigem: true, installVdd: true);
+            var (ok, _) = DriverManager.InstallMissingDrivers(installVigem: true, installVdd: true, installVbCable: true);
+            return ok ? 0 : 1;
+        }
+        if (args.Contains("--install-vbcable"))
+        {
+            var (ok, _) = DriverManager.InstallMissingDrivers(installVigem: false, installVdd: false, installVbCable: true);
             return ok ? 0 : 1;
         }
         if (args.Contains("--uninstall-drivers-owned"))

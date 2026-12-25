@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
@@ -94,6 +95,9 @@ fun SettingsPage(onBack: () -> Unit) {
     val drivers by Core.conn.drivers.collectAsStateWithLifecycle()
     val gpStatus by Core.conn.gamepadStatus.collectAsStateWithLifecycle()
     val gpKeepAlive by Core.conn.gamepadKeepAlive.collectAsStateWithLifecycle()
+    val micOn by Core.conn.phoneMicActive.collectAsStateWithLifecycle()
+    val micMuted by Core.conn.phoneMicMuted.collectAsStateWithLifecycle()
+    val micMode by Core.conn.phoneMicMode.collectAsStateWithLifecycle()
     val hasGyro = remember(ctx) { hasGyroscopeSensor(ctx) }
 
     var savedHost by remember { mutableStateOf("") }
@@ -217,6 +221,15 @@ fun SettingsPage(onBack: () -> Unit) {
                                 }
                                 append(" · Audio: $am")
                             }
+                            if (micOn) {
+                                val mm = when {
+                                    micMuted -> "Muted"
+                                    micMode == "udp" -> "Opus UDP"
+                                    micMode == "ws" -> "Opus WS"
+                                    else -> "Connecting…"
+                                }
+                                append(" · Mic: $mm")
+                            }
                         }
                         Text(
                             diag,
@@ -267,6 +280,12 @@ fun SettingsPage(onBack: () -> Unit) {
         val extDotColor = when {
             !online -> Line
             drivers.vdd || drivers.monitors >= 2 -> Good
+            drivers.loaded -> Warn
+            else -> Muted
+        }
+        val micDotColor = when {
+            !online -> Line
+            drivers.vbcable || micOn -> Good
             drivers.loaded -> Warn
             else -> Muted
         }
@@ -326,6 +345,46 @@ fun SettingsPage(onBack: () -> Unit) {
                         Core.screenFullscreen.value = false
                         Core.showSettings.value = false
                         Core.extDisplayMode.value = true
+                    }
+                }
+                InsetDivider(startInset = 16.dp)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        SettingsListRow(
+                            label = "Wireless Mic",
+                            icon = Icons.Default.Mic,
+                            statusDotColor = micDotColor,
+                        ) {
+                            if (!online) {
+                                Core.toasts.tryEmit("Not connected to PC")
+                            } else {
+                                Core.padKb.value = false
+                                Core.padGyro.value = false
+                                Core.screenFullscreen.value = false
+                                Core.showSettings.value = false
+                                Core.phoneMicMode.value = true
+                            }
+                        }
+                    }
+                    if (micOn) {
+                        Box(
+                            Modifier
+                                .padding(end = 12.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Surf2)
+                                .clickable {
+                                    Core.conn.setPhoneMic(false)
+                                    Core.toasts.tryEmit("Wireless Mic stopped")
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Stop", color = Danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -546,7 +605,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Version", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("AllDeck v26.1", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("AllDeck v26.2", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

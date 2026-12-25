@@ -117,7 +117,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "26.1";
+    public const string AppVersion = "26.2";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -182,7 +182,9 @@ sealed class RemoteServer : IDisposable
         screenStream.IdleStopped += OnScreenIdleStopped;
         extScreenStream.IdleStopped += OnScreenIdleStopped;
         screenStream.TargetChanged += OnScreenTargetChanged;
-        MemoryTrimmer.IsBusyCheck = () => screenStream.HasClients || extScreenStream.HasClients || audioStream.IsRunning;
+        VirtualMicManager.StateChanged += OnVirtualMicStateChanged;
+        MemoryTrimmer.IsBusyCheck = () => screenStream.HasClients || extScreenStream.HasClients || audioStream.IsRunning || VirtualMicManager.IsPhoneMicActive;
+        _ = Task.Run(VirtualMicManager.EnsureIdleHidden);
         audioWatcher = new AudioEndpointWatcher(
             onDefaultChanged: id => OnDefaultOutputChanged(id),
             onTopologyChanged: () =>
@@ -223,6 +225,7 @@ sealed class RemoteServer : IDisposable
 
     void OnDefaultOutputChanged(string newDevId)
     {
+        VirtualMicManager.GuardDefaultRender(newDevId);
         audioStream.NotifyOutputChanged(newDevId);
         outputsDirty = true;
         Kick(120);
@@ -230,6 +233,26 @@ sealed class RemoteServer : IDisposable
         KickMixer(260);
         KickMixer(650);
     }
+
+    void OnVirtualMicStateChanged(VirtualMicState st)
+    {
+        Broadcast(MicStateMsg(st));
+        Broadcast(DriversMsg());
+        Raise();
+    }
+
+    static object MicStateMsg(VirtualMicState st) => new
+    {
+        t = "mic.state",
+        active = st.Active,
+        mode = st.Mode,
+        vbcable = st.VbCableInstalled,
+        soundToMic = st.SoundToMic,
+        autoDefault = st.AutoDefault,
+        err = st.Error,
+    };
+
+    public void ShutdownVirtualMicBeforeDriverChange() => VirtualMicManager.Shutdown();
 
     void OnMacroStateChanged(string kind)
     {
@@ -289,10 +312,13 @@ sealed class RemoteServer : IDisposable
             t = "drivers.status",
             vigem = d.ViGEmInstalled,
             vdd = d.VddInstalled,
+            vbcable = d.VbCableInstalled,
             extActive = ext.Active,
             monitors = ext.MonitorCount,
             gamepadActive = gamepad.IsActive,
             gamepadMode = gamepad.ActiveModeCode,
+            micActive = VirtualMicManager.IsPhoneMicActive,
+            soundToMic = VirtualMicManager.IsSoundToMicActive,
         };
     }
 
@@ -353,6 +379,8 @@ sealed class RemoteServer : IDisposable
         if (!string.IsNullOrEmpty(em)) parts.Add("Display #2 " + em);
         string gm = gamepad.ActiveModeLabel;
         if (!string.IsNullOrEmpty(gm)) parts.Add(gm);
+        string mm = VirtualMicManager.ActiveModeLabel;
+        if (!string.IsNullOrEmpty(mm)) parts.Add(mm);
         long now = Environment.TickCount64;
         bool udpAud = clients.Values.Any(x => x.Authed && x.AudioWant && x.AudioUdpEp != null && now - Volatile.Read(ref x.AudioUdpLastSeen) < 12000);
         bool wsAud = clients.Values.Any(x => x.IsAudio);
@@ -488,7 +516,11 @@ sealed class RemoteServer : IDisposable
         {
             Volatile.Write(ref extAbandonedAt, Environment.TickCount64);
         }
-        if (!wasScreen && !wasAudio) fileReceiver.AbortAllForClient(c.Id);
+        if (!wasScreen && !wasAudio)
+        {
+            fileReceiver.AbortAllForClient(c.Id);
+            VirtualMicManager.OnClientDisconnected(c.Id, clients.Values.Any(x => x.Authed));
+        }
         if (Interlocked.Exchange(ref c.HeldBtnMask, 0) != 0) Input.ReleaseAllHeld();
         clients.TryRemove(c.Id, out _);
         if (!wasScreen && !wasAudio && c.UdpSid != 0) udpClients.TryRemove(c.UdpSid, out _);
@@ -1460,6 +1492,66 @@ sealed class RemoteServer : IDisposable
                 Soundboard.StopAll();
                 break;
 
+            // ---- Wireless Pro Mic + Real Soundboard Injector (VB-CABLE, auto-hidden saat idle)
+            case "mic.stream":
+            {
+                bool on = J.Bool(r, "on");
+                bool autoDef = !r.TryGetProperty("autoDefault", out var ad) || ad.ValueKind != JsonValueKind.False;
+                bool s2m = J.Bool(r, "soundToMic");
+                _ = Task.Run(async () =>
+                {
+                    if (on)
+                    {
+                        var st = VirtualMicManager.StartPhoneMic(c.Id, autoDef, s2m);
+                        await SendAsync(c, MicStateMsg(st));
+                    }
+                    else
+                    {
+                        VirtualMicManager.StopPhoneMic(c.Id);
+                        await SendAsync(c, MicStateMsg(VirtualMicManager.GetState()));
+                    }
+                });
+                break;
+            }
+            case "mic.config":
+            {
+                bool autoDef = !r.TryGetProperty("autoDefault", out var ad) || ad.ValueKind != JsonValueKind.False;
+                bool s2m = J.Bool(r, "soundToMic");
+                _ = Task.Run(() => VirtualMicManager.UpdateConfig(c.Id, autoDef, s2m));
+                break;
+            }
+            case "mic.sound_route":
+            {
+                bool toMic = J.Bool(r, "toMic");
+                _ = Task.Run(async () =>
+                {
+                    var st = VirtualMicManager.SetSoundToMic(toMic);
+                    await SendAsync(c, MicStateMsg(st));
+                });
+                break;
+            }
+            case "mic.opus":
+            {
+                uint seq = r.TryGetProperty("seq", out var sq) && sq.ValueKind == JsonValueKind.Number
+                    ? (sq.TryGetUInt32(out var u) ? u : (uint)Math.Max(0L, sq.GetInt64())) : 0u;
+                bool muted = J.Bool(r, "muted");
+                string b64 = J.Str(r, "data") ?? "";
+                if (muted || b64.Length == 0)
+                {
+                    VirtualMicManager.PushVoiceOpus(c.Id, seq, Array.Empty<byte>(), 0, 0, true, "ws");
+                }
+                else
+                {
+                    try
+                    {
+                        byte[] raw = Convert.FromBase64String(b64);
+                        VirtualMicManager.PushVoiceOpus(c.Id, seq, raw, 0, raw.Length, false, "ws");
+                    }
+                    catch { }
+                }
+                break;
+            }
+
             // ---- Snap-to-PC (Auto-Paste Gambar / Windows 11 Native OCR / Save & Open) & Continuity Handoff
             case "handoff.snap":
             {
@@ -1758,6 +1850,7 @@ sealed class RemoteServer : IDisposable
             await SendAsync(c, AudioMsg(a));
             await SendAsync(c, new { t = "sounds", ids = Soundboard.CachedIds() });
             await SendAsync(c, ScreenTargetMsg(screenStream.CurrentTarget));
+            await SendAsync(c, MicStateMsg(VirtualMicManager.GetState()));
             var m = await media.SnapshotAsync();
             c.LastArtId = m.ArtId;
             await SendAsync(c, MediaMsg(m, includeArt: true));
@@ -2101,6 +2194,30 @@ sealed class RemoteServer : IDisposable
         gamepad.Update(c.Id, buttons, lx, ly, rx, ry, lt, rt);
     }
 
+    void HandleUdpMic(byte[] buf)
+    {
+        // Format PMM1: [0..3]='PMM1', [4..7]=sid, [8..11]=seq, [12..13]=samples, [14..15]=opusLen,
+        // [16..17]=redLen, [18]=flags(bit0=muted), [19]=0, [20..20+opusLen+redLen-1]=payloads, [last 8]=HMAC
+        if (buf.Length < 28) return;
+        int sid = BinaryPrimitives.ReadInt32LittleEndian(buf.AsSpan(4, 4));
+        if (!udpClients.TryGetValue(sid, out var c) || !c.Authed || c.UdpKey == null) return;
+
+        int opusLen = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(14, 2));
+        int redLen = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(16, 2));
+        int bodyLen = 20 + opusLen + redLen;
+        if (opusLen > 512 || redLen > 512 || bodyLen + 8 != buf.Length) return;
+
+        Span<byte> mac = stackalloc byte[32];
+        HMACSHA256.HashData(c.UdpKey, buf.AsSpan(0, bodyLen), mac);
+        if (!CryptographicOperations.FixedTimeEquals(mac[..8], buf.AsSpan(bodyLen, 8))) return;
+
+        uint seq = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(8, 4));
+        bool muted = (buf[18] & 1) != 0;
+        VirtualMicManager.PushVoiceOpus(
+            c.Id, seq, buf, 20, opusLen, muted, "udp",
+            redLen > 0 ? buf : null, 20 + opusLen, redLen);
+    }
+
     // ------------------------------------------------------------ UDP discovery + low-latency mouse fast-path
     void HandleUdpMouse(byte[] buf)
     {
@@ -2181,6 +2298,11 @@ sealed class RemoteServer : IDisposable
                             HandleUdpGamepad(b);
                             continue;
                         }
+                        if (b.Length >= 28 && b[0] == (byte)'P' && b[1] == (byte)'M' && b[2] == (byte)'M' && b[3] == (byte)'1')
+                        {
+                            HandleUdpMic(b);
+                            continue;
+                        }
                         if (b.Length != 17 || Encoding.ASCII.GetString(b) != "PCREMOTE_DISCOVER") continue;
                         var reply = JsonSerializer.SerializeToUtf8Bytes(new { id = Cfg.ServerId, name = Cfg.Name, port = Port });
                         try { await udp.SendAsync(reply, reply.Length, r.RemoteEndPoint); } catch { }
@@ -2214,11 +2336,14 @@ sealed class RemoteServer : IDisposable
         extScreenStream.ModeChanged -= OnExtScreenModeChanged;
         screenStream.IdleStopped -= OnScreenIdleStopped;
         extScreenStream.IdleStopped -= OnScreenIdleStopped;
+        screenStream.TargetChanged -= OnScreenTargetChanged;
+        VirtualMicManager.StateChanged -= OnVirtualMicStateChanged;
         MemoryTrimmer.IsBusyCheck = null;
         try { audioWatcher?.Dispose(); } catch { }
         audioWatcher = null;
         cts.Cancel();
         lock (netGate) { try { netCts.Cancel(); } catch { } }
+        VirtualMicManager.Shutdown();
         gamepad.Dispose();
         fileReceiver.Dispose();
         audioStream.Dispose();

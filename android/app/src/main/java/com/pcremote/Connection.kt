@@ -126,6 +126,11 @@ class ConnectionManager(
     val cursorPos = MutableSharedFlow<Pair<Int, Int>>(extraBufferCapacity = 4)
     val audioStream = MutableStateFlow(false)
     val audioStreamMode = MutableStateFlow("")
+    val phoneMicActive = MutableStateFlow(false)
+    val phoneMicMuted = MutableStateFlow(false)
+    val phoneMicMode = MutableStateFlow("")
+    val phoneMicStatus = MutableStateFlow(PhoneMicStatus())
+    val soundToMic = MutableStateFlow(false)
     val screenStream = MutableStateFlow(false)
     val extScreenActive = MutableStateFlow(false)
     val drivers = MutableStateFlow(DriversStatus())
@@ -204,6 +209,9 @@ class ConnectionManager(
     @Volatile private var lastGoodWifiBind = true
     private val sessionGen = AtomicLong(0)
     private val audioToggleGen = AtomicInteger(0)
+    private val micToggleGen = AtomicInteger(0)
+    @Volatile private var micAutoDefaultPref = true
+    @Volatile private var micSoundToMicPref = true
     private var job: Job? = null
     private var pingCheckJob: Job? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
@@ -218,6 +226,8 @@ class ConnectionManager(
         runCatching { old.dispatcher.executorService.shutdown() }
     }
     private val audioPlayer = PhoneAudioPlayer(ctx)
+    private val micStreamer = PhoneMicStreamer(ctx)
+    val phoneMicLevel = micStreamer.level
     private val streamExec = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pcremote-stream-ctl").apply { isDaemon = true }
     }
@@ -230,6 +240,14 @@ class ConnectionManager(
             }
         }
         screenClient.onJitterSample = { recordJitterSample(it) }
+        scope.launch {
+            store.micPrefs.collect { mp ->
+                micStreamer.gain = mp.gain
+                micStreamer.noiseGateEnabled = mp.noiseGate
+                micAutoDefaultPref = mp.autoDefault
+                micSoundToMicPref = mp.soundToMic
+            }
+        }
         scope.launch {
             store.streamMode.collect { mode ->
                 userStreamMode.value = mode
@@ -593,10 +611,13 @@ class ConnectionManager(
         w?.cancel()
         if (state.value is Conn.Online) state.value = Conn.Connecting
         audioToggleGen.incrementAndGet()
+        micToggleGen.incrementAndGet()
         audioStreamMode.value = ""
+        phoneMicMode.value = ""
         val clearScreen = !screenStream.value && !extScreenActive.value
         streamExec.execute {
             audioPlayer.stop()
+            micStreamer.stop()
             screenClient.stop(clearFrame = clearScreen)
         }
         stopUdp()
@@ -638,6 +659,11 @@ class ConnectionManager(
             serverVer.value = ""
             audioStream.value = false
             audioStreamMode.value = ""
+            phoneMicActive.value = false
+            phoneMicMuted.value = false
+            phoneMicMode.value = ""
+            soundToMic.value = false
+            phoneMicStatus.value = PhoneMicStatus()
             screenStream.value = false
             extScreenActive.value = false
             gamepadKeepAlive.value = false
@@ -779,9 +805,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.1 on PC")
+                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.2 on PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.1 for crisp H.264")
+                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.2 for crisp H.264")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -790,7 +816,7 @@ class ConnectionManager(
                         stopUdp()
                     }
                     if (audioStream.value) {
-                        AudioStreamService.start(ctx)
+                        AudioStreamService.sync(ctx)
                         val hostSnap = cur.host
                         val portSnap = cur.port
                         val fpSnap = cur.fp
@@ -806,6 +832,25 @@ class ConnectionManager(
                             }
                         }
                         send("audio.stream") { put("on", true); put("codec", "opus") }
+                    }
+                    if (phoneMicActive.value) {
+                        AudioStreamService.sync(ctx)
+                        val hostSnap = cur.host
+                        val portSnap = cur.port
+                        val sidSnap = r.udpSid
+                        val keySnap = r.udpKey
+                        send("mic.stream") {
+                            put("on", true)
+                            put("autoDefault", micAutoDefaultPref)
+                            put("soundToMic", micSoundToMicPref)
+                        }
+                        streamExec.execute {
+                            if (sessionGen.get() == myGen && phoneMicActive.value) {
+                                startMicStreamerInternal(hostSnap, portSnap, sidSnap, keySnap, useWifiBind)
+                            }
+                        }
+                    } else if (soundToMic.value) {
+                        send("mic.sound_route") { put("toMic", true) }
                     }
                     if (extScreenActive.value || screenStream.value) {
                         val hostSnap = cur.host
@@ -925,10 +970,12 @@ class ConnectionManager(
                             streamExec.execute {
                                 if (sessionGen.get() == myGen) {
                                     audioPlayer.stop()
+                                    micStreamer.stop()
                                     screenClient.stop(clearFrame = false)
                                 }
                             }
                             audioStreamMode.value = ""
+                            phoneMicMode.value = ""
                             macroProg.value = MacroProgress()
                             soundProg.value = SoundProgress()
                             gamepadStatus.value = GamepadStatus()
@@ -950,10 +997,15 @@ class ConnectionManager(
                         serverVer.value = ""
                         audioStream.value = false
                         audioStreamMode.value = ""
+                        phoneMicActive.value = false
+                        phoneMicMuted.value = false
+                        phoneMicMode.value = ""
+                        soundToMic.value = false
                         screenStream.value = false
                         streamExec.execute {
                             screenClient.stop(clearFrame = true)
                             audioPlayer.stop()
+                            micStreamer.stop()
                         }
                         AudioStreamService.stop(ctx)
                         store.clearSaved()
@@ -1267,12 +1319,34 @@ class ConnectionManager(
             "drivers.status" -> drivers.value = DriversStatus(
                 vigem = o.optBoolean("vigem"),
                 vdd = o.optBoolean("vdd"),
+                vbcable = o.optBoolean("vbcable"),
                 extActive = o.optBoolean("extActive"),
                 monitors = o.optInt("monitors", 1),
                 gamepadActive = o.optBoolean("gamepadActive"),
                 gamepadMode = o.optString("gamepadMode"),
+                micActive = o.optBoolean("micActive"),
+                soundToMic = o.optBoolean("soundToMic"),
                 loaded = true,
             )
+            "mic.state" -> {
+                val active = o.optBoolean("active")
+                val mode = o.optString("mode")
+                val vb = o.optBoolean("vbcable")
+                val s2m = o.optBoolean("soundToMic")
+                val ad = o.optBoolean("autoDefault", true)
+                val err = o.optString("err")
+                phoneMicStatus.value = PhoneMicStatus(active, mode, vb, s2m, ad, err)
+                soundToMic.value = s2m
+                drivers.value = drivers.value.copy(vbcable = vb, micActive = active, soundToMic = s2m)
+                if (active && mode.isNotBlank()) phoneMicMode.value = mode
+                if (!active && phoneMicActive.value && err.isNotBlank()) {
+                    phoneMicActive.value = false
+                    phoneMicMode.value = ""
+                    streamExec.execute { micStreamer.stop() }
+                    AudioStreamService.sync(ctx)
+                }
+                if (err.isNotBlank()) errors.tryEmit(err)
+            }
             "gamepad.ok" -> {
                 val warn = o.optString("warn")
                 val active = o.optBoolean("active")
@@ -1700,7 +1774,7 @@ class ConnectionManager(
         audioStream.value = on
         if (on) {
             audioStreamMode.value = ""
-            AudioStreamService.start(ctx)
+            AudioStreamService.sync(ctx)
             val host = curHost
             val port = curPort
             val fp = curFp
@@ -1729,7 +1803,7 @@ class ConnectionManager(
         } else {
             audioStreamMode.value = ""
             send("audio.stream") { put("on", false) }
-            AudioStreamService.stop(ctx)
+            AudioStreamService.sync(ctx)
             streamExec.execute {
                 if (audioToggleGen.get() == myToggle && !audioStream.value) {
                     audioPlayer.stop()
@@ -1739,6 +1813,102 @@ class ConnectionManager(
     }
 
     fun togglePhoneSpeaker() = setPhoneSpeaker(!audioStream.value)
+
+    private fun startMicStreamerInternal(host: String, port: Int, sid: Int, key: String, wifiBind: Boolean) {
+        val ok = micStreamer.start(
+            host = host,
+            port = port,
+            udpSid = sid,
+            udpKeyB64 = key,
+            preferWifiBind = wifiBind,
+            onWsFallback = { seq, dataB64, muted ->
+                if (phoneMicActive.value && ws != null) {
+                    send("mic.opus") {
+                        put("seq", seq)
+                        put("muted", muted)
+                        if (!muted && dataB64.isNotEmpty()) put("data", dataB64)
+                    }
+                }
+            },
+            onMode = { m ->
+                if (phoneMicActive.value) phoneMicMode.value = m
+            },
+            onError = { msg ->
+                errors.tryEmit(msg)
+                setPhoneMic(false)
+            },
+        )
+        if (!ok) {
+            phoneMicActive.value = false
+            phoneMicMode.value = ""
+            AudioStreamService.sync(ctx)
+        }
+    }
+
+    fun setPhoneMic(on: Boolean, initialMuted: Boolean = false) {
+        val myToggle = micToggleGen.incrementAndGet()
+        phoneMicActive.value = on
+        if (on) {
+            phoneMicMuted.value = initialMuted
+            micStreamer.muted = initialMuted
+            phoneMicMode.value = ""
+            soundToMic.value = micSoundToMicPref
+            AudioStreamService.sync(ctx)
+            val host = curHost
+            val port = curPort
+            val sid = curUdpSid
+            val key = curUdpKey
+            val wifiBind = lastGoodWifiBind
+            val online = state.value is Conn.Online && ws != null
+            if (online && host.isNotBlank()) {
+                send("mic.stream") {
+                    put("on", true)
+                    put("autoDefault", micAutoDefaultPref)
+                    put("soundToMic", micSoundToMicPref)
+                }
+                verifyControlAlive()
+                streamExec.execute {
+                    if (micToggleGen.get() != myToggle || !phoneMicActive.value) return@execute
+                    startMicStreamerInternal(host, port, sid, key, wifiBind)
+                }
+            } else if (state.value !is Conn.Unpaired) {
+                reconnectNow(rediscoverFirst = true)
+            }
+        } else {
+            phoneMicMuted.value = false
+            micStreamer.muted = false
+            phoneMicMode.value = ""
+            send("mic.stream") { put("on", false) }
+            AudioStreamService.sync(ctx)
+            streamExec.execute {
+                if (micToggleGen.get() == myToggle && !phoneMicActive.value) {
+                    micStreamer.stop()
+                }
+            }
+        }
+    }
+
+    fun setPhoneMicMuted(muted: Boolean) {
+        phoneMicMuted.value = muted
+        micStreamer.muted = muted
+    }
+
+    fun updateMicConfig(autoDefault: Boolean, soundToMicVal: Boolean) {
+        micAutoDefaultPref = autoDefault
+        micSoundToMicPref = soundToMicVal
+        if (phoneMicActive.value) {
+            soundToMic.value = soundToMicVal
+            send("mic.config") {
+                put("autoDefault", autoDefault)
+                put("soundToMic", soundToMicVal)
+            }
+        }
+    }
+
+    fun setSoundToMic(toMic: Boolean) {
+        soundToMic.value = toMic
+        send("mic.sound_route") { put("toMic", toMic) }
+    }
 
     fun setScreenStream(on: Boolean) {
         screenStream.value = on
@@ -1993,7 +2163,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(20_000L) { waiter.await() }
         if (res == null) {
             pendingSnaps.remove(reqId)
-            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.1 is running on Windows")
+            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.2 is running on Windows")
         }
         return res
     }
@@ -2017,7 +2187,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(8000L) { waiter.await() }
         if (res == null) {
             pendingHandoffSends.remove(reqId)
-            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.1)")
+            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.2)")
         }
         return res
     }

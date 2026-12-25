@@ -10,29 +10,47 @@ using Microsoft.Win32;
 
 namespace PCRemote;
 
-sealed record DriverStatus(bool ViGEmInstalled, bool VddInstalled, bool ViGEmByUs, bool VddByUs)
+sealed record DriverStatus(
+    bool ViGEmInstalled,
+    bool VddInstalled,
+    bool VbCableInstalled,
+    bool ViGEmByUs,
+    bool VddByUs,
+    bool VbCableByUs)
 {
-    public bool AllInstalled => ViGEmInstalled && VddInstalled;
+    public bool AllInstalled => ViGEmInstalled && VddInstalled && VbCableInstalled;
 }
 
 /// <summary>
-/// Pengelola pemasangan & penghapusan otomatis driver opsional PC Remote:
+/// Pengelola pemasangan &amp; penghapusan otomatis driver opsional AllDeck:
 /// 1. ViGEmBus v1.22.0 (controller Xbox 360 virtual untuk Mode Gamepad)
-/// 2. Virtual Display Driver MttVDD v26.12.3 (layar ke-2 virtual untuk Mode Layar Eksternal, bertanda tangan resmi SignPath/GlobalSign)
-/// Mencatat driver mana yang dipasang oleh PC Remote di %AppData%\PCRemote\installed_drivers.json agar
-/// uninstall PC Remote hanya menghapus driver miliknya sendiri (tidak mengganggu DS4Windows/Parsec yang sudah ada).
+/// 2. Virtual Display Driver MttVDD v26.12.3 (layar ke-2 virtual untuk Mode Layar Eksternal, bertanda tangan SignPath/GlobalSign)
+/// 3. VB-Audio Virtual Cable Pack 46 (mikrofon nirkabel &amp; Soundboard Injector, WHQL, otomatis disembunyikan saat idle!)
+/// Mencatat driver mana yang dipasang oleh AllDeck di %AppData%\PCRemote\installed_drivers.json agar
+/// uninstall AllDeck menghapus total tanpa jejak semua driver miliknya sendiri tanpa mengganggu driver pihak ketiga yang sudah ada.
 /// </summary>
 static class DriverManager
 {
     const string ViGEmUrl = "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe";
     const string VddZipUrl = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip";
+    static readonly string[] VbCableUrls =
+    {
+        "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip",
+        "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip",
+    };
     const string VddDir = @"C:\VirtualDisplayDriver";
     const string VddHwId = @"Root\MttVDD";
+    static readonly string VbCableStageDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AllDeck", "vbcable");
 
     static readonly Guid GUID_DEVCLASS_DISPLAY = new("4D36E968-E325-11CE-BFC1-08002BE10318");
+    static readonly Guid GUID_DEVCLASS_MEDIA = new("4D36E96C-E325-11CE-BFC1-08002BE10318");
+    static readonly Guid GUID_DEVCLASS_AUDIOENDPOINT = new("C166523C-FE0C-4A94-A586-F1A80CFBBF3E");
     const uint DIGCF_PRESENT = 0x00000002;
     const uint DICD_GENERATE_ID = 0x00000001;
+    const uint SPDRP_DEVICEDESC = 0x00000000;
     const uint SPDRP_HARDWAREID = 0x00000001;
+    const uint SPDRP_FRIENDLYNAME = 0x0000000C;
     const uint DIF_REGISTERDEVICE = 0x00000019;
     const uint DIF_REMOVE = 0x00000005;
     const uint INSTALLFLAG_FORCE = 0x00000001;
@@ -76,6 +94,11 @@ static class DriverManager
     [DllImport("setupapi.dll", SetLastError = true)]
     static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
 
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiGetDeviceInstanceIdW(
+        IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData,
+        StringBuilder DeviceInstanceId, uint DeviceInstanceIdSize, out uint RequiredSize);
+
     [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool UpdateDriverForPlugAndPlayDevicesW(
         IntPtr hwndParent, string HardwareId, string FullInfPath, uint InstallFlags,
@@ -85,6 +108,7 @@ static class DriverManager
     {
         public bool VigemByUs { get; set; }
         public bool VddByUs { get; set; }
+        public bool VbCableByUs { get; set; }
     }
 
     static string MarkerPath => Path.Combine(Config.Dir, "installed_drivers.json");
@@ -136,35 +160,117 @@ static class DriverManager
     /// <summary>Cek cepat (&lt; 2 ms, tanpa Admin) apakah node perangkat Virtual Display Driver (MttVDD) aktif.</summary>
     public static bool IsVddInstalled() => FindMttVddPresent(presentOnly: true);
 
-    static bool FindMttVddPresent(bool presentOnly)
+    /// <summary>Cek cepat (&lt; 2 ms, tanpa Admin) apakah driver audio VB-CABLE terpasang (walau endpoint sedang disembunyikan saat idle).</summary>
+    public static bool IsVbCableInstalled()
     {
-        Guid cls = GUID_DEVCLASS_DISPLAY;
+        try
+        {
+            if (FindClassDevicesMatching(GUID_DEVCLASS_MEDIA, presentOnly: true, "VBAudioVAC", "VB-Audio Virtual Cable").Count > 0)
+                return true;
+        }
+        catch { }
+        return VirtualMicManager.HasVbCableEndpoints();
+    }
+
+    static List<string> FindClassDevicesMatching(Guid classGuid, bool presentOnly, params string[] needles)
+    {
+        var ids = new List<string>();
+        Guid cls = classGuid;
         IntPtr set = SetupDiGetClassDevsW(ref cls, null, IntPtr.Zero, presentOnly ? DIGCF_PRESENT : 0);
-        if (set == IntPtr.Zero || set == INVALID_HANDLE_VALUE) return false;
+        if (set == IntPtr.Zero || set == INVALID_HANDLE_VALUE) return ids;
         try
         {
             var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
             var buf = new byte[1024];
+            var idSb = new StringBuilder(512);
             for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
             {
-                if (SetupDiGetDeviceRegistryPropertyW(set, ref data, SPDRP_HARDWAREID, out _, buf, (uint)buf.Length, out uint req) && req > 0)
+                bool hit = false;
+                foreach (uint prop in new[] { SPDRP_HARDWAREID, SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC })
                 {
-                    int bytes = (int)Math.Min(req, (uint)buf.Length);
-                    string s = Encoding.Unicode.GetString(buf, 0, bytes);
-                    if (s.Contains("MttVDD", StringComparison.OrdinalIgnoreCase))
-                        return true;
+                    if (SetupDiGetDeviceRegistryPropertyW(set, ref data, prop, out _, buf, (uint)buf.Length, out uint req) && req > 0)
+                    {
+                        string s = Encoding.Unicode.GetString(buf, 0, (int)Math.Min(req, (uint)buf.Length));
+                        foreach (var n in needles)
+                        {
+                            if (s.Contains(n, StringComparison.OrdinalIgnoreCase)) { hit = true; break; }
+                        }
+                        if (hit) break;
+                    }
+                }
+                if (hit)
+                {
+                    idSb.Clear();
+                    if (SetupDiGetDeviceInstanceIdW(set, ref data, idSb, (uint)idSb.Capacity, out _))
+                        ids.Add(idSb.ToString());
+                    else
+                        ids.Add($"idx:{i}");
                 }
             }
         }
         catch { }
         finally { SetupDiDestroyDeviceInfoList(set); }
-        return false;
+        return ids;
     }
+
+    static void RemoveClassDevicesMatching(Guid classGuid, params string[] needles)
+    {
+        var instanceIds = new List<string>();
+        Guid cls = classGuid;
+        // Flags = 0: hapus perangkat AKTIF maupun GHOST (non-present) agar tidak tersisa 1 pun jejak!
+        IntPtr set = SetupDiGetClassDevsW(ref cls, null, IntPtr.Zero, 0);
+        if (set != IntPtr.Zero && set != INVALID_HANDLE_VALUE)
+        {
+            try
+            {
+                var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+                var buf = new byte[1024];
+                var idSb = new StringBuilder(512);
+                for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
+                {
+                    bool hit = false;
+                    foreach (uint prop in new[] { SPDRP_HARDWAREID, SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC })
+                    {
+                        if (SetupDiGetDeviceRegistryPropertyW(set, ref data, prop, out _, buf, (uint)buf.Length, out uint req) && req > 0)
+                        {
+                            string s = Encoding.Unicode.GetString(buf, 0, (int)Math.Min(req, (uint)buf.Length));
+                            foreach (var n in needles)
+                            {
+                                if (s.Contains(n, StringComparison.OrdinalIgnoreCase)) { hit = true; break; }
+                            }
+                            if (hit) break;
+                        }
+                    }
+                    if (!hit) continue;
+                    idSb.Clear();
+                    if (SetupDiGetDeviceInstanceIdW(set, ref data, idSb, (uint)idSb.Capacity, out _) && idSb.Length > 0)
+                        instanceIds.Add(idSb.ToString());
+                    SetupDiCallClassInstaller(DIF_REMOVE, set, ref data);
+                }
+            }
+            catch { }
+            finally { SetupDiDestroyDeviceInfoList(set); }
+        }
+
+        foreach (var inst in instanceIds.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            RunQuiet("pnputil.exe", $"/remove-device \"{inst}\" /subtree /force", 25_000);
+        }
+    }
+
+    static bool FindMttVddPresent(bool presentOnly) =>
+        FindClassDevicesMatching(GUID_DEVCLASS_DISPLAY, presentOnly, "MttVDD").Count > 0;
 
     public static DriverStatus GetStatus()
     {
         var m = LoadMarker();
-        return new DriverStatus(IsViGEmInstalled(), IsVddInstalled(), m.VigemByUs, m.VddByUs);
+        return new DriverStatus(
+            IsViGEmInstalled(),
+            IsVddInstalled(),
+            IsVbCableInstalled(),
+            m.VigemByUs,
+            m.VddByUs,
+            m.VbCableByUs);
     }
 
     /// <summary>Menjalankan PCRemote.exe sendiri secara elevated dengan argumen CLI khusus (1 klik UAC).</summary>
@@ -188,17 +294,20 @@ static class DriverManager
         catch { return false; }
     }
 
-    /// <summary>Memasang ViGEmBus dan/atau Virtual Display Driver secara otomatis & senyap (wajib Administrator).</summary>
-    public static (bool Ok, string Message) InstallMissingDrivers(bool installVigem = true, bool installVdd = true)
+    /// <summary>Memasang ViGEmBus, Virtual Display Driver, dan/atau VB-CABLE secara otomatis &amp; senyap (wajib Administrator).</summary>
+    public static (bool Ok, string Message) InstallMissingDrivers(
+        bool installVigem = true,
+        bool installVdd = true,
+        bool installVbCable = true)
     {
-        if (!IsElevated()) return (false, "Memerlukan hak akses Administrator.");
+        if (!IsElevated()) return (false, "Administrator privileges are required.");
 
         var marker = LoadMarker();
         var errs = new List<string>();
         bool hadSingleMonitor = Screen.AllScreens.Length <= 1;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/26.1 (Windows)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/26.2 (Windows)");
 
         if (installVigem && !IsViGEmInstalled())
         {
@@ -215,13 +324,86 @@ static class DriverManager
         }
         else if (installVdd && IsVddInstalled())
         {
-            // Pastikan profil resolusi 20:9 Tajam (2400x1080) ikut tersimpan bila driver dipasang oleh PC Remote
             EnsureVddSettingsXml(overwriteIfMissingOnly: !marker.VddByUs);
         }
 
+        if (installVbCable && !IsVbCableInstalled())
+        {
+            var (ok, err) = InstallVbCable(http);
+            if (ok) { marker.VbCableByUs = true; SaveMarker(marker); }
+            else errs.Add("VB-CABLE: " + err);
+        }
+        else if (installVbCable && IsVbCableInstalled() && marker.VbCableByUs)
+        {
+            VirtualMicManager.EnsureIdleHidden();
+        }
+
         if (errs.Count == 0)
-            return (true, "Gamepad & External Display drivers are ready.");
+            return (true, "Gamepad, External Display & Wireless Mic drivers are ready.");
         return (false, string.Join("\n", errs));
+    }
+
+    static (bool Ok, string Err) InstallVbCable(HttpClient http)
+    {
+        var (savedRender, savedCapture) = VirtualMicManager.CaptureCurrentNonVbDefaults();
+        string zipPath = Path.Combine(Path.GetTempPath(), $"AllDeck_VBCable_{Environment.ProcessId}.zip");
+        try
+        {
+            Exception? lastEx = null;
+            bool downloaded = false;
+            foreach (var url in VbCableUrls)
+            {
+                try
+                {
+                    using var resp = http.GetAsync(url).GetAwaiter().GetResult();
+                    resp.EnsureSuccessStatusCode();
+                    using var fs = File.Create(zipPath);
+                    resp.Content.CopyToAsync(fs).GetAwaiter().GetResult();
+                    downloaded = true;
+                    break;
+                }
+                catch (Exception ex) { lastEx = ex; }
+            }
+            if (!downloaded) return (false, lastEx?.Message ?? "Failed to download VB-CABLE package.");
+
+            try { if (Directory.Exists(VbCableStageDir)) Directory.Delete(VbCableStageDir, true); } catch { }
+            Directory.CreateDirectory(VbCableStageDir);
+            ZipFile.ExtractToDirectory(zipPath, VbCableStageDir, overwriteFiles: true);
+
+            string? setupExe = Directory.GetFiles(VbCableStageDir, "VBCABLE_Setup_x64.exe", SearchOption.AllDirectories)
+                .FirstOrDefault();
+            if (string.IsNullOrEmpty(setupExe))
+                return (false, "VBCABLE_Setup_x64.exe not found in driver archive.");
+
+            using (var p = Process.Start(new ProcessStartInfo(setupExe, "-i -h")
+            {
+                WorkingDirectory = Path.GetDirectoryName(setupExe)!,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            }))
+            {
+                if (p == null) return (false, "Failed to start VB-CABLE setup.");
+                p.WaitForExit(90_000);
+            }
+
+            for (int i = 0; i < 24 && !VirtualMicManager.HasVbCableEndpoints(); i++)
+                Thread.Sleep(200);
+            Thread.Sleep(350);
+
+            VirtualMicManager.RestoreRealDefaults(savedRender, savedCapture);
+            VirtualMicManager.SetVbCableEnabled(false);
+
+            return IsVbCableInstalled() ? (true, "") : (false, "VB-CABLE driver did not register.");
+        }
+        catch (Exception ex)
+        {
+            VirtualMicManager.RestoreRealDefaults(savedRender, savedCapture);
+            return (false, ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+        }
     }
 
     static (bool Ok, string Err) InstallViGEm(HttpClient http)
@@ -443,18 +625,24 @@ static class DriverManager
     }
 
     /// <summary>
-    /// Menghapus driver Virtual Display & ViGEmBus secara bersih.
-    /// Jika onlyOwnedByUs = true (dipakai saat Windows Uninstall), hanya menghapus driver yang memang dipasang oleh PC Remote.
-    /// Jika cleanupSystem = true, sekaligus membersihkan Task Scheduler Admin & aturan Firewall PC Remote.
+    /// Menghapus driver Virtual Display, ViGEmBus, &amp; VB-CABLE secara menyeluruh tanpa jejak.
+    /// Jika onlyOwnedByUs = true (dipakai saat Windows Uninstall), hanya menghapus driver yang memang dipasang oleh AllDeck.
+    /// Jika cleanupSystem = true, sekaligus membersihkan Task Scheduler Admin, aturan Firewall, &amp; folder staging ProgramData.
     /// </summary>
     public static (bool Ok, string Message) UninstallDrivers(bool onlyOwnedByUs, bool cleanupSystem = false)
     {
-        if (!IsElevated()) return (false, "Memerlukan hak akses Administrator.");
+        if (!IsElevated()) return (false, "Administrator privileges are required.");
 
         var marker = LoadMarker();
         bool removeVdd = !onlyOwnedByUs || marker.VddByUs;
         bool removeVigem = !onlyOwnedByUs || marker.VigemByUs;
+        bool removeVbCable = !onlyOwnedByUs || marker.VbCableByUs;
 
+        if (removeVbCable)
+        {
+            UninstallVbCable();
+            marker.VbCableByUs = false;
+        }
         if (removeVdd)
         {
             UninstallVdd();
@@ -480,6 +668,8 @@ static class DriverManager
                 using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
                 k?.DeleteValue("AllDeck", false);
                 k?.DeleteValue("PCRemote", false);
+                string progData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AllDeck");
+                if (Directory.Exists(progData)) Directory.Delete(progData, true);
             }
             catch { }
         }
@@ -487,48 +677,73 @@ static class DriverManager
         return (true, "Driver cleanup completed.");
     }
 
+    static void UninstallVbCable()
+    {
+        try
+        {
+            var (realRender, realCapture) = VirtualMicManager.FindBestRealAudioDevices();
+            VirtualMicManager.RestoreRealDefaults(realRender, realCapture);
+            VirtualMicManager.SetVbCableEnabled(false);
+            Thread.Sleep(200);
+        }
+        catch { }
+
+        try
+        {
+            if (Directory.Exists(VbCableStageDir))
+            {
+                string? setupExe = Directory.GetFiles(VbCableStageDir, "VBCABLE_Setup_x64.exe", SearchOption.AllDirectories)
+                    .FirstOrDefault();
+                if (!string.IsNullOrEmpty(setupExe))
+                {
+                    using var p = Process.Start(new ProcessStartInfo(setupExe, "-u -h")
+                    {
+                        WorkingDirectory = Path.GetDirectoryName(setupExe)!,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    });
+                    p?.WaitForExit(45_000);
+                }
+            }
+        }
+        catch { }
+
+        RemoveClassDevicesMatching(GUID_DEVCLASS_AUDIOENDPOINT, "VB-Audio Virtual Cable", "VBAudioVAC");
+        RemoveClassDevicesMatching(GUID_DEVCLASS_MEDIA, "VBAudioVAC", "VB-Audio Virtual Cable");
+
+        foreach (var oem in FindPublishedDriverOems("vbaudio_cable", "vbcable"))
+            RunQuiet("pnputil.exe", $"/delete-driver {oem} /uninstall /force", 30_000);
+
+        try { if (Directory.Exists(VbCableStageDir)) Directory.Delete(VbCableStageDir, true); } catch { }
+        try
+        {
+            if (FindClassDevicesMatching(GUID_DEVCLASS_MEDIA, presentOnly: false, "VBAudioVAC", "VB-Audio Virtual Cable").Count == 0)
+            {
+                RunQuiet("sc.exe", "stop VBAudioVACWDM", 10_000);
+                RunQuiet("sc.exe", "delete VBAudioVACWDM", 10_000);
+            }
+        }
+        catch { }
+
+        RunQuiet("pnputil.exe", "/scan-devices", 15_000);
+    }
+
     static void UninstallVdd()
     {
         try
         {
-            // Kembalikan ke layar internal lebih dulu agar jendela aman kembali ke laptop
             if (Screen.AllScreens.Length > 1)
                 DisplayManager.ApplyInternalOnly();
         }
         catch { }
 
-        // 1. Lepas semua node perangkat Root\MttVDD lewat SetupAPI DIF_REMOVE
-        Guid cls = GUID_DEVCLASS_DISPLAY;
-        IntPtr set = SetupDiGetClassDevsW(ref cls, null, IntPtr.Zero, 0);
-        if (set != IntPtr.Zero && set != INVALID_HANDLE_VALUE)
-        {
-            try
-            {
-                var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
-                var buf = new byte[1024];
-                for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
-                {
-                    if (SetupDiGetDeviceRegistryPropertyW(set, ref data, SPDRP_HARDWAREID, out _, buf, (uint)buf.Length, out uint req) && req > 0)
-                    {
-                        string s = Encoding.Unicode.GetString(buf, 0, (int)Math.Min(req, (uint)buf.Length));
-                        if (s.Contains("MttVDD", StringComparison.OrdinalIgnoreCase))
-                        {
-                            SetupDiCallClassInstaller(DIF_REMOVE, set, ref data);
-                        }
-                    }
-                }
-            }
-            catch { }
-            finally { SetupDiDestroyDeviceInfoList(set); }
-        }
+        RemoveClassDevicesMatching(GUID_DEVCLASS_DISPLAY, "MttVDD");
 
-        // 2. Hapus paket driver mttvdd.inf dari Windows Driver Store via pnputil
         foreach (var oem in FindPublishedDriverOems("mttvdd.inf"))
         {
             RunQuiet("pnputil.exe", $"/delete-driver {oem} /uninstall /force", 30_000);
         }
 
-        // 3. Hapus folder konfigurasi C:\VirtualDisplayDriver
         try { if (Directory.Exists(VddDir)) Directory.Delete(VddDir, true); } catch { }
     }
 
@@ -602,7 +817,7 @@ static class DriverManager
         }
     }
 
-    static List<string> FindPublishedDriverOems(string originalInfName)
+    static List<string> FindPublishedDriverOems(params string[] originalInfNeedles)
     {
         var list = new List<string>();
         try
@@ -628,7 +843,7 @@ static class DriverManager
                     curOem = mOem.Groups[1].Value;
                     continue;
                 }
-                if (curOem != null && line.Contains(originalInfName, StringComparison.OrdinalIgnoreCase))
+                if (curOem != null && originalInfNeedles.Any(n => line.Contains(n, StringComparison.OrdinalIgnoreCase)))
                 {
                     if (!list.Contains(curOem, StringComparer.OrdinalIgnoreCase))
                         list.Add(curOem);

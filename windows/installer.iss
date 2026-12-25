@@ -7,7 +7,7 @@
 ; - Uninstall otomatis menghapus driver yang dipasang AllDeck, Task Scheduler Admin, & aturan Firewall
 
 #ifndef MyAppVersion
-  #define MyAppVersion "26.1"
+  #define MyAppVersion "26.2"
 #endif
 
 [Setup]
@@ -39,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
-Name: "drivers"; Description: "Automatically install Gamepad Mode (ViGEmBus) && External Display (Virtual Display) drivers"; GroupDescription: "Extra Features (requires internet, automatically removed on uninstall):"
+Name: "drivers"; Description: "Automatically install Gamepad (ViGEmBus), External Display (Virtual Display) && Wireless Mic (VB-CABLE, auto-hidden when idle)"; GroupDescription: "Extra Features (requires internet, automatically removed completely on uninstall):"
 
 [InstallDelete]
 ; Bersihkan executable & pintasan lama dari versi PC Remote agar tidak terjadi duplikat
@@ -64,8 +64,8 @@ Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""AllDeck
 Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""AllDeck UDP"" dir=in action=allow protocol=UDP localport=45820 profile=any"; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Firewall rules..."
 ; Migrasikan auto-start Task Scheduler / Registry dari PC Remote ke AllDeck secara otomatis
 Filename: "{app}\AllDeck.exe"; Parameters: "--migrate-autostart"; Flags: runhidden waituntilterminated; StatusMsg: "Syncing auto-start settings..."
-; Pasang otomatis driver ViGEmBus & MttVDD jika belum terpasang (skip otomatis jika sudah ada!)
-Filename: "{app}\AllDeck.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Installing Gamepad & External Display drivers (may take 15-40 seconds)..."
+; Pasang otomatis driver ViGEmBus, MttVDD, & VB-CABLE jika belum terpasang (skip otomatis jika sudah ada!)
+Filename: "{app}\AllDeck.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Installing Gamepad, External Display & Wireless Mic drivers (may take 20-50 seconds)..."
 ; Jalankan AllDeck setelah pemasangan / update selesai (di sesi user normal)
 Filename: "{app}\AllDeck.exe"; Description: "Launch AllDeck"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
@@ -74,6 +74,9 @@ Filename: "{app}\AllDeck.exe"; Description: "Launch AllDeck"; Flags: nowait post
 Filename: "taskkill.exe"; Parameters: "/F /IM AllDeck.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillAllDeck"
 Filename: "taskkill.exe"; Parameters: "/F /IM PCRemote.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillPCRemote"
 Filename: "{app}\AllDeck.exe"; Parameters: "--uninstall-drivers-owned"; Flags: runhidden waituntilterminated; RunOnceId: "CleanupDrivers"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{commonappdata}\AllDeck"
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

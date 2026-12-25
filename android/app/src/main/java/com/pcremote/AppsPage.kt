@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
@@ -624,6 +625,8 @@ fun AppsPage() {
     val macros = macrosState.orEmpty()
     val pcApps by Core.conn.pcApps.collectAsStateWithLifecycle()
     val connState by Core.conn.state.collectAsStateWithLifecycle()
+    val drivers by Core.conn.drivers.collectAsStateWithLifecycle()
+    val soundToMic by Core.conn.soundToMic.collectAsStateWithLifecycle()
     val prog by Core.conn.macroProg.collectAsStateWithLifecycle()
     val soundProg by Core.conn.soundProg.collectAsStateWithLifecycle()
 
@@ -748,6 +751,7 @@ fun AppsPage() {
     val curReordering = if (isAppsTab) appReordering else macroReordering
     val curFolders = if (isAppsTab) appFolders else macroFolders
     val curFolder = if (isAppsTab) curAppFolder else curMacroFolder
+    val showToMicPill = !isAppsTab && !curReordering && (drivers.vbcable || soundToMic)
 
     val filterRow: @Composable (Modifier) -> Unit = { mod ->
         if (curReordering) {
@@ -782,16 +786,54 @@ fun AppsPage() {
             }
         } else {
             Row(
-                mod.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                mod,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Pill("All", curFolder.isEmpty(), compact = compact) {
-                    if (isAppsTab) curAppFolder = "" else curMacroFolder = ""
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (curFolders.isNotEmpty() || wide) {
+                        Pill("All", curFolder.isEmpty(), compact = compact) {
+                            if (isAppsTab) curAppFolder = "" else curMacroFolder = ""
+                        }
+                        curFolders.forEach { f ->
+                            Pill(f, curFolder.equals(f, ignoreCase = true), compact = compact) {
+                                if (isAppsTab) curAppFolder = f else curMacroFolder = f
+                            }
+                        }
+                    }
                 }
-                curFolders.forEach { f ->
-                    Pill(f, curFolder.equals(f, ignoreCase = true), compact = compact) {
-                        if (isAppsTab) curAppFolder = f else curMacroFolder = f
+                if (showToMicPill) {
+                    val (mInt, mScale) = rememberPressInteraction(0.94f)
+                    val mBg by animateColorAsState(if (soundToMic) Accent else Surf, tween(160), label = "s2mBg")
+                    val mFg by animateColorAsState(if (soundToMic) Ink else ChipText, tween(160), label = "s2mFg")
+                    Row(
+                        Modifier
+                            .scaleLayer(mScale)
+                            .height(if (compact) 32.dp else 38.dp)
+                            .clip(CircleShape)
+                            .background(mBg)
+                            .clickable(interactionSource = mInt, indication = LocalIndication.current) {
+                                val next = !soundToMic
+                                Core.conn.setSoundToMic(next)
+                                Core.toasts.tryEmit(if (next) "Soundboard -> PC Mic ON" else "Soundboard -> PC Mic OFF")
+                            }
+                            .padding(horizontal = if (compact) 11.dp else 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Default.Mic, null, tint = mFg, modifier = Modifier.size(if (compact) 14.dp else 16.dp))
+                        Text(
+                            if (narrow) "Mic" else "To Mic",
+                            color = mFg,
+                            fontSize = if (compact) 12.sp else 13.sp,
+                            fontWeight = if (soundToMic) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -842,7 +884,7 @@ fun AppsPage() {
                 fontSize = if (narrow) 13.sp else 14.5.sp,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (curReordering || curFolders.isNotEmpty()) {
+            if (curReordering || curFolders.isNotEmpty() || showToMicPill) {
                 filterRow(Modifier.fillMaxWidth())
             }
         }

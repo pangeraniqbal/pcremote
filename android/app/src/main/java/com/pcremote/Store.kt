@@ -57,6 +57,13 @@ data class GamepadPrefs(
     val rumble: Boolean = true,
     val kbRmb: Boolean = true,
 )
+data class MicPrefs(
+    val gain: Float = 1.0f,
+    val noiseGate: Boolean = true,
+    val ptt: Boolean = false,
+    val autoDefault: Boolean = true,
+    val soundToMic: Boolean = true,
+)
 
 /** Semua yang harus bertahan: sesi pairing (token), daftar aplikasi, macro, hotkey, pengaturan pad, & klip soundboard. */
 class Store(private val ctx: Context) {
@@ -87,6 +94,11 @@ class Store(private val ctx: Context) {
         val GP_INVERT_Y = booleanPreferencesKey("gp_invert_y")
         val GP_RUMBLE = booleanPreferencesKey("gp_rumble")
         val GP_KB_RMB = booleanPreferencesKey("gp_kb_rmb")
+        val MIC_GAIN = floatPreferencesKey("mic_gain")
+        val MIC_GATE = booleanPreferencesKey("mic_gate")
+        val MIC_PTT = booleanPreferencesKey("mic_ptt")
+        val MIC_AUTO_DEF = booleanPreferencesKey("mic_auto_def")
+        val MIC_SOUND = booleanPreferencesKey("mic_sound")
     }
 
     private fun soundsDir(): File = File(ctx.filesDir, "sounds").apply { mkdirs() }
@@ -311,6 +323,25 @@ class Store(private val ctx: Context) {
         }
     }
 
+    val micPrefs: Flow<MicPrefs> = ctx.ds.data.map { p ->
+        MicPrefs(
+            gain = (p[K.MIC_GAIN] ?: 1.0f).coerceIn(0.5f, 2.5f),
+            noiseGate = p[K.MIC_GATE] ?: true,
+            ptt = p[K.MIC_PTT] ?: false,
+            autoDefault = p[K.MIC_AUTO_DEF] ?: true,
+            soundToMic = p[K.MIC_SOUND] ?: true,
+        )
+    }
+    suspend fun setMicPrefs(gain: Float, noiseGate: Boolean, ptt: Boolean, autoDefault: Boolean, soundToMic: Boolean) {
+        ctx.ds.edit {
+            it[K.MIC_GAIN] = gain.coerceIn(0.5f, 2.5f)
+            it[K.MIC_GATE] = noiseGate
+            it[K.MIC_PTT] = ptt
+            it[K.MIC_AUTO_DEF] = autoDefault
+            it[K.MIC_SOUND] = soundToMic
+        }
+    }
+
     val voiceLang: Flow<String> = ctx.ds.data.map { raw ->
         when (raw[K.VOICE_LANG]) {
             "auto", "en-US", "id-ID" -> raw[K.VOICE_LANG]!!
@@ -403,6 +434,11 @@ class Store(private val ctx: Context) {
         val gpInvertY = prefs[K.GP_INVERT_Y] ?: false
         val gpRumble = prefs[K.GP_RUMBLE] ?: true
         val gpKbRmb = prefs[K.GP_KB_RMB] ?: true
+        val micGain = (prefs[K.MIC_GAIN] ?: 1.0f).coerceIn(0.5f, 2.5f)
+        val micGate = prefs[K.MIC_GATE] ?: true
+        val micPtt = prefs[K.MIC_PTT] ?: false
+        val micAutoDef = prefs[K.MIC_AUTO_DEF] ?: true
+        val micSound = prefs[K.MIC_SOUND] ?: true
 
         val soundIds = LinkedHashSet<String>()
         for (m in macroList) {
@@ -454,6 +490,15 @@ class Store(private val ctx: Context) {
                     .put("invertY", gpInvertY)
                     .put("rumble", gpRumble)
                     .put("kbRmb", gpKbRmb),
+            )
+            .put(
+                "mic",
+                JSONObject()
+                    .put("gain", micGain.toDouble())
+                    .put("noiseGate", micGate)
+                    .put("ptt", micPtt)
+                    .put("autoDefault", micAutoDef)
+                    .put("soundToMic", micSound),
             )
             .put("sounds", soundsArr)
             .toString(2)
@@ -555,6 +600,15 @@ class Store(private val ctx: Context) {
                     invertY = gp.optBoolean("invertY", false),
                     rumble = gp.optBoolean("rumble", true),
                     kbRmb = gp.optBoolean("kbRmb", true),
+                )
+            }
+            o.optJSONObject("mic")?.let { mc ->
+                setMicPrefs(
+                    gain = mc.optDouble("gain", 1.0).toFloat(),
+                    noiseGate = mc.optBoolean("noiseGate", true),
+                    ptt = mc.optBoolean("ptt", false),
+                    autoDefault = mc.optBoolean("autoDefault", true),
+                    soundToMic = mc.optBoolean("soundToMic", true),
                 )
             }
 

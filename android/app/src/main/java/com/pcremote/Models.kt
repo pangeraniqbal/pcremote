@@ -104,11 +104,22 @@ data class SoundProgress(
 data class DriversStatus(
     val vigem: Boolean = false,
     val vdd: Boolean = false,
+    val vbcable: Boolean = false,
     val extActive: Boolean = false,
     val monitors: Int = 1,
     val gamepadActive: Boolean = false,
     val gamepadMode: String = "",
+    val micActive: Boolean = false,
+    val soundToMic: Boolean = false,
     val loaded: Boolean = false,
+)
+data class PhoneMicStatus(
+    val active: Boolean = false,
+    val mode: String = "",
+    val vbcable: Boolean = false,
+    val soundToMic: Boolean = false,
+    val autoDefault: Boolean = true,
+    val err: String = "",
 )
 data class GamepadStatus(
     val active: Boolean = false,

@@ -138,7 +138,7 @@ class ShareReceiveActivity : ComponentActivity() {
         // Bila aplikasi utama tidak terbuka & Speaker HP mati, hentikan koneksi dingin 400ms setelah pesan terkirim
         Core.scope.launch {
             delay(400L)
-            if (!Core.mainActivityVisible && !Core.conn.audioStream.value) {
+            if (!Core.mainActivityVisible && !Core.conn.audioStream.value && !Core.conn.phoneMicActive.value) {
                 Core.conn.stop()
             }
         }

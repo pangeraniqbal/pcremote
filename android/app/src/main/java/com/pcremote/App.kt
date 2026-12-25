@@ -79,6 +79,8 @@ import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Refresh
@@ -173,6 +175,7 @@ fun App() {
             Core.gamepadMode.value = false
             Core.extDisplayMode.value = false
             Core.snapScannerMode.value = false
+            Core.phoneMicMode.value = false
         }
     }
     CompositionLocalProvider(LocalOverlayHost provides overlayHost) {
@@ -1483,7 +1486,8 @@ private fun MainScreen() {
     val gamepadOn = Core.gamepadMode.value
     val extOn = Core.extDisplayMode.value
     val snapOn = Core.snapScannerMode.value
-    val specialMode = gamepadOn || extOn || snapOn
+    val micScreenOn = Core.phoneMicMode.value
+    val specialMode = gamepadOn || extOn || snapOn || micScreenOn
     val fullscreen = !specialMode && screenOn && Core.screenFullscreen.value
     val hideNav = !specialMode && Core.tab.intValue == 3 && Core.padKb.value
     val landscapeKb = !specialMode && !fullscreen && landscape && hideNav
@@ -1589,6 +1593,15 @@ private fun MainScreen() {
             )
         } else if (snapOn) {
             SnapScannerScreen(onExit = { Core.snapScannerMode.value = false })
+            SnackbarHost(
+                snack,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(bottom = 12.dp),
+            )
+        } else if (micScreenOn) {
+            PhoneMicScreen(onExit = { Core.phoneMicMode.value = false })
             SnackbarHost(
                 snack,
                 modifier = Modifier
@@ -1969,6 +1982,8 @@ private fun TopBar(
     val screenOn by Core.conn.screenStream.collectAsStateWithLifecycle()
     val phoneSpk by Core.conn.audioStream.collectAsStateWithLifecycle()
     val spkMode by Core.conn.audioStreamMode.collectAsStateWithLifecycle()
+    val phoneMic by Core.conn.phoneMicActive.collectAsStateWithLifecycle()
+    val phoneMicMuted by Core.conn.phoneMicMuted.collectAsStateWithLifecycle()
     val macroProg by Core.conn.macroProg.collectAsStateWithLifecycle()
     val soundProg by Core.conn.soundProg.collectAsStateWithLifecycle()
     val hf = LocalHapticFeedback.current
@@ -2080,6 +2095,44 @@ private fun TopBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Default.Stop, "Stop macro/sound", tint = Danger, modifier = Modifier.size(btnIcon))
+            }
+        }
+        if (phoneMic) {
+            val (micInt, micScale) = rememberPressInteraction(0.92f)
+            val micBg by animateColorAsState(if (phoneMicMuted) Surf else Accent, tween(170), label = "topMicBg")
+            Box(
+                Modifier
+                    .padding(end = btnGap)
+                    .scaleLayer(micScale)
+                    .size(btnSize)
+                    .clip(CircleShape)
+                    .background(micBg)
+                    .let { if (phoneMicMuted) it.border(1.dp, Warn.copy(alpha = 0.6f), CircleShape) else it }
+                    .clickable(interactionSource = micInt, indication = LocalIndication.current) {
+                        hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        Core.padKb.value = false
+                        Core.padGyro.value = false
+                        Core.showSettings.value = false
+                        Core.phoneMicMode.value = true
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (phoneMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDescription = "Wireless Mic",
+                    tint = if (phoneMicMuted) Warn else Ink,
+                    modifier = Modifier.size(btnIcon),
+                )
+                if (!phoneMicMuted) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(5.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Good),
+                    )
+                }
             }
         }
         // Speaker HP (lingkaran borderless, #0A6CDB saat aktif)
