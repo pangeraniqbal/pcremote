@@ -995,25 +995,35 @@ public:
         }
 
         // Register sensor profiles (Legacy <=30fps & HighFrameRate) required by Windows 11 Frame Server
-        IMFSensorProfileCollection* col = nullptr;
-        if (SUCCEEDED(MFCreateSensorProfileCollection(&col)) && col)
+        // Resolved dynamically from mfsensorgroup.dll so the DLL loads cleanly even on Windows 10.
+        HMODULE hSg = GetModuleHandleW(L"mfsensorgroup.dll");
+        if (!hSg) hSg = LoadLibraryW(L"mfsensorgroup.dll");
+        if (hSg)
         {
-            IMFSensorProfile* p1 = nullptr;
-            if (SUCCEEDED(MFCreateSensorProfile(KSCAMERAPROFILE_Legacy, 0, nullptr, &p1)) && p1)
+            typedef HRESULT (STDAPICALLTYPE* PFN_CreateCol)(IMFSensorProfileCollection**);
+            typedef HRESULT (STDAPICALLTYPE* PFN_CreateProf)(REFGUID, UINT32, LPCWSTR, IMFSensorProfile**);
+            auto pfnCol = reinterpret_cast<PFN_CreateCol>(GetProcAddress(hSg, "MFCreateSensorProfileCollection"));
+            auto pfnProf = reinterpret_cast<PFN_CreateProf>(GetProcAddress(hSg, "MFCreateSensorProfile"));
+            IMFSensorProfileCollection* col = nullptr;
+            if (pfnCol && pfnProf && SUCCEEDED(pfnCol(&col)) && col)
             {
-                p1->AddProfileFilter(0, L"((RES==;FRT<=30,1;SUT==))");
-                col->AddProfile(p1);
-                p1->Release();
+                IMFSensorProfile* p1 = nullptr;
+                if (SUCCEEDED(pfnProf(KSCAMERAPROFILE_Legacy, 0, nullptr, &p1)) && p1)
+                {
+                    p1->AddProfileFilter(0, L"((RES==;FRT<=30,1;SUT==))");
+                    col->AddProfile(p1);
+                    p1->Release();
+                }
+                IMFSensorProfile* p2 = nullptr;
+                if (SUCCEEDED(pfnProf(KSCAMERAPROFILE_HighFrameRate, 0, nullptr, &p2)) && p2)
+                {
+                    p2->AddProfileFilter(0, L"((RES==;FRT>=30,1;SUT==))");
+                    col->AddProfile(p2);
+                    p2->Release();
+                }
+                SetUnknown(MF_DEVICEMFT_SENSORPROFILE_COLLECTION, col);
+                col->Release();
             }
-            IMFSensorProfile* p2 = nullptr;
-            if (SUCCEEDED(MFCreateSensorProfile(KSCAMERAPROFILE_HighFrameRate, 0, nullptr, &p2)) && p2)
-            {
-                p2->AddProfileFilter(0, L"((RES==;FRT>=30,1;SUT==))");
-                col->AddProfile(p2);
-                p2->Release();
-            }
-            SetUnknown(MF_DEVICEMFT_SENSORPROFILE_COLLECTION, col);
-            col->Release();
         }
 
         m_stream = new (std::nothrow) AllDeckMediaStream();
