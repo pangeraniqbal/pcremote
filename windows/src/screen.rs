@@ -1101,7 +1101,7 @@ impl ScreenStreamer {
 
                 let (got_frame, fatal_err, need_rebuild) = engine.capture_and_encode(
                     want_idr,
-                    if is_idle_screen { 32 } else { 14 },
+                    if is_idle_screen { 32 } else { 18 },
                     |f| {
                         if f.is_idr {
                             last_idr_tick = tick_ms();
@@ -1182,7 +1182,14 @@ impl ScreenStreamer {
                         }
                     }
                 } else if !got_frame && !self.idr_requested.load(Ordering::Acquire) {
-                    wait_100ns(&timer, if is_idle_screen { 100_000 } else { 60_000 });
+                    let sleep_100ns = if is_idle_screen {
+                        100_000
+                    } else if engine.is_using_dxgi() {
+                        15_000
+                    } else {
+                        25_000
+                    };
+                    wait_100ns(&timer, sleep_100ns);
                 }
             }
             drop(engine);

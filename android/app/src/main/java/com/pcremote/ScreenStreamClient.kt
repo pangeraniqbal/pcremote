@@ -168,8 +168,8 @@ class ScreenStreamClient(
 
     fun isRunning(): Boolean = job?.isActive == true
 
-    /** Dipanggil saat TextureView Surface tersedia (termasuk setelah rotasi atau masuk/keluar layar penuh). */
-    fun attachSurface(surface: Surface) {
+    private fun applySurfaceFrameRate(surface: Surface) {
+        if (!surface.isValid) return
         // Kunci refresh rate layar ke 60 Hz (Android 11+ / Xiaomi 14T LTPO) agar bebas micro-judder & hemat baterai
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
@@ -184,6 +184,16 @@ class ScreenStreamClient(
                 surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
             }
         }
+    }
+
+    /** Dipanggil saat ukuran/orientasi TextureView berubah (mis. Landscape <-> Portrait) agar LTPO tetap terkunci 60 Hz. */
+    fun refreshSurfaceFrameRate(surface: Surface) {
+        applySurfaceFrameRate(surface)
+    }
+
+    /** Dipanggil saat TextureView Surface tersedia (termasuk setelah rotasi atau masuk/keluar layar penuh). */
+    fun attachSurface(surface: Surface) {
+        applySurfaceFrameRate(surface)
         synchronized(codecLock) {
             if (activeSurface === surface) return
             releaseCodecLocked()
@@ -469,6 +479,7 @@ class ScreenStreamClient(
         }
 
         val mc = tryBuild(lowLatency = true) ?: tryBuild(lowLatency = false) ?: return null
+        applySurfaceFrameRate(surface)
         mediaCodec = mc
         codecW = w
         codecH = h
@@ -640,6 +651,7 @@ class ScreenStreamClient(
                 var needFallback = false
                 var wantIdr = false
                 var decodedOk = false
+                var codecReconfigured = false
 
                 synchronized(codecLock) {
                     val surf = activeSurface
@@ -667,10 +679,11 @@ class ScreenStreamClient(
                                 else wantIdr = true
                                 return@synchronized
                             }
+                            codecReconfigured = true
                         }
 
                         // Timestamp VSync monotonik 60.00 Hz untuk SurfaceFlinger di mode pacing (hilangkan micro-judder LTPO)
-                        val renderNs = if (targetF > 0 && motionStreak >= 3 && lastBeatNs > 0L) lastBeatNs + 6_000_000L else 0L
+                        val renderNs = if (!codecReconfigured && targetF > 0 && motionStreak >= 3 && lastBeatNs > 0L) lastBeatNs + 6_000_000L else 0L
 
                         // Kuras output siap secara non-blocking SEBELUM mengisi input baru (bebas stall 10 ms!)
                         if (drainOutputs(mc, pkt.w, pkt.h, 0L, renderNs)) {
@@ -693,11 +706,11 @@ class ScreenStreamClient(
                             }
                         }
 
-                        // Untuk frame pertama (belum ada gambar tampil), tunggu lebih sabar (maks ~35 ms) agar langsung muncul
-                        // walau layar PC / Monitor #2 benar-benar diam; untuk frame rutin cukup 2 ms agar bebas stall!
+                        // Untuk frame pertama (belum ada gambar tampil) atau tepat setelah ganti orientasi/resolusi,
+                        // tunggu lebih sabar agar frame perdana langsung muncul mulus tanpa jeda pacing lama
                         if (!decodedOk) {
                             val postTimeoutUs = when {
-                                !hasVideoFrame.value -> 35_000L
+                                !hasVideoFrame.value || codecReconfigured -> 35_000L
                                 targetF > 0 || !moreQueued -> 2_000L
                                 else -> 0L
                             }
@@ -717,6 +730,10 @@ class ScreenStreamClient(
                         if (consecErrors >= 3) needFallback = true
                         else wantIdr = true
                     }
+                }
+                if (codecReconfigured) {
+                    motionStreak = 0
+                    lastBeatNs = System.nanoTime()
                 }
 
                 if (needFallback) {

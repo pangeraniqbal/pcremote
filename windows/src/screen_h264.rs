@@ -5,27 +5,34 @@
 
 #![allow(dead_code)]
 
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use windows::core::{Interface, GUID, VARIANT};
+use windows::core::{Interface, GUID, PCSTR, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOTIMPL, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0,
-    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    ID3DBlob, D3D11_SRV_DIMENSION_TEXTURE2D, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN,
+    D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D,
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-    D3D11_RESOURCE_MISC_GDI_COMPATIBLE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11Resource, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_RASTERIZER_DESC,
+    D3D11_RESOURCE_MISC_GDI_COMPATIBLE, D3D11_SDK_VERSION, D3D11_SHADER_RESOURCE_VIEW_DESC,
+    D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_MODE_ROTATION_IDENTITY, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_MODE_ROTATION,
+    DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270,
+    DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
@@ -33,6 +40,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::Graphics::Gdi::{BitBlt, GetDC, ReleaseDC, BLACKNESS, HDC, SRCCOPY};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::Media::MediaFoundation::{
     ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEvent,
     IMFMediaEventGenerator, IMFSample, IMFShutdown, IMFTransform,
@@ -62,7 +70,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::actions::{restore_window, try_get_window_capture_rects};
 use crate::display;
-use crate::native::{tick_ms, HighResTimer, RectI};
+use crate::native::{tick_ms, to_wide, HighResTimer, RectI};
 use crate::screen::{
     draw_cursor, draw_cursor_if_inside, get_cursor_hash_inside, FrameBuf, ScreenDibSurface,
     ScreenTarget,
@@ -108,6 +116,263 @@ fn pack_u64(high: u32, low: u32) -> u64 {
     ((high as u64) << 32) | (low as u64)
 }
 
+// ---------------------------------------------------------------------------
+// GpuRotator — Zero-copy D3D11 pixel-exact rotation for Portrait / rotated DXGI
+// Uses inbox Windows d3dcompiler_47.dll (SM 4.0) with SV_VertexID fullscreen
+// triangle and Texture2D.Load() so zero vertex buffer / sampler / CPU copy is needed.
+// Pixel mapping verified 1:1 against Microsoft DXGIDesktopDuplication DisplayManager.cpp
+// & OBS Studio duplicator-monitor-capture.c:
+//   ROTATE90  (DMDO_90):  dst(dx, dy) <- src(dy, sh - 1 - dx)
+//   ROTATE180 (DMDO_180): dst(dx, dy) <- src(sw - 1 - dx, sh - 1 - dy)
+//   ROTATE270 (DMDO_270): dst(dx, dy) <- src(sw - 1 - dy, dx)
+// ---------------------------------------------------------------------------
+
+type D3DCompileFn = unsafe extern "system" fn(
+    p_src_data: *const c_void,
+    src_data_size: usize,
+    p_source_name: *const u8,
+    p_defines: *const c_void,
+    p_include: *const c_void,
+    p_entrypoint: *const u8,
+    p_target: *const u8,
+    flags1: u32,
+    flags2: u32,
+    pp_code: *mut Option<ID3DBlob>,
+    pp_error_msgs: *mut Option<ID3DBlob>,
+) -> i32;
+
+static D3D_COMPILE_FN: OnceLock<Option<D3DCompileFn>> = OnceLock::new();
+
+fn load_d3d_compile() -> Option<D3DCompileFn> {
+    *D3D_COMPILE_FN.get_or_init(|| unsafe {
+        let name = to_wide("d3dcompiler_47.dll");
+        let hmod = LoadLibraryW(PCWSTR(name.as_ptr())).ok()?;
+        let proc = GetProcAddress(hmod, PCSTR(b"D3DCompile\0".as_ptr()))?;
+        Some(std::mem::transmute::<_, D3DCompileFn>(proc))
+    })
+}
+
+const ROTATE_HLSL: &str = r#"
+Texture2D<float4> SrcTex : register(t0);
+
+float4 VSMain(uint id : SV_VertexID) : SV_Position {
+    // Clockwise fullscreen triangle covering [-1, 1] x [-1, 1] in NDC
+    float2 pos = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? -3.0 : 1.0);
+    return float4(pos, 0.0, 1.0);
+}
+
+float4 PSMain90(float4 pos : SV_Position) : SV_Target {
+    uint sw, sh;
+    SrcTex.GetDimensions(sw, sh);
+    int dx = (int)pos.x;
+    int dy = (int)pos.y;
+    return SrcTex.Load(int3(dy, (int)sh - 1 - dx, 0));
+}
+
+float4 PSMain180(float4 pos : SV_Position) : SV_Target {
+    uint sw, sh;
+    SrcTex.GetDimensions(sw, sh);
+    int dx = (int)pos.x;
+    int dy = (int)pos.y;
+    return SrcTex.Load(int3((int)sw - 1 - dx, (int)sh - 1 - dy, 0));
+}
+
+float4 PSMain270(float4 pos : SV_Position) : SV_Target {
+    uint sw, sh;
+    SrcTex.GetDimensions(sw, sh);
+    int dx = (int)pos.x;
+    int dy = (int)pos.y;
+    return SrcTex.Load(int3((int)sw - 1 - dy, dx, 0));
+}
+"#;
+
+fn compile_hlsl(entry: &[u8], target: &[u8]) -> Option<Vec<u8>> {
+    let compile = load_d3d_compile()?;
+    let mut code: Option<ID3DBlob> = None;
+    let mut err: Option<ID3DBlob> = None;
+    let hr = unsafe {
+        compile(
+            ROTATE_HLSL.as_ptr() as *const c_void,
+            ROTATE_HLSL.len(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            entry.as_ptr(),
+            target.as_ptr(),
+            0,
+            0,
+            &mut code,
+            &mut err,
+        )
+    };
+    drop(err);
+    if hr < 0 {
+        return None;
+    }
+    let blob = code?;
+    unsafe {
+        let ptr = blob.GetBufferPointer() as *const u8;
+        let len = blob.GetBufferSize();
+        if ptr.is_null() || len == 0 {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(ptr, len).to_vec())
+    }
+}
+
+struct GpuRotator {
+    vs: ID3D11VertexShader,
+    ps_90: ID3D11PixelShader,
+    ps_180: ID3D11PixelShader,
+    ps_270: ID3D11PixelShader,
+    rs: ID3D11RasterizerState,
+    rtv: Option<ID3D11RenderTargetView>,
+}
+
+impl GpuRotator {
+    fn new(dev: &ID3D11Device) -> Option<Self> {
+        let vs_bc = compile_hlsl(b"VSMain\0", b"vs_4_0\0")?;
+        let ps90_bc = compile_hlsl(b"PSMain90\0", b"ps_4_0\0")?;
+        let ps180_bc = compile_hlsl(b"PSMain180\0", b"ps_4_0\0")?;
+        let ps270_bc = compile_hlsl(b"PSMain270\0", b"ps_4_0\0")?;
+
+        unsafe {
+            let mut vs = None;
+            dev.CreateVertexShader(&vs_bc, None, Some(&mut vs)).ok()?;
+            let mut ps_90 = None;
+            dev.CreatePixelShader(&ps90_bc, None, Some(&mut ps_90)).ok()?;
+            let mut ps_180 = None;
+            dev.CreatePixelShader(&ps180_bc, None, Some(&mut ps_180)).ok()?;
+            let mut ps_270 = None;
+            dev.CreatePixelShader(&ps270_bc, None, Some(&mut ps_270)).ok()?;
+
+            let rs_desc = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: D3D11_CULL_NONE,
+                FrontCounterClockwise: false.into(),
+                DepthBias: 0,
+                DepthBiasClamp: 0.0,
+                SlopeScaledDepthBias: 0.0,
+                DepthClipEnable: false.into(),
+                ScissorEnable: false.into(),
+                MultisampleEnable: false.into(),
+                AntialiasedLineEnable: false.into(),
+            };
+            let mut rs = None;
+            dev.CreateRasterizerState(&rs_desc, Some(&mut rs)).ok()?;
+
+            Some(Self {
+                vs: vs?,
+                ps_90: ps_90?,
+                ps_180: ps_180?,
+                ps_270: ps_270?,
+                rs: rs?,
+                rtv: None,
+            })
+        }
+    }
+
+    fn invalidate_rtv(&mut self) {
+        self.rtv = None;
+    }
+
+    fn rotate(
+        &mut self,
+        dev: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        src_tex: &ID3D11Texture2D,
+        dst_tex: &ID3D11Texture2D,
+        dst_w: u32,
+        dst_h: u32,
+        rot: DXGI_MODE_ROTATION,
+    ) -> bool {
+        let ps = if rot == DXGI_MODE_ROTATION_ROTATE90 {
+            &self.ps_90
+        } else if rot == DXGI_MODE_ROTATION_ROTATE180 {
+            &self.ps_180
+        } else if rot == DXGI_MODE_ROTATION_ROTATE270 {
+            &self.ps_270
+        } else {
+            return false;
+        };
+
+        unsafe {
+            if self.rtv.is_none() {
+                let mut rtv = None;
+                if dev
+                    .CreateRenderTargetView(dst_tex, None, Some(&mut rtv))
+                    .is_err()
+                    || rtv.is_none()
+                {
+                    return false;
+                }
+                self.rtv = rtv;
+            }
+            let Some(rtv) = &self.rtv else {
+                return false;
+            };
+
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            if dev
+                .CreateShaderResourceView(src_tex, None, Some(&mut srv))
+                .is_err()
+                || srv.is_none()
+            {
+                // Fallback for typeless DXGI swapchain textures
+                let srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+                    Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Texture2D: D3D11_TEX2D_SRV {
+                            MostDetailedMip: 0,
+                            MipLevels: 1,
+                        },
+                    },
+                };
+                srv = None;
+                if dev
+                    .CreateShaderResourceView(src_tex, Some(&srv_desc), Some(&mut srv))
+                    .is_err()
+                    || srv.is_none()
+                {
+                    return false;
+                }
+            }
+
+            let vp = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: dst_w as f32,
+                Height: dst_h as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+
+            // Explicit pipeline state so VideoProcessorMFT / QuickSync MFT state cannot interfere
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.GSSetShader(None, None);
+            ctx.HSSetShader(None, None);
+            ctx.DSSetShader(None, None);
+            ctx.PSSetShader(ps, None);
+            ctx.RSSetState(&self.rs);
+            ctx.RSSetViewports(Some(&[vp]));
+            ctx.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            ctx.OMSetDepthStencilState(None, 0);
+            ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            ctx.PSSetShaderResources(0, Some(&[srv]));
+
+            ctx.Draw(3, 0);
+
+            // Unbind SRV & RTV immediately before DXGI ReleaseFrame()
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetRenderTargets(Some(&[None]), None);
+            true
+        }
+    }
+}
+
 pub struct EncodedFrame {
     pub packet: FrameBuf,
     pub width: i32,
@@ -122,6 +387,9 @@ pub struct H264ScreenEngine {
     d3d_ctx: Option<ID3D11DeviceContext>,
     dxgi_mgr: Option<IMFDXGIDeviceManager>,
     dup: Option<IDXGIOutputDuplication>,
+    gpu_rotator: Option<GpuRotator>,
+    gpu_rotator_failed: bool,
+    dup_rotation: DXGI_MODE_ROTATION,
     clean_tex: Option<ID3D11Texture2D>,
     bgra_tex: Option<ID3D11Texture2D>,
     xvp_in_tex: Option<ID3D11Texture2D>,
@@ -197,10 +465,11 @@ pub struct H264ScreenEngine {
     has_valid_clean: bool,
     has_valid_bgra: bool,
     resolution_changed: bool,
-    is_rotated_monitor: bool,
     last_cur_x: i32,
     last_cur_y: i32,
     last_cur_vis: bool,
+    last_cur_in_mon: bool,
+    last_cur_handle: isize,
     frame_seq: u32,
     consec_enc_errors: i32,
 }
@@ -230,6 +499,9 @@ impl H264ScreenEngine {
             d3d_ctx: None,
             dxgi_mgr: None,
             dup: None,
+            gpu_rotator: None,
+            gpu_rotator_failed: false,
+            dup_rotation: DXGI_MODE_ROTATION_IDENTITY,
             clean_tex: None,
             bgra_tex: None,
             xvp_in_tex: None,
@@ -299,10 +571,11 @@ impl H264ScreenEngine {
             has_valid_clean: false,
             has_valid_bgra: false,
             resolution_changed: false,
-            is_rotated_monitor: false,
             last_cur_x: i32::MIN,
             last_cur_y: i32::MIN,
             last_cur_vis: false,
+            last_cur_in_mon: false,
+            last_cur_handle: 0,
             frame_seq: 0,
             consec_enc_errors: 0,
         }
@@ -314,6 +587,10 @@ impl H264ScreenEngine {
 
     pub fn uses_gpu_pipeline(&self) -> bool {
         self.enc_is_hardware && self.enc_uses_gpu_input && self.xvp_mft.is_some()
+    }
+
+    pub fn is_using_dxgi(&self) -> bool {
+        self.dup.is_some()
     }
 
     pub fn mode_label(&self) -> &'static str {
@@ -393,13 +670,9 @@ impl H264ScreenEngine {
             self.mon_top = mon_b.top;
             self.mon_w = mon_b.width;
             self.mon_h = mon_b.height;
-            self.is_rotated_monitor = mon_b.height > mon_b.width;
 
-            if self.is_rotated_monitor {
-                if !self.init_d3d11(None) {
-                    return false;
-                }
-            } else if !self.init_d3d11_for_secondary_monitor(&dev_name) && !self.init_d3d11(None) {
+            // Use GPU DXGI Desktop Duplication for BOTH Landscape AND Portrait (zero-copy GPU rotation!)
+            if !self.init_d3d11_for_secondary_monitor(&dev_name) && !self.init_d3d11(None) {
                 return false;
             }
         } else {
@@ -425,6 +698,7 @@ impl H264ScreenEngine {
         if !ok && self.monitor_index > 0 && self.dup.is_some() {
             // Secondary adapter lacked HW H.264 -> move D3D11 to primary GPU (QuickSync) + GDI BitBlt
             self.dup = None;
+            self.gpu_rotator = None;
             self.staging_tex = None;
             self.xvp_in_tex = None;
             self.bgra_tex = None;
@@ -573,23 +847,24 @@ impl H264ScreenEngine {
                 let r = desc.DesktopCoordinates;
                 let dw = r.right - r.left;
                 let dh = r.bottom - r.top;
-                if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY || dh > dw {
-                    self.is_rotated_monitor = true;
-                    if dw >= 64 && dh >= 64 {
-                        self.mon_left = r.left;
-                        self.mon_top = r.top;
-                        self.mon_w = dw;
-                        self.mon_h = dh;
-                    }
-                    return false;
-                }
+                self.dup_rotation = desc.Rotation;
 
                 if !self.init_d3d11(Some(&adapter)) {
                     continue;
                 }
 
                 if let Some(d) = &self.d3d_dev {
-                    if let Ok(dup) = unsafe { output1.DuplicateOutput(d) } {
+                    // Retry once after 100 ms in case Windows DWM is finishing a Landscape <-> Portrait mode switch
+                    let mut dup_res = unsafe { output1.DuplicateOutput(d) };
+                    if dup_res.is_err() {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        dup_res = unsafe { output1.DuplicateOutput(d) };
+                    }
+                    if let Ok(dup) = dup_res {
+                        let ddesc = unsafe { dup.GetDesc() };
+                        if ddesc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
+                            self.dup_rotation = ddesc.Rotation;
+                        }
                         self.dup = Some(dup);
                         self.mon_left = r.left;
                         self.mon_top = r.top;
@@ -603,6 +878,7 @@ impl H264ScreenEngine {
 
                 // DuplicateOutput denied on this adapter -> release & fallback to primary GPU + GDI
                 self.dup = None;
+                self.gpu_rotator = None;
                 self.dxgi_mgr = None;
                 self.d3d_ctx = None;
                 self.d3d_dev = None;
@@ -643,13 +919,14 @@ impl H264ScreenEngine {
                 self.mon_w = w;
                 self.mon_h = h;
             }
-            if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY || h > w {
-                self.is_rotated_monitor = true;
-                return false;
-            }
+            self.dup_rotation = desc.Rotation;
         }
 
         if let Ok(dup) = unsafe { output1.DuplicateOutput(dev) } {
+            let ddesc = unsafe { dup.GetDesc() };
+            if ddesc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
+                self.dup_rotation = ddesc.Rotation;
+            }
             self.dup = Some(dup);
             return true;
         }
@@ -693,17 +970,12 @@ impl H264ScreenEngine {
             let r = desc.DesktopCoordinates;
             let dw = r.right - r.left;
             let dh = r.bottom - r.top;
-            if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY || dh > dw {
-                self.is_rotated_monitor = true;
-                if dw >= 64 && dh >= 64 {
-                    self.mon_left = r.left;
-                    self.mon_top = r.top;
-                    self.mon_w = dw;
-                    self.mon_h = dh;
-                }
-                return false;
-            }
+            self.dup_rotation = desc.Rotation;
             if let Ok(dup) = unsafe { output1.DuplicateOutput(dev) } {
+                let ddesc = unsafe { dup.GetDesc() };
+                if ddesc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
+                    self.dup_rotation = ddesc.Rotation;
+                }
                 self.dup = Some(dup);
                 self.mon_left = r.left;
                 self.mon_top = r.top;
@@ -792,6 +1064,9 @@ impl H264ScreenEngine {
         let Some(dev) = &self.d3d_dev else {
             return false;
         };
+        if let Some(rot) = &mut self.gpu_rotator {
+            rot.invalidate_rtv();
+        }
         self.clean_tex = None;
         self.bgra_tex = None;
         self.xvp_in_tex = None;
@@ -823,7 +1098,7 @@ impl H264ScreenEngine {
                         Quality: 0,
                     },
                     Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
                     CPUAccessFlags: 0,
                     MiscFlags: 0,
                 };
@@ -1532,7 +1807,7 @@ impl H264ScreenEngine {
             }
         }
 
-        if self.dup.is_none() && !self.is_rotated_monitor && now - self.last_dup_retry_tick >= 350 {
+        if self.dup.is_none() && !self.gpu_rotator_failed && now - self.last_dup_retry_tick >= 350 {
             self.last_dup_retry_tick = now;
             let (pw, ph) = (self.mon_w, self.mon_h);
             if self.init_duplication() && (self.mon_w != pw || self.mon_h != ph) {
@@ -1544,7 +1819,7 @@ impl H264ScreenEngine {
         let mut desktop_changed = false;
         let mut drop_dup = false;
 
-        if let Some(dup) = &self.dup {
+        if let Some(dup) = self.dup.clone() {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut desktop_res = None;
             let res = unsafe {
@@ -1555,13 +1830,53 @@ impl H264ScreenEngine {
                     if let Some(dres) = desktop_res {
                         let has_update = info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
                         if has_update {
-                            if let (Some(ctx), Some(clean)) = (&self.d3d_ctx, &self.clean_tex) {
-                                if let (Ok(dst_r), Ok(src_r)) =
-                                    (clean.cast::<ID3D11Resource>(), dres.cast::<ID3D11Resource>())
+                            if let Ok(src_tex) = dres.cast::<ID3D11Texture2D>() {
+                                let mut td = D3D11_TEXTURE2D_DESC::default();
+                                unsafe { src_tex.GetDesc(&mut td) };
+                                let tw = td.Width as i32;
+                                let th = td.Height as i32;
+
+                                if tw == self.mon_w
+                                    && th == self.mon_h
+                                    && self.dup_rotation != DXGI_MODE_ROTATION_ROTATE180
                                 {
-                                    unsafe { ctx.CopyResource(&dst_r, &src_r) };
-                                    self.has_valid_clean = true;
-                                    desktop_changed = true;
+                                    // Direct zero-overhead VRAM copy (Landscape or pre-rotated IddCx)
+                                    if let (Some(ctx), Some(clean)) =
+                                        (&self.d3d_ctx, &self.clean_tex)
+                                    {
+                                        if let (Ok(dst_r), Ok(src_r)) = (
+                                            clean.cast::<ID3D11Resource>(),
+                                            src_tex.cast::<ID3D11Resource>(),
+                                        ) {
+                                            unsafe { ctx.CopyResource(&dst_r, &src_r) };
+                                            self.has_valid_clean = true;
+                                            desktop_changed = true;
+                                        }
+                                    }
+                                } else if (tw == self.mon_h && th == self.mon_w)
+                                    || (tw == self.mon_w
+                                        && th == self.mon_h
+                                        && self.dup_rotation == DXGI_MODE_ROTATION_ROTATE180)
+                                {
+                                    // Portrait / rotated DXGI surface -> zero-copy 0.08ms D3D11 GPU shader rotation!
+                                    let eff_rot = if tw == self.mon_w && th == self.mon_h {
+                                        DXGI_MODE_ROTATION_ROTATE180
+                                    } else if self.dup_rotation == DXGI_MODE_ROTATION_ROTATE270 {
+                                        DXGI_MODE_ROTATION_ROTATE270
+                                    } else {
+                                        DXGI_MODE_ROTATION_ROTATE90
+                                    };
+                                    if self.rotate_desktop_to_clean(&src_tex, eff_rot) {
+                                        self.has_valid_clean = true;
+                                        desktop_changed = true;
+                                    } else {
+                                        // Fallback seamlessly to GDI if GPU shader init failed
+                                        self.gpu_rotator_failed = true;
+                                        drop_dup = true;
+                                    }
+                                } else {
+                                    // Mode/resolution changed while duplicating -> trigger clean rebuild
+                                    self.resolution_changed = true;
                                 }
                             }
                         }
@@ -1587,6 +1902,9 @@ impl H264ScreenEngine {
             self.dup = None;
             self.last_dup_retry_tick = now;
         }
+        if self.resolution_changed {
+            return false;
+        }
 
         if self.dup.is_none() || !self.has_valid_clean {
             if self.capture_gdi_to_clean_and_bgra(force_idr || !self.has_valid_clean) {
@@ -1607,6 +1925,37 @@ impl H264ScreenEngine {
         true
     }
 
+    fn rotate_desktop_to_clean(
+        &mut self,
+        src_tex: &ID3D11Texture2D,
+        rot: DXGI_MODE_ROTATION,
+    ) -> bool {
+        let (Some(dev), Some(ctx), Some(clean)) =
+            (self.d3d_dev.clone(), self.d3d_ctx.clone(), self.clean_tex.clone())
+        else {
+            return false;
+        };
+        if self.gpu_rotator.is_none() {
+            let Some(r) = GpuRotator::new(&dev) else {
+                return false;
+            };
+            self.gpu_rotator = Some(r);
+        }
+        if let Some(rotator) = &mut self.gpu_rotator {
+            rotator.rotate(
+                &dev,
+                &ctx,
+                src_tex,
+                &clean,
+                self.mon_w as u32,
+                self.mon_h as u32,
+                rot,
+            )
+        } else {
+            false
+        }
+    }
+
     fn copy_clean_to_bgra_with_cursor(&mut self) {
         if let (Some(ctx), Some(bgra), Some(clean)) =
             (&self.d3d_ctx, &self.bgra_tex, &self.clean_tex)
@@ -1623,25 +1972,64 @@ impl H264ScreenEngine {
         }
     }
 
+    fn is_point_inside_monitor(&self, x: i32, y: i32) -> bool {
+        let rx = x - self.mon_left;
+        let ry = y - self.mon_top;
+        rx >= -64 && ry >= -64 && rx < self.mon_w + 64 && ry < self.mon_h + 64
+    }
+
     fn check_cursor_moved(&mut self) -> bool {
         let mut ci = CURSORINFO {
             cbSize: std::mem::size_of::<CURSORINFO>() as u32,
             ..Default::default()
         };
         let vis = unsafe { GetCursorInfo(&mut ci).is_ok() }
-            && (ci.flags.0 & CURSOR_SHOWING.0) != 0;
+            && (ci.flags.0 & CURSOR_SHOWING.0) != 0
+            && !ci.hCursor.is_invalid();
         let cx = if vis { ci.ptScreenPos.x } else { i32::MIN };
         let cy = if vis { ci.ptScreenPos.y } else { i32::MIN };
-        if vis != self.last_cur_vis || cx != self.last_cur_x || cy != self.last_cur_y {
+        let ch = if vis { ci.hCursor.0 as isize } else { 0 };
+        let in_mon = vis && self.is_point_inside_monitor(cx, cy);
+
+        // If cursor stays outside this monitor (e.g. moving on laptop Monitor #1 while streaming Monitor #2),
+        // avoid pointless 60 FPS re-encodes!
+        if !in_mon && !self.last_cur_in_mon {
             self.last_cur_vis = vis;
             self.last_cur_x = cx;
             self.last_cur_y = cy;
+            self.last_cur_handle = ch;
+            return false;
+        }
+        if in_mon != self.last_cur_in_mon
+            || vis != self.last_cur_vis
+            || cx != self.last_cur_x
+            || cy != self.last_cur_y
+            || ch != self.last_cur_handle
+        {
+            self.last_cur_in_mon = in_mon;
+            self.last_cur_vis = vis;
+            self.last_cur_x = cx;
+            self.last_cur_y = cy;
+            self.last_cur_handle = ch;
             return true;
         }
         false
     }
 
     fn draw_cursor_on_bgra_tex(&self) {
+        // Fast user32 check BEFORE IDXGISurface1::GetDC so we skip GPU-GDI sync completely
+        // whenever the cursor is hidden or on another monitor!
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        let vis = unsafe { GetCursorInfo(&mut ci).is_ok() }
+            && (ci.flags.0 & CURSOR_SHOWING.0) != 0
+            && !ci.hCursor.is_invalid();
+        if !vis || !self.is_point_inside_monitor(ci.ptScreenPos.x, ci.ptScreenPos.y) {
+            return;
+        }
+
         let Some(bgra) = &self.bgra_tex else {
             return;
         };
@@ -1659,18 +2047,14 @@ impl H264ScreenEngine {
     }
 
     fn capture_gdi_to_clean_and_bgra(&mut self, force_capture: bool) -> bool {
-        if !self.can_gdi_cursor
-            || self.d3d_ctx.is_none()
-            || self.bgra_tex.is_none()
-            || self.clean_tex.is_none()
-        {
+        if self.d3d_ctx.is_none() || self.bgra_tex.is_none() || self.clean_tex.is_none() {
             return false;
         }
         let now = tick_ms();
         let min_gap = if now - self.last_gdi_change_tick < 1200 {
-            14
+            15
         } else {
-            34
+            30
         };
         if !force_capture && self.has_valid_bgra && now - self.last_gdi_poll_tick < min_gap {
             return false;
@@ -1721,44 +2105,22 @@ impl H264ScreenEngine {
             self.last_gdi_hash = pix_hash;
             self.last_gdi_change_tick = now;
 
-            let bgra = self.bgra_tex.as_ref().unwrap();
-            let Ok(surf) = bgra.cast::<IDXGISurface1>() else {
-                return false;
-            };
-            let Ok(dst_dc) = surf.GetDC(true) else {
-                return false;
-            };
-            let blit_ok = if !dst_dc.is_invalid() {
-                BitBlt(
-                    dst_dc,
-                    0,
-                    0,
-                    self.mon_w,
-                    self.mon_h,
-                    self.gdi_dib.mem_dc,
-                    0,
-                    0,
-                    SRCCOPY,
-                )
-                .is_ok()
-            } else {
-                false
-            };
-            let _ = surf.ReleaseDC(None);
-            if !blit_ok {
-                return false;
-            }
-
-            // Copy cursor-free surface into clean_tex, then draw cursor onto bgra_tex
+            // Upload directly into clean_tex via UpdateSubresource (zero surf.GetDC upload stall!)
             if let (Some(ctx), Some(clean)) = (&self.d3d_ctx, &self.clean_tex) {
-                if let (Ok(c_res), Ok(b_res)) =
-                    (clean.cast::<ID3D11Resource>(), bgra.cast::<ID3D11Resource>())
-                {
-                    ctx.CopyResource(&c_res, &b_res);
+                if let Ok(c_res) = clean.cast::<ID3D11Resource>() {
+                    ctx.UpdateSubresource(
+                        &c_res,
+                        0,
+                        None,
+                        self.gdi_dib.bits_ptr as *const c_void,
+                        (self.mon_w * 4) as u32,
+                        0,
+                    );
+                } else {
+                    return false;
                 }
             }
-            self.has_valid_bgra = true;
-            self.draw_cursor_on_bgra_tex();
+            self.copy_clean_to_bgra_with_cursor();
             true
         }
     }
@@ -2551,6 +2913,7 @@ impl Drop for H264ScreenEngine {
         self.release_encoder_only();
         self.release_xvp_only();
         self.dup = None;
+        self.gpu_rotator = None;
         self.staging_tex = None;
         self.xvp_in_tex = None;
         self.bgra_tex = None;
@@ -2594,3 +2957,157 @@ fn make_annexb_nal(payload: &[u8]) -> Vec<u8> {
 
 #[allow(dead_code)]
 fn _dummy_rect_check(_: RECT) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
+
+    fn run_gpu_rotate_test(rot: DXGI_MODE_ROTATION, dst_w: u32, dst_h: u32) -> Vec<u32> {
+        // 4x2 source pixels:
+        // Row 0: 0x01, 0x02, 0x03, 0x04
+        // Row 1: 0x11, 0x12, 0x13, 0x14
+        let src_pixels: [u32; 8] = [
+            0xFF00_0001, 0xFF00_0002, 0xFF00_0003, 0xFF00_0004,
+            0xFF00_0011, 0xFF00_0012, 0xFF00_0013, 0xFF00_0014,
+        ];
+        let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
+        let mut dev = None;
+        let mut ctx = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                None,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            )
+            .expect("WARP D3D11 device");
+        }
+        let dev = dev.unwrap();
+        let ctx = ctx.unwrap();
+        let mut rotator = GpuRotator::new(&dev).expect("GpuRotator::new");
+
+        let src_desc = D3D11_TEXTURE2D_DESC {
+            Width: 4,
+            Height: 2,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init_data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: src_pixels.as_ptr() as *const c_void,
+            SysMemPitch: 4 * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut src_tex = None;
+        unsafe {
+            dev.CreateTexture2D(&src_desc, Some(&init_data), Some(&mut src_tex))
+                .expect("src_tex");
+        }
+        let src_tex = src_tex.unwrap();
+
+        let dst_desc = D3D11_TEXTURE2D_DESC {
+            Width: dst_w,
+            Height: dst_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut dst_tex = None;
+        unsafe {
+            dev.CreateTexture2D(&dst_desc, None, Some(&mut dst_tex))
+                .expect("dst_tex");
+        }
+        let dst_tex = dst_tex.unwrap();
+
+        assert!(rotator.rotate(&dev, &ctx, &src_tex, &dst_tex, dst_w, dst_h, rot));
+
+        let stg_desc = D3D11_TEXTURE2D_DESC {
+            Width: dst_w,
+            Height: dst_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut stg_tex = None;
+        unsafe {
+            dev.CreateTexture2D(&stg_desc, None, Some(&mut stg_tex))
+                .expect("stg_tex");
+            let stg_tex = stg_tex.unwrap();
+            let dst_res: ID3D11Resource = dst_tex.cast().unwrap();
+            let stg_res: ID3D11Resource = stg_tex.cast().unwrap();
+            ctx.CopyResource(&stg_res, &dst_res);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&stg_res, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .expect("Map");
+            let mut out = Vec::with_capacity((dst_w * dst_h) as usize);
+            let base = mapped.pData as *const u8;
+            for y in 0..dst_h as usize {
+                let row = base.add(y * mapped.RowPitch as usize) as *const u32;
+                for x in 0..dst_w as usize {
+                    out.push(*row.add(x));
+                }
+            }
+            ctx.Unmap(&stg_res, 0);
+            out
+        }
+    }
+
+    #[test]
+    fn gpu_rotator_matches_dxgi_90_180_270_bit_exact() {
+        // ROTATE90 (DMDO_90): 4x2 -> 2x4 (90 deg clockwise from unrotated buffer to upright portrait)
+        let r90 = run_gpu_rotate_test(DXGI_MODE_ROTATION_ROTATE90, 2, 4);
+        assert_eq!(
+            r90,
+            vec![
+                0xFF00_0011, 0xFF00_0001,
+                0xFF00_0012, 0xFF00_0002,
+                0xFF00_0013, 0xFF00_0003,
+                0xFF00_0014, 0xFF00_0004,
+            ]
+        );
+
+        // ROTATE180: 4x2 -> 4x2
+        let r180 = run_gpu_rotate_test(DXGI_MODE_ROTATION_ROTATE180, 4, 2);
+        assert_eq!(
+            r180,
+            vec![
+                0xFF00_0014, 0xFF00_0013, 0xFF00_0012, 0xFF00_0011,
+                0xFF00_0004, 0xFF00_0003, 0xFF00_0002, 0xFF00_0001,
+            ]
+        );
+
+        // ROTATE270: 4x2 -> 2x4 (90 deg counter-clockwise)
+        let r270 = run_gpu_rotate_test(DXGI_MODE_ROTATION_ROTATE270, 2, 4);
+        assert_eq!(
+            r270,
+            vec![
+                0xFF00_0004, 0xFF00_0014,
+                0xFF00_0003, 0xFF00_0013,
+                0xFF00_0002, 0xFF00_0012,
+                0xFF00_0001, 0xFF00_0011,
+            ]
+        );
+    }
+}

@@ -421,6 +421,7 @@ private fun ScreenMonitorView(
                                 }
 
                                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                    surfHolder[0]?.let { Core.conn.refreshScreenSurfaceFrameRate(it) }
                                     invalidate()
                                 }
 

@@ -639,7 +639,7 @@ pub fn winhttp_request(
     let port = comps.nPort;
 
     unsafe {
-        let ua_w = to_wide("AllDeck/27.0 (Windows)");
+        let ua_w = to_wide("AllDeck/27.1 (Windows)");
         let h_sess = WinHttpOpen(
             PCWSTR(ua_w.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

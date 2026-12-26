@@ -345,7 +345,10 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                     surfHolder[0] = s
                                     Core.conn.attachScreenSurface(s)
                                 }
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) { invalidate() }
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                                    surfHolder[0]?.let { Core.conn.refreshScreenSurfaceFrameRate(it) }
+                                    invalidate()
+                                }
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                     surfHolder[0]?.let { Core.conn.detachScreenSurface(it); runCatching { it.release() } }
                                     surfHolder[0] = null
