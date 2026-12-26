@@ -821,9 +821,9 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v26.5 on PC")
+                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v27.0 on PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v26.5 for crisp H.264")
+                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v27.0 for crisp H.264")
                     }
                     val loopbackHost = Net.isLoopback(cur.host)
                     if (!loopbackHost) {
@@ -2285,7 +2285,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(20_000L) { waiter.await() }
         if (res == null) {
             pendingSnaps.remove(reqId)
-            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v26.5 is running on Windows")
+            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v27.0 is running on Windows")
         }
         return res
     }
@@ -2309,7 +2309,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(8000L) { waiter.await() }
         if (res == null) {
             pendingHandoffSends.remove(reqId)
-            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v26.5)")
+            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v27.0)")
         }
         return res
     }

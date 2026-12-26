@@ -1,0 +1,115 @@
+[package]
+name = "alldeck"
+version = "27.0.0"
+edition = "2021"
+description = "AllDeck — High-performance native Windows server for Android remote control"
+
+[[bin]]
+name = "AllDeck"
+path = "src/main.rs"
+
+[features]
+default = ["native-opus"]
+native-opus = ["dep:audiopus_sys"]
+
+[dependencies]
+tokio = { version = "1.43", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "macros"] }
+tokio-tungstenite = "0.26.2"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+native-tls = "0.2"
+tokio-native-tls = "0.3.1"
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+rand = "0.8"
+subtle = "2.6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+parking_lot = "0.12"
+dashmap = "6.1"
+
+audiopus_sys = { version = "0.2.2", features = ["static"], optional = true }
+symphonia = { version = "0.5.4", default-features = false, features = ["mp3", "aac", "isomp4", "wav", "ogg", "vorbis", "flac", "pcm", "adpcm"] }
+jpeg-encoder = "0.6"
+png = "0.17"
+qrcode = { version = "0.14", default-features = false }
+zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
+vigem-client = { version = "0.1.4", features = ["unstable_xtarget_notification"] }
+windows-core = "0.58.0"
+
+[dependencies.windows]
+version = "0.58.0"
+features = [
+    "implement",
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Control",
+    "Media_Ocr",
+    "Devices_Radios",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_SystemServices",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_UI_ColorSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+    "Win32_System_WinRT",
+    "Win32_System_Ioctl",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D10",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Imaging",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_Multimedia",
+    "Win32_Devices_Display",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Devices_Properties",
+    "Win32_Networking_WinHttp",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+]
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

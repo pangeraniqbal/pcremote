@@ -5,16 +5,19 @@ on:
   workflow_dispatch:
 
 env:
-  APP_VERSION: '26.5'
+  APP_VERSION: '27.0'
 
 jobs:
   windows-exe:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          dotnet-version: '8.0.x'
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
       - name: Compile Native Windows 11 Virtual Camera (AllDeckVCam.dll)
         shell: pwsh
         run: |
@@ -27,9 +30,18 @@ jobs:
           cmd.exe /c "`"$vcvars`" && cl.exe /nologo /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /LD windows\vcam\AllDeckVCam.cpp /Fe:out\AllDeckVCam.dll /Fo:out\AllDeckVCam.obj /link /DEF:windows\vcam\AllDeckVCam.def ole32.lib oleaut32.lib advapi32.lib mfplat.lib mf.lib mfuuid.lib wmcodecdspuuid.lib windowscodecs.lib"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item "out\AllDeckVCam.dll" | Select-Object Name, Length
-      - name: Publish AllDeck.exe (mandiri, tanpa perlu install runtime)
-        working-directory: windows
-        run: dotnet publish PCRemote.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o ../out
+      - name: Run Rust Unit Tests & Build Native AllDeck.exe (Full Rust + libopus SIMD)
+        shell: pwsh
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          cmd.exe /c "`"$vcvars`" && cd windows && cargo test --release && cargo build --release"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "windows\target\release\AllDeck.exe" "out\AllDeck.exe" -Force
+          Get-Item "out\AllDeck.exe" | Select-Object Name, Length
       - name: Bangun Installer Resmi all deck_${{ env.APP_VERSION }}.exe (Inno Setup 6)
         shell: pwsh
         run: |
