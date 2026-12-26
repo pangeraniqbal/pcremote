@@ -954,11 +954,12 @@ sealed class ScreenStreamer : IDisposable
                     bool doStaticRefine = staticRefinePending && lastMotionTick > 0 && (nowTick - lastMotionTick >= 240);
                     if (doStaticRefine) staticRefinePending = false;
                     bool wantIdr = freshIdrReq || lastIdrTick == 0 || idrFlushLeft > 0 || doStaticRefine || doStartupKick;
+                    bool isIdleScreen = lastMotionTick > 0 && (nowTick - lastMotionTick >= 1000) && !wantIdr;
                     bool gotIdrThisCall = false;
 
                     bool gotFrame = engine.CaptureAndEncode(
                         forceIdr: wantIdr,
-                        waitTimeoutMs: 14,
+                        waitTimeoutMs: isIdleScreen ? 32 : 14,
                         onFrame: f =>
                         {
                             try
@@ -1032,7 +1033,7 @@ sealed class ScreenStreamer : IDisposable
                     }
                     else if (!gotFrame && Volatile.Read(ref idrRequested) == 0)
                     {
-                        Wait100ns(hTimer, highRes, 60_000); // 6 ms saat layar diam
+                        Wait100ns(hTimer, highRes, isIdleScreen ? 100_000 : 60_000); // 10 ms saat statis > 1 dtk, 6 ms saat aktif
                     }
                 }
             }

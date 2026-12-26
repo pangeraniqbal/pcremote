@@ -53,8 +53,22 @@ static class DisplayManager
 
     sealed record LiveMonitor(string DeviceName, Rectangle Bounds, bool IsPrimary);
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICEW
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplayDevicesW(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICEW lpDisplayDevice, uint dwFlags);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct DEVMODEW
@@ -120,14 +134,87 @@ static class DisplayManager
 
     public static bool ApplyInternalOnly()
     {
-        try { return SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_TOPOLOGY_INTERNAL | SDC_APPLY) == 0; }
-        catch { return false; }
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                if (SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_TOPOLOGY_INTERNAL | SDC_APPLY) == 0)
+                    return true;
+            }
+            catch { }
+            if (attempt < 2) Thread.Sleep(180);
+        }
+        return false;
     }
 
     static bool ApplyExtend()
     {
         try { return SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_TOPOLOGY_EXTEND | SDC_APPLY) == 0; }
         catch { return false; }
+    }
+
+    /// <summary>Memeriksa secara akurat apakah DeviceName (mis. \\.\DISPLAY5) adalah Virtual Display MttVDD (bukan monitor HDMI/USB-C fisik).</summary>
+    static bool IsMttVddMonitor(string? deviceName)
+    {
+        if (string.IsNullOrWhiteSpace(deviceName)) return false;
+        try
+        {
+            var dd = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
+            for (uint i = 0; EnumDisplayDevicesW(null, i, ref dd, 0); i++)
+            {
+                if (string.Equals(dd.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    if ((dd.DeviceID?.Contains("MttVDD", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                        (dd.DeviceString?.Contains("Virtual Display Driver", StringComparison.OrdinalIgnoreCase) ?? false))
+                        return true;
+                    var mon = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
+                    if (EnumDisplayDevicesW(dd.DeviceName, 0, ref mon, 0) &&
+                        (mon.DeviceID?.Contains("MTT1337", StringComparison.OrdinalIgnoreCase) ?? false))
+                        return true;
+                    return false;
+                }
+                dd.cb = Marshal.SizeOf<DISPLAY_DEVICEW>();
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>True jika ada monitor ke-2 FISIK (HDMI/DP/USB-C) yang sedang aktif — agar kita TIDAK PERNAH mematikan monitor asli user.</summary>
+    static bool HasPhysicalSecondaryMonitor()
+    {
+        foreach (var m in EnumerateMonitorsLive())
+        {
+            if (!m.IsPrimary && !IsMttVddMonitor(m.DeviceName))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Pembersihan otomatis saat External Display sedang idle (startup, bangun dari Sleep, pasca-install, &amp; saat keluar):
+    /// 1) Jika monitor ke-2 yang aktif adalah MttVDD (bukan monitor fisik), kembalikan topologi ke 1 layar (Internal).
+    /// 2) Jika AllDeck berjalan sebagai Admin, nonaktifkan (Disable) node Root\MttVDD agar layar #2 lenyap 100% dari Windows Display Settings!
+    /// </summary>
+    public static void EnsureIdleClean(bool disableDevice = true)
+    {
+        lock (Gate)
+        {
+            if (active) return;
+            if (HasPhysicalSecondaryMonitor()) return;
+
+            var sec = GetSecondaryMonitorLive();
+            if (sec != null && IsMttVddMonitor(sec.DeviceName))
+            {
+                ApplyInternalOnly();
+                Thread.Sleep(240);
+            }
+
+            if (disableDevice && DriverManager.IsElevated() && DriverManager.IsVddDeviceEnabled())
+            {
+                DriverManager.SetVddDeviceEnabled(false);
+            }
+        }
     }
 
     static List<LiveMonitor> EnumerateMonitorsLive()
@@ -219,18 +306,41 @@ static class DisplayManager
         }
     }
 
-    /// <summary>Aktifkan Mode Layar Eksternal (perluas layar bila perlu, atur resolusi/orientasi/sisi).</summary>
+    /// <summary>Aktifkan Mode Layar Eksternal (aktifkan MttVDD bila sedang disembunyikan, perluas layar, atur resolusi/orientasi/sisi).</summary>
     public static ExtDisplaySnap Activate(int width, int height, string side, bool portrait)
     {
         lock (Gate)
         {
             bool vddOk = DriverManager.IsVddInstalled();
             var sec = GetSecondaryMonitorLive();
+            bool enabledVddNow = false;
 
+            // Jika driver MttVDD terpasang tetapi sedang di-Disable (tersembunyi rapi saat idle), aktifkan kembali dulu!
+            if (sec == null && vddOk && !DriverManager.IsVddDeviceEnabled())
+            {
+                bool enOk = DriverManager.IsElevated()
+                    ? DriverManager.SetVddDeviceEnabled(true)
+                    : DriverManager.RunElevatedAction("--vdd-enable");
+                if (enOk)
+                {
+                    enabledVddNow = true;
+                    // Beri waktu driver UMDF MttVDD menyala & mendaftarkan monitor virtual (~0.5–1.5 dtk)
+                    for (int i = 0; i < 16; i++)
+                    {
+                        Thread.Sleep(120);
+                        sec = GetSecondaryMonitorLive();
+                        if (sec != null) break;
+                        if (i == 5) ApplyExtend();
+                    }
+                }
+            }
+
+            bool extendedNow = false;
             if (sec == null)
             {
                 if (!ApplyExtend())
                 {
+                    if (enabledVddNow && DriverManager.IsElevated()) DriverManager.SetVddDeviceEnabled(false);
                     return new ExtDisplaySnap(
                         false, 0, 0, side, portrait, false, vddOk, Math.Max(1, EnumerateMonitorsLive().Count),
                         vddOk
@@ -246,19 +356,19 @@ static class DisplayManager
                 }
                 if (sec == null)
                 {
+                    if (enabledVddNow && DriverManager.IsElevated()) DriverManager.SetVddDeviceEnabled(false);
                     return new ExtDisplaySnap(
                         false, 0, 0, side, portrait, false, vddOk, Math.Max(1, EnumerateMonitorsLive().Count),
                         vddOk
                             ? "Virtual display is not responding. Try reinstalling Extra Drivers in AllDeck Windows."
                             : "No second monitor found. Install Extra Drivers in AllDeck Windows.");
                 }
-                extendedByUs = true;
+                extendedNow = true;
             }
-            else if (!active)
-            {
-                // Monitor ke-2 sudah aktif sebelumnya (mis. monitor fisik) — jangan matikan saat keluar!
-                extendedByUs = false;
-            }
+
+            // Selalu tandai milik kita jika monitor ke-2 adalah MttVDD (tahan terhadap sisa sesi sebelumnya / restart / sleep),
+            // dan JANGAN pernah mematikan monitor fisik HDMI/USB-C yang sudah terpasang sebelum kita!
+            extendedByUs = extendedNow || enabledVddNow || IsMttVddMonitor(sec.DeviceName);
 
             active = true;
             ApplySettingsLocked(sec.DeviceName, width, height, side, portrait);
@@ -293,18 +403,26 @@ static class DisplayManager
         }
     }
 
-    /// <summary>Keluar dari Mode Layar Eksternal: matikan monitor virtual bila dibuka oleh kita agar 0% idle GPU &amp; jendela kembali ke laptop.</summary>
-    public static ExtDisplaySnap Deactivate()
+    /// <summary>Keluar dari Mode Layar Eksternal: kembalikan ke 1 layar &amp; nonaktifkan Root\MttVDD (bila Admin) agar 0 monitor bayangan &amp; 0% idle GPU.</summary>
+    public static ExtDisplaySnap Deactivate(bool forceIfMttVdd = true)
     {
         lock (Gate)
         {
-            bool shouldCollapse = extendedByUs;
+            bool hasPhys = HasPhysicalSecondaryMonitor();
+            var sec = GetSecondaryMonitorLive();
+            bool secIsVdd = sec != null && IsMttVddMonitor(sec.DeviceName);
+            bool shouldCollapse = !hasPhys && (extendedByUs || (forceIfMttVdd && secIsVdd));
             active = false;
             extendedByUs = false;
             if (shouldCollapse)
             {
                 ApplyInternalOnly();
-                Thread.Sleep(250);
+                Thread.Sleep(240);
+            }
+            if (!hasPhys && DriverManager.IsElevated() && DriverManager.IsVddDeviceEnabled())
+            {
+                DriverManager.SetVddDeviceEnabled(false);
+                Thread.Sleep(120);
             }
             return new ExtDisplaySnap(false, 0, 0, curSide, false, false, DriverManager.IsVddInstalled(), Math.Max(1, EnumerateMonitorsLive().Count));
         }

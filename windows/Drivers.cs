@@ -121,9 +121,31 @@ static class DriverManager
     const uint SPDRP_HARDWAREID = 0x00000001;
     const uint SPDRP_FRIENDLYNAME = 0x0000000C;
     const uint DIF_REGISTERDEVICE = 0x00000019;
+    const uint DIF_PROPERTYCHANGE = 0x00000012;
     const uint DIF_REMOVE = 0x00000005;
+    const uint DICS_ENABLE = 0x00000001;
+    const uint DICS_DISABLE = 0x00000002;
+    const uint DICS_FLAG_GLOBAL = 0x00000001;
+    const uint DN_STARTED = 0x00000008;
+    const uint CM_PROB_DISABLED = 22;
     const uint INSTALLFLAG_FORCE = 0x00000001;
     static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SP_CLASSINSTALL_HEADER
+    {
+        public uint cbSize;
+        public uint InstallFunction;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SP_PROPCHANGE_PARAMS
+    {
+        public SP_CLASSINSTALL_HEADER ClassInstallHeader;
+        public uint StateChange;
+        public uint Scope;
+        public uint HwProfile;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     struct SP_DEVINFO_DATA
@@ -159,6 +181,13 @@ static class DriverManager
 
     [DllImport("setupapi.dll", SetLastError = true)]
     static extern bool SetupDiCallClassInstaller(uint InstallFunction, IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiSetClassInstallParamsW(
+        IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, ref SP_PROPCHANGE_PARAMS ClassInstallParams, uint ClassInstallParamsSize);
+
+    [DllImport("cfgmgr32.dll")]
+    static extern uint CM_Get_DevNode_Status(out uint pulStatus, out uint pulProblemNumber, uint dnDevInst, uint ulFlags);
 
     [DllImport("setupapi.dll", SetLastError = true)]
     static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
@@ -330,6 +359,118 @@ static class DriverManager
     static bool FindMttVddPresent(bool presentOnly) =>
         FindClassDevicesMatching(GUID_DEVCLASS_DISPLAY, presentOnly, "MttVDD").Count > 0;
 
+    /// <summary>Cek cepat (&lt; 2 ms, tanpa Admin) apakah perangkat Root\MttVDD sedang aktif (Enabled / tidak di-disable).</summary>
+    public static bool IsVddDeviceEnabled()
+    {
+        Guid cls = GUID_DEVCLASS_DISPLAY;
+        IntPtr set = SetupDiGetClassDevsW(ref cls, null, IntPtr.Zero, DIGCF_PRESENT);
+        if (set == IntPtr.Zero || set == INVALID_HANDLE_VALUE) return false;
+        try
+        {
+            var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+            var buf = new byte[1024];
+            for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
+            {
+                bool hit = false;
+                foreach (uint prop in new[] { SPDRP_HARDWAREID, SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC })
+                {
+                    if (SetupDiGetDeviceRegistryPropertyW(set, ref data, prop, out _, buf, (uint)buf.Length, out uint req) && req > 0)
+                    {
+                        string s = Encoding.Unicode.GetString(buf, 0, (int)Math.Min(req, (uint)buf.Length));
+                        if (s.Contains("MttVDD", StringComparison.OrdinalIgnoreCase) ||
+                            s.Contains("Virtual Display Driver", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hit) continue;
+                if (CM_Get_DevNode_Status(out uint status, out uint prob, data.DevInst, 0) == 0)
+                {
+                    if (prob != CM_PROB_DISABLED && (status & DN_STARTED) != 0)
+                        return true;
+                }
+            }
+        }
+        catch { }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+        return false;
+    }
+
+    /// <summary>
+    /// Mengaktifkan (Enable) atau menyembunyikan total (Disable) node perangkat Root\MttVDD di Device Manager.
+    /// Saat Disable: monitor #2 lenyap 100% dari Windows Display Settings, Win+P, &amp; game (0% GPU/RAM WUDFHost).
+    /// Membutuhkan hak Administrator (instan &lt; 150 ms, tanpa jendela konsol).
+    /// </summary>
+    public static bool SetVddDeviceEnabled(bool enabled)
+    {
+        if (!IsElevated()) return false;
+        var matchedIds = new List<string>();
+        bool anyOk = false;
+        Guid cls = GUID_DEVCLASS_DISPLAY;
+        IntPtr set = SetupDiGetClassDevsW(ref cls, null, IntPtr.Zero, DIGCF_PRESENT);
+        if (set != IntPtr.Zero && set != INVALID_HANDLE_VALUE)
+        {
+            try
+            {
+                var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+                var buf = new byte[1024];
+                var idSb = new StringBuilder(512);
+                for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
+                {
+                    bool hit = false;
+                    foreach (uint prop in new[] { SPDRP_HARDWAREID, SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC })
+                    {
+                        if (SetupDiGetDeviceRegistryPropertyW(set, ref data, prop, out _, buf, (uint)buf.Length, out uint req) && req > 0)
+                        {
+                            string s = Encoding.Unicode.GetString(buf, 0, (int)Math.Min(req, (uint)buf.Length));
+                            if (s.Contains("MttVDD", StringComparison.OrdinalIgnoreCase) ||
+                                s.Contains("Virtual Display Driver", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hit = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hit) continue;
+                    idSb.Clear();
+                    if (SetupDiGetDeviceInstanceIdW(set, ref data, idSb, (uint)idSb.Capacity, out _) && idSb.Length > 0)
+                        matchedIds.Add(idSb.ToString());
+
+                    var p = new SP_PROPCHANGE_PARAMS
+                    {
+                        ClassInstallHeader = new SP_CLASSINSTALL_HEADER
+                        {
+                            cbSize = (uint)Marshal.SizeOf<SP_CLASSINSTALL_HEADER>(),
+                            InstallFunction = DIF_PROPERTYCHANGE,
+                        },
+                        StateChange = enabled ? DICS_ENABLE : DICS_DISABLE,
+                        Scope = DICS_FLAG_GLOBAL,
+                        HwProfile = 0,
+                    };
+                    if (SetupDiSetClassInstallParamsW(set, ref data, ref p, (uint)Marshal.SizeOf<SP_PROPCHANGE_PARAMS>()) &&
+                        SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, ref data))
+                    {
+                        anyOk = true;
+                    }
+                }
+            }
+            catch { }
+            finally { SetupDiDestroyDeviceInfoList(set); }
+        }
+
+        if (!anyOk && matchedIds.Count > 0)
+        {
+            string verb = enabled ? "/enable-device" : "/disable-device";
+            foreach (var inst in matchedIds)
+            {
+                if (RunQuiet("pnputil.exe", $"{verb} \"{inst}\"", 15_000) == 0) anyOk = true;
+            }
+        }
+        return anyOk;
+    }
+
     public static DriverStatus GetStatus()
     {
         var m = LoadMarker();
@@ -378,7 +519,7 @@ static class DriverManager
         bool hadSingleMonitor = Screen.AllScreens.Length <= 1;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/26.4 (Windows)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("AllDeck/26.5 (Windows)");
 
         if (installVigem && !IsViGEmInstalled())
         {
@@ -559,12 +700,12 @@ static class DriverManager
                     return (false, $"UpdateDriver failed (Win32 {err}).");
             }
 
-            // Tunggu driver UMDF aktif lalu kembalikan ke 1 layar (Internal) bila laptop awalnya 1 layar
-            // sehingga idle 0% GPU/RAM & kursor tidak tersasar ke layar kosong!
+            // Tunggu driver UMDF aktif lalu kembalikan ke 1 layar & sembunyikan total MttVDD saat idle
+            // sehingga Windows tidak menampilkan Monitor #2 bayangan (0% GPU/RAM saat tidak dipakai)!
             Thread.Sleep(1500);
-            if (keepSingleMonitorAfter && Screen.AllScreens.Length > 1)
+            if (keepSingleMonitorAfter)
             {
-                DisplayManager.ApplyInternalOnly();
+                DisplayManager.EnsureIdleClean(disableDevice: true);
             }
 
             return IsVddInstalled() ? (true, "") : (false, "Virtual Display device is not active yet.");

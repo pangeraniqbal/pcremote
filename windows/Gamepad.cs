@@ -426,7 +426,8 @@ sealed class GamepadManager : IDisposable
                     }
                     if (releaseRmb) Input.Button("right", "up");
                 }
-                try { await Task.Delay(12, ct); }
+                int waitMs = (rx != 0 || ry != 0 || kbRmbDragging) ? 12 : 32;
+                try { await Task.Delay(waitMs, ct); }
                 catch { break; }
             }
         });

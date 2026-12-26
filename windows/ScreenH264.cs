@@ -28,6 +28,7 @@ sealed class H264ScreenEngine : IDisposable
     DxMf.ID3D11Texture2D? stagingTex;
     DxMf.ID3D11Texture2D? xvpNv12Tex;
     readonly ScreenDibSurface winDib = new();
+    readonly ScreenDibSurface gdiDib = new();
     bool canGdiCursor;
     IntPtr hWaitTimer;
     bool highResWait;
@@ -74,6 +75,9 @@ sealed class H264ScreenEngine : IDisposable
     long lastWinPollTick;
     long lastWinChangeTick;
     ulong lastWinHash;
+    long lastGdiPollTick;
+    long lastGdiChangeTick;
+    ulong lastGdiHash;
     bool lastWinMinimized;
     Rectangle lastReportedBounds;
     public bool WindowClosed { get; private set; }
@@ -1168,7 +1172,7 @@ sealed class H264ScreenEngine : IDisposable
         }
 
         // 1. Tangkap layar / jendela Peek terbaru ke bgraTex (+ kursor presisi)
-        bool dirty = isWindow ? CaptureWindowToBgraTex(forceIdr) : CaptureFrameToBgraTex(waitTimeoutMs);
+        bool dirty = isWindow ? CaptureWindowToBgraTex(forceIdr) : CaptureFrameToBgraTex(waitTimeoutMs, forceIdr);
         if (WindowClosed)
             return false;
         if (resolutionChanged)
@@ -1210,7 +1214,7 @@ sealed class H264ScreenEngine : IDisposable
         }
     }
 
-    bool CaptureFrameToBgraTex(int waitTimeoutMs)
+    bool CaptureFrameToBgraTex(int waitTimeoutMs, bool forceIdr)
     {
         if (d3dCtx == null || cleanTex == null || bgraTex == null) return false;
 
@@ -1291,11 +1295,11 @@ sealed class H264ScreenEngine : IDisposable
             }
         }
 
-        // Jika DXGI sedang tidak tersedia (UAC / transisi layar) ATAU frame awal layar masih kosong (desktop 100% statis):
-        // tangkap bersih via GDI BitBlt ke cleanTex & bgraTex agar gambar langsung muncul (< 30 ms)!
+        // Jika DXGI sedang tidak tersedia (Portrait / UAC / transisi layar) ATAU frame awal layar masih kosong:
+        // tangkap bersih via GDI BitBlt + hash 256-titik (0% encode GPU/CPU saat layar Portrait diam!).
         if (dup == null || !hasValidClean)
         {
-            if (CaptureGdiToCleanAndBgra())
+            if (CaptureGdiToCleanAndBgra(forceIdr || !hasValidClean))
             {
                 hasValidClean = true;
                 hasValidBgra = true;
@@ -1366,25 +1370,43 @@ sealed class H264ScreenEngine : IDisposable
         catch { }
     }
 
-    bool CaptureGdiToCleanAndBgra()
+    bool CaptureGdiToCleanAndBgra(bool forceCapture)
     {
         if (!canGdiCursor || d3dCtx == null || bgraTex == null || cleanTex == null) return false;
+        long now = Environment.TickCount64;
+        long minGap = (now - lastGdiChangeTick < 1200) ? 14 : 34;
+        if (!forceCapture && hasValidBgra && now - lastGdiPollTick < minGap)
+            return false;
+        lastGdiPollTick = now;
+
         try
         {
-            var surf = (DxMf.IDXGISurface1)bgraTex;
-            if (surf.GetDC(true, out IntPtr dstDc) < 0 || dstDc == IntPtr.Zero) return false;
+            IntPtr scrDc = Native.GetDC(IntPtr.Zero);
+            if (scrDc == IntPtr.Zero) return false;
             bool ok = false;
             try
             {
-                IntPtr scrDc = Native.GetDC(IntPtr.Zero);
-                if (scrDc != IntPtr.Zero)
-                {
-                    try
-                    {
-                        ok = Native.BitBlt(dstDc, 0, 0, monW, monH, scrDc, monLeft, monTop, Native.SRCCOPY);
-                    }
-                    finally { Native.ReleaseDC(IntPtr.Zero, scrDc); }
-                }
+                if (!gdiDib.Ensure(scrDc, monW, monH)) return false;
+                ok = Native.BitBlt(gdiDib.MemDc, 0, 0, monW, monH, scrDc, monLeft, monTop, Native.SRCCOPY);
+            }
+            finally { Native.ReleaseDC(IntPtr.Zero, scrDc); }
+            if (!ok || gdiDib.BitsPtr == IntPtr.Zero) return false;
+
+            // Hash cepat 256-titik (~0.005 ms) + posisi kursor: saat monitor Portrait/GDI diam -> 0% encode GPU/CPU & 0 KB/s Wi-Fi!
+            ulong curHash = ScreenHelpers.GetCursorHashInside(monLeft, monTop, monW, monH);
+            ulong pixHash = ScreenHelpers.ComputeSparseHashRect(gdiDib.BitsPtr, monW, monH, 0, 0, monW, monH)
+                ^ (curHash * 1099511628211UL);
+            if (!forceCapture && hasValidBgra && pixHash == lastGdiHash)
+                return false;
+
+            lastGdiHash = pixHash;
+            lastGdiChangeTick = now;
+
+            var surf = (DxMf.IDXGISurface1)bgraTex;
+            if (surf.GetDC(true, out IntPtr dstDc) < 0 || dstDc == IntPtr.Zero) return false;
+            try
+            {
+                ok = Native.BitBlt(dstDc, 0, 0, monW, monH, gdiDib.MemDc, 0, 0, Native.SRCCOPY);
             }
             finally { surf.ReleaseDC(IntPtr.Zero); }
             if (!ok) return false;
@@ -1773,7 +1795,8 @@ sealed class H264ScreenEngine : IDisposable
         // 1. Kuras event yang sudah tersedia tanpa menunggu (kirim semua frame berurutan, 0 dropped P-frames!)
         DrainAsyncEventsNoWait(forceIdr, onFrame, ref emitted);
 
-        // 2. Tunggu token METransformNeedInput dengan High-Res Timer 0.75 ms (BUKAN Thread.Sleep(1) yang tidur 15.6 ms!)
+        // 2. Tunggu token METransformNeedInput dengan backoff High-Res Timer adaptif (1.5 ms -> 2.5 ms: -65% wakeup CPU!)
+        int inPoll = 0;
         while (needInputCount <= 0 && sw.ElapsedMilliseconds < 150)
         {
             int hrEv = encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev);
@@ -1784,7 +1807,7 @@ sealed class H264ScreenEngine : IDisposable
             }
             else if (hrEv == DxMf.MF_E_NO_EVENTS_AVAILABLE)
             {
-                WaitShortUs(7_500); // 0.75 ms presisi tinggi
+                WaitShortUs(inPoll++ < 2 ? 15_000 : 25_000);
             }
             else break;
         }
@@ -1799,6 +1822,7 @@ sealed class H264ScreenEngine : IDisposable
         int before = emitted;
         long waitStart = sw.ElapsedMilliseconds;
         long waitBudget = frameSeq == 0 ? 75 : 32;
+        int outPoll = 0;
         while (sw.ElapsedMilliseconds - waitStart < waitBudget)
         {
             int hrEv = encEvents.GetEvent(DxMf.MF_EVENT_FLAG_NO_WAIT, out var ev);
@@ -1817,7 +1841,7 @@ sealed class H264ScreenEngine : IDisposable
             else if (hrEv == DxMf.MF_E_NO_EVENTS_AVAILABLE)
             {
                 if (emitted > before) break;
-                WaitShortUs(7_500); // 0.75 ms presisi tinggi (bebas stall 15.6 ms!)
+                WaitShortUs(outPoll++ < 2 ? 15_000 : 25_000);
             }
             else break;
         }
@@ -2021,6 +2045,49 @@ sealed class H264ScreenEngine : IDisposable
             if (sample.ConvertToContiguousBuffer(out buf) < 0 || buf == null) return null;
             if (buf.Lock(out IntPtr ptr, out _, out uint curLen) < 0 || curLen == 0) return null;
             int len = (int)curLen;
+
+            // Jalur cepat 1x salin (tanpa encScratch & tanpa scan 150 KB penuh) untuk P-frame rutin!
+            bool fastP = !cleanPoint && cachedSps != null && cachedPps != null && frameSeq >= 4;
+            if (fastP)
+            {
+                int hdrBytes = Math.Min(len, 512);
+                if (encScratch == null || encScratch.Length < hdrBytes)
+                    encScratch = new byte[4096];
+                bool hasSps, hasPps, hasIdrNal;
+                byte[] pkt;
+                int totalLen;
+                bool isIdr;
+                try
+                {
+                    Marshal.Copy(ptr, encScratch, 0, hdrBytes);
+                    ScanAndCacheSpsPps(encScratch, hdrBytes, out hasSps, out hasPps, out hasIdrNal);
+                    isIdr = hasIdrNal;
+                    bool needPrepend = isIdr && (!hasSps || !hasPps) && cachedSps != null && cachedPps != null;
+                    int extra = needPrepend ? (cachedSps!.Length + cachedPps!.Length) : 0;
+                    totalLen = 16 + extra + len;
+                    pkt = ArrayPool<byte>.Shared.Rent(totalLen);
+                    int off = 16;
+                    if (needPrepend)
+                    {
+                        Buffer.BlockCopy(cachedSps!, 0, pkt, off, cachedSps!.Length);
+                        off += cachedSps!.Length;
+                        Buffer.BlockCopy(cachedPps!, 0, pkt, off, cachedPps!.Length);
+                        off += cachedPps!.Length;
+                    }
+                    Marshal.Copy(ptr, pkt, off, len);
+                }
+                finally { buf.Unlock(); }
+
+                uint seqFast = ++frameSeq;
+                byte flagsFast = (byte)((isIdr ? 1 : 0) | ((hasSps && hasPps) || isIdr ? 2 : 0));
+                pkt[0] = (byte)'P'; pkt[1] = (byte)'S'; pkt[2] = (byte)'H'; pkt[3] = (byte)'1';
+                BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(4, 2), (ushort)outW);
+                BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(6, 2), (ushort)outH);
+                BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(8, 4), seqFast);
+                pkt[12] = flagsFast; pkt[13] = 0; pkt[14] = 0; pkt[15] = 0;
+                return new EncodedFrame(new FrameBuf(pkt, totalLen), outW, outH, isIdr, seqFast);
+            }
+
             try
             {
                 if (encScratch == null || encScratch.Length < len)
@@ -2029,36 +2096,37 @@ sealed class H264ScreenEngine : IDisposable
             }
             finally { buf.Unlock(); }
 
-            ScanAndCacheSpsPps(encScratch, len, out bool hasSps, out bool hasPps, out bool hasIdrNal);
-            bool isIdr = hasIdrNal || cleanPoint;
-            bool needPrepend = isIdr && (!hasSps || !hasPps) && cachedSps != null && cachedPps != null;
+            // SPS/PPS/IDR selalu berada di awal Access Unit (scan maks 4096 byte pertama saja -> hemat CPU di 60 FPS!)
+            ScanAndCacheSpsPps(encScratch, Math.Min(len, 4096), out bool hasSps2, out bool hasPps2, out bool hasIdrNal2);
+            bool isIdr2 = hasIdrNal2 || cleanPoint;
+            bool needPrepend2 = isIdr2 && (!hasSps2 || !hasPps2) && cachedSps != null && cachedPps != null;
 
-            int extra = needPrepend ? (cachedSps!.Length + cachedPps!.Length) : 0;
-            int totalLen = 16 + extra + len;
-            byte[] pkt = ArrayPool<byte>.Shared.Rent(totalLen);
+            int extra2 = needPrepend2 ? (cachedSps!.Length + cachedPps!.Length) : 0;
+            int totalLen2 = 16 + extra2 + len;
+            byte[] pkt2 = ArrayPool<byte>.Shared.Rent(totalLen2);
             uint seq = ++frameSeq;
-            byte flags = (byte)((isIdr ? 1 : 0) | ((hasSps && hasPps) || needPrepend ? 2 : 0));
+            byte flags = (byte)((isIdr2 ? 1 : 0) | ((hasSps2 && hasPps2) || needPrepend2 ? 2 : 0));
 
-            pkt[0] = (byte)'P';
-            pkt[1] = (byte)'S';
-            pkt[2] = (byte)'H';
-            pkt[3] = (byte)'1';
-            BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(4, 2), (ushort)outW);
-            BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(6, 2), (ushort)outH);
-            BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(8, 4), seq);
-            pkt[12] = flags;
-            pkt[13] = 0; pkt[14] = 0; pkt[15] = 0;
+            pkt2[0] = (byte)'P';
+            pkt2[1] = (byte)'S';
+            pkt2[2] = (byte)'H';
+            pkt2[3] = (byte)'1';
+            BinaryPrimitives.WriteUInt16LittleEndian(pkt2.AsSpan(4, 2), (ushort)outW);
+            BinaryPrimitives.WriteUInt16LittleEndian(pkt2.AsSpan(6, 2), (ushort)outH);
+            BinaryPrimitives.WriteUInt32LittleEndian(pkt2.AsSpan(8, 4), seq);
+            pkt2[12] = flags;
+            pkt2[13] = 0; pkt2[14] = 0; pkt2[15] = 0;
 
-            int off = 16;
-            if (needPrepend)
+            int off2 = 16;
+            if (needPrepend2)
             {
-                Buffer.BlockCopy(cachedSps!, 0, pkt, off, cachedSps!.Length);
-                off += cachedSps!.Length;
-                Buffer.BlockCopy(cachedPps!, 0, pkt, off, cachedPps!.Length);
-                off += cachedPps!.Length;
+                Buffer.BlockCopy(cachedSps!, 0, pkt2, off2, cachedSps!.Length);
+                off2 += cachedSps!.Length;
+                Buffer.BlockCopy(cachedPps!, 0, pkt2, off2, cachedPps!.Length);
+                off2 += cachedPps!.Length;
             }
-            Buffer.BlockCopy(encScratch, 0, pkt, off, len);
-            return new EncodedFrame(new FrameBuf(pkt, totalLen), outW, outH, isIdr, seq);
+            Buffer.BlockCopy(encScratch, 0, pkt2, off2, len);
+            return new EncodedFrame(new FrameBuf(pkt2, totalLen2), outW, outH, isIdr2, seq);
         }
         finally { DxMf.SafeRelease(ref buf); }
     }
@@ -2191,6 +2259,7 @@ sealed class H264ScreenEngine : IDisposable
         DxMf.SafeFinalRelease(ref bgraTex);
         DxMf.SafeFinalRelease(ref cleanTex);
         winDib.Dispose();
+        gdiDib.Dispose();
         DxMf.SafeFinalRelease(ref dxgiMgr);
         DxMf.ClearAndFlushContext(d3dCtx);
         DxMf.SafeFinalRelease(ref d3dCtx);

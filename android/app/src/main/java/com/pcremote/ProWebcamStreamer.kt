@@ -85,7 +85,9 @@ class ProWebcamStreamer(private val ctx: Context) {
     // Reusable scratch buffers (zero GC churn per frame)
     private var yRowBuf = ByteArray(0)
     private var uvSrcRowBuf = ByteArray(0)
+    private var uvSrcVRowBuf = ByteArray(0)
     private var uvDstRowBuf = ByteArray(0)
+    private var dstUvLayout = 0 // 0=unknown, 1=NV12 aliased, 2=NV21 aliased, -1=generic fallback
     private var nv21Buf = ByteArray(0)
     private var jpegOut = ByteArrayOutputStream(131072)
     private val bufInfo = MediaCodec.BufferInfo()
@@ -245,6 +247,7 @@ class ProWebcamStreamer(private val ctx: Context) {
             releaseCodecLocked()
             yRowBuf = ByteArray(0)
             uvSrcRowBuf = ByteArray(0)
+            uvSrcVRowBuf = ByteArray(0)
             uvDstRowBuf = ByteArray(0)
             nv21Buf = ByteArray(0)
             jpegOut = ByteArrayOutputStream(16384)
@@ -257,6 +260,7 @@ class ProWebcamStreamer(private val ctx: Context) {
         encW = 0
         encH = 0
         spsPps = null
+        dstUvLayout = 0
         if (c != null) {
             runCatching { c.stop() }
             runCatching { c.release() }
@@ -349,9 +353,118 @@ class ProWebcamStreamer(private val ctx: Context) {
             dY.put(yRowBuf, 0, w)
         }
 
-        // 2. Copy U & V planes independently (otomatis benar untuk NV12, NV21, maupun I420!)
+        // 2. Copy U & V planes: fast-path bulk row copy untuk NV12/NV21 semi-planar (640x lebih sedikit JNI call)
         val cw = w / 2
         val ch = h / 2
+        val dUPlane = dp[1]
+        val dVPlane = dp[2]
+        if (dUPlane.pixelStride == 2 && dVPlane.pixelStride == 2 && dUPlane.rowStride == dVPlane.rowStride) {
+            val dUBuf = dUPlane.buffer.duplicate()
+            val dVBuf = dVPlane.buffer.duplicate()
+            if (dstUvLayout == 0) {
+                dstUvLayout = when {
+                    dUBuf.limit() >= 2 && dVBuf.limit() >= 1 && run {
+                        dUBuf.put(1, 0x5A.toByte())
+                        val m1 = dVBuf.get(0) == 0x5A.toByte()
+                        dUBuf.put(1, 0xA5.toByte())
+                        m1 && dVBuf.get(0) == 0xA5.toByte()
+                    } -> 1 // NV12 (U, V, U, V...)
+                    dVBuf.limit() >= 2 && dUBuf.limit() >= 1 && run {
+                        dVBuf.put(1, 0x5A.toByte())
+                        val m1 = dUBuf.get(0) == 0x5A.toByte()
+                        dVBuf.put(1, 0xA5.toByte())
+                        m1 && dUBuf.get(0) == 0xA5.toByte()
+                    } -> 2 // NV21 (V, U, V, U...)
+                    else -> -1
+                }
+            }
+            if (dstUvLayout == 1 || dstUvLayout == 2) {
+                val sUPlane = sp[1]
+                val sVPlane = sp[2]
+                val sUBuf = sUPlane.buffer.duplicate()
+                val sVBuf = sVPlane.buffer.duplicate()
+                val sURow = sUPlane.rowStride
+                val sVRow = sVPlane.rowStride
+                val sUPix = sUPlane.pixelStride
+                val sVPix = sVPlane.pixelStride
+                val sULim = sUBuf.limit()
+                val sVLim = sVBuf.limit()
+                val sUBytes = (cw - 1) * sUPix + 1
+                val sVBytes = (cw - 1) * sVPix + 1
+                val rowBytes = cw * 2
+                if (uvSrcRowBuf.size < sUBytes) uvSrcRowBuf = ByteArray(sUBytes)
+                if (uvSrcVRowBuf.size < sVBytes) uvSrcVRowBuf = ByteArray(sVBytes)
+                if (uvDstRowBuf.size < rowBytes) uvDstRowBuf = ByteArray(rowBytes)
+
+                val isNv12 = dstUvLayout == 1
+                val baseBuf = if (isNv12) dUBuf else dVBuf
+                val otherBuf = if (isNv12) dVBuf else dUBuf
+                val dRowStride = dUPlane.rowStride
+                val baseLim = baseBuf.limit()
+                val otherLim = otherBuf.limit()
+
+                for (y in 0 until ch) {
+                    val sUPos = y * sURow
+                    val sVPos = y * sVRow
+                    val availU = (sULim - sUPos).coerceAtMost(sUBytes)
+                    val availV = (sVLim - sVPos).coerceAtMost(sVBytes)
+                    if (availU <= 0 || availV <= 0) break
+                    sUBuf.position(sUPos)
+                    sUBuf.get(uvSrcRowBuf, 0, availU)
+                    sVBuf.position(sVPos)
+                    sVBuf.get(uvSrcVRowBuf, 0, availV)
+
+                    if (sUPix == 2 && sVPix == 2 && availU >= sUBytes && availV >= sVBytes) {
+                        var si = 0
+                        var di = 0
+                        if (isNv12) {
+                            while (di < rowBytes) {
+                                uvDstRowBuf[di++] = uvSrcRowBuf[si]
+                                uvDstRowBuf[di++] = uvSrcVRowBuf[si]
+                                si += 2
+                            }
+                        } else {
+                            while (di < rowBytes) {
+                                uvDstRowBuf[di++] = uvSrcVRowBuf[si]
+                                uvDstRowBuf[di++] = uvSrcRowBuf[si]
+                                si += 2
+                            }
+                        }
+                    } else {
+                        var di = 0
+                        for (x in 0 until cw) {
+                            val ui = x * sUPix
+                            val vi = x * sVPix
+                            val uByte = if (ui < availU) uvSrcRowBuf[ui] else 128.toByte()
+                            val vByte = if (vi < availV) uvSrcVRowBuf[vi] else 128.toByte()
+                            if (isNv12) {
+                                uvDstRowBuf[di++] = uByte
+                                uvDstRowBuf[di++] = vByte
+                            } else {
+                                uvDstRowBuf[di++] = vByte
+                                uvDstRowBuf[di++] = uByte
+                            }
+                        }
+                    }
+
+                    val dPos = y * dRowStride
+                    if (dPos + rowBytes <= baseLim) {
+                        baseBuf.position(dPos)
+                        baseBuf.put(uvDstRowBuf, 0, rowBytes)
+                    } else if (dPos + rowBytes - 1 <= baseLim) {
+                        baseBuf.position(dPos)
+                        baseBuf.put(uvDstRowBuf, 0, rowBytes - 1)
+                        val tailIdx = dPos + (cw - 1) * 2
+                        if (tailIdx < otherLim) otherBuf.put(tailIdx, uvDstRowBuf[rowBytes - 1])
+                    } else {
+                        break
+                    }
+                }
+                return true
+            }
+        }
+
+        // Generic fallback untuk I420 planar atau stride khusus
         for (pIdx in 1..2) {
             val sPlane = sp[pIdx]
             val dPlane = dp[pIdx]
@@ -528,14 +641,22 @@ class ProWebcamStreamer(private val ctx: Context) {
         var outPos = w * h
         val cw = w / 2
         val ch = h / 2
+        val uRowBytes = (cw - 1) * uPix + 1
+        val vRowBytes = (cw - 1) * vPix + 1
+        if (uvSrcRowBuf.size < uRowBytes) uvSrcRowBuf = ByteArray(uRowBytes)
+        if (uvSrcVRowBuf.size < vRowBytes) uvSrcVRowBuf = ByteArray(vRowBytes)
         for (y in 0 until ch) {
             val ur = y * uRow
             val vr = y * vRow
+            val availU = (uLim - ur).coerceAtMost(uRowBytes)
+            val availV = (vLim - vr).coerceAtMost(vRowBytes)
+            if (availU > 0) { uBuf.position(ur); uBuf.get(uvSrcRowBuf, 0, availU) }
+            if (availV > 0) { vBuf.position(vr); vBuf.get(uvSrcVRowBuf, 0, availV) }
             for (x in 0 until cw) {
-                val vi = vr + x * vPix
-                val ui = ur + x * uPix
-                nv21Buf[outPos++] = if (vi < vLim) vBuf.get(vi) else 128.toByte()
-                nv21Buf[outPos++] = if (ui < uLim) uBuf.get(ui) else 128.toByte()
+                val vi = x * vPix
+                val ui = x * uPix
+                nv21Buf[outPos++] = if (vi < availV) uvSrcVRowBuf[vi] else 128.toByte()
+                nv21Buf[outPos++] = if (ui < availU) uvSrcRowBuf[ui] else 128.toByte()
             }
         }
 

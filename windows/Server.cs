@@ -122,7 +122,7 @@ sealed class Client
 sealed class RemoteServer : IDisposable
 {
     public const int Port = 45820;
-    public const string AppVersion = "26.4";
+    public const string AppVersion = "26.5";
     const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     public event Action? Changed;
@@ -141,6 +141,7 @@ sealed class RemoteServer : IDisposable
     long gamepadOpGen;
     int extOwnerClientId;
     long extAbandonedAt;
+    long extStreamDetachedAt;
     AudioEndpointWatcher? audioWatcher;
     volatile bool outputsDirty;
     readonly object audioPktGate = new();
@@ -182,6 +183,7 @@ sealed class RemoteServer : IDisposable
         AudioController.DefaultOutputChanged += OnDefaultOutputChanged;
         macros.StateChanged += OnMacroStateChanged;
         media.ArtUpdated += OnMediaArtUpdated;
+        media.StateChanged += OnMediaStateChanged;
         screenStream.ModeChanged += OnScreenModeChanged;
         extScreenStream.ModeChanged += OnExtScreenModeChanged;
         screenStream.IdleStopped += OnScreenIdleStopped;
@@ -191,6 +193,7 @@ sealed class RemoteServer : IDisposable
         WebcamManager.StateChanged += OnWebcamStateChanged;
         MemoryTrimmer.IsBusyCheck = () => screenStream.HasClients || extScreenStream.HasClients || audioStream.IsRunning || VirtualMicManager.IsPhoneMicActive || WebcamManager.IsActive;
         _ = Task.Run(VirtualMicManager.EnsureIdleHidden);
+        _ = Task.Run(() => DisplayManager.EnsureIdleClean(disableDevice: true));
         audioWatcher = new AudioEndpointWatcher(
             onDefaultChanged: id => OnDefaultOutputChanged(id),
             onTopologyChanged: () =>
@@ -206,7 +209,9 @@ sealed class RemoteServer : IDisposable
 
     void OnAudioChanged() => Kick();
 
-    void OnMediaArtUpdated() => Kick();
+    void OnMediaArtUpdated() { media.MarkDirty(); Kick(); }
+
+    void OnMediaStateChanged() => Kick();
 
     void OnMixerDirty() => KickMixer(80);
 
@@ -260,6 +265,7 @@ sealed class RemoteServer : IDisposable
 
     public void ShutdownVirtualDevicesBeforeDriverChange()
     {
+        DisplayManager.Deactivate(forceIfMttVdd: true);
         VirtualMicManager.Shutdown();
         WebcamManager.Shutdown();
     }
@@ -295,6 +301,7 @@ sealed class RemoteServer : IDisposable
                 KickMixer(80);
                 break;
             case "audio":
+                AudioController.MarkDirty();
                 Kick(60);
                 break;
             case "sys":
@@ -473,6 +480,17 @@ sealed class RemoteServer : IDisposable
         {
             // Setelah laptop bangun dari Hibernate/Sleep: tutup sesi pre-sleep & rebind penuh TCP + UDP.
             ResetNetwork(killClients: true, force: true);
+            // Bersihkan monitor virtual MttVDD bila Windows otomatis mengaktifkannya saat bangun dari Sleep.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(1500, cts.Token);
+                    if (!cts.IsCancellationRequested && Volatile.Read(ref extOwnerClientId) == 0 && !extScreenStream.HasClients)
+                        DisplayManager.EnsureIdleClean(disableDevice: true);
+                }
+                catch { }
+            });
             // Rebind ulang 5 detik kemudian (saat driver Wi-Fi selesai konek & dapat IP) bila belum ada HP yang tersambung.
             _ = Task.Run(async () =>
             {
@@ -538,7 +556,12 @@ sealed class RemoteServer : IDisposable
         if (acts != null) { try { acts.Cancel(); } catch { } }
         var asink = Interlocked.Exchange(ref c.AudioSink, null);
         asink?.Dispose();
-        if (wasScreen) StreamFor(screenMon).Unregister(c.Id);
+        if (wasScreen)
+        {
+            StreamFor(screenMon).Unregister(c.Id);
+            if (screenMon == 1 && DisplayManager.IsActive && !extScreenStream.HasClients)
+                Volatile.Write(ref extStreamDetachedAt, Environment.TickCount64);
+        }
         if (wasWebcam) WebcamManager.Stop(c.Id);
         bool closedGp = false;
         if (!wasScreen && !wasAudio && !wasWebcam && gamepad.IsOwnedBy(c.Id))
@@ -850,6 +873,7 @@ sealed class RemoteServer : IDisposable
         c.Name = dev.Name;
         c.ScreenMon = mon;
         c.IsScreen = true;
+        if (mon == 1) Volatile.Write(ref extStreamDetachedAt, 0);
         try { if (c.Tcp != null) c.Tcp.SendBufferSize = 524288; } catch { }
 
         bool wantH264 = false;
@@ -1159,12 +1183,13 @@ sealed class RemoteServer : IDisposable
                 bool port = J.Bool(r, "portrait");
                 Volatile.Write(ref extOwnerClientId, c.Id);
                 Volatile.Write(ref extAbandonedAt, 0);
+                Volatile.Write(ref extStreamDetachedAt, 0);
                 _ = Task.Run(async () =>
                 {
                     var snap = DisplayManager.Activate(w, h, side, port);
                     if (Volatile.Read(ref extOwnerClientId) != c.Id)
                     {
-                        if (snap.Active) DisplayManager.Deactivate();
+                        if (snap.Active) DisplayManager.Deactivate(forceIfMttVdd: true);
                         return;
                     }
                     if (snap.Active) extScreenStream.RequestRebuild();
@@ -1182,6 +1207,7 @@ sealed class RemoteServer : IDisposable
                 bool port = J.Bool(r, "portrait");
                 Volatile.Write(ref extOwnerClientId, c.Id);
                 Volatile.Write(ref extAbandonedAt, 0);
+                Volatile.Write(ref extStreamDetachedAt, 0);
                 _ = Task.Run(async () =>
                 {
                     var snap = DisplayManager.Configure(w, h, side, port);
@@ -1194,13 +1220,14 @@ sealed class RemoteServer : IDisposable
             {
                 Volatile.Write(ref extOwnerClientId, 0);
                 Volatile.Write(ref extAbandonedAt, 0);
+                Volatile.Write(ref extStreamDetachedAt, 0);
                 _ = Task.Run(async () =>
                 {
                     // Tutup stream monitor #2 dulu agar DXGI melepas handle sebelum topologi layar kembali Internal
                     foreach (var sc in clients.Values.Where(x => x.IsScreen && x.ScreenMon == 1))
                         Kill(sc);
                     await Task.Delay(120);
-                    var snap = DisplayManager.Deactivate();
+                    var snap = DisplayManager.Deactivate(forceIfMttVdd: true);
                     await SendAsync(c, ExtMsg(snap));
                     Broadcast(DriversMsg());
                     Raise();
@@ -1212,19 +1239,20 @@ sealed class RemoteServer : IDisposable
             case "media.cmd":
             {
                 var a = J.Str(r, "a") ?? "playpause";
-                _ = Task.Run(async () => { await media.Cmd(a); Kick(250); });
+                _ = Task.Run(async () => { await media.Cmd(a); media.MarkDirty(); Kick(180); });
                 break;
             }
             case "media.seek":
             {
                 double p = J.Dbl(r, "pos");
-                _ = Task.Run(async () => { await media.Seek(p); Kick(300); });
+                _ = Task.Run(async () => { await media.Seek(p); media.MarkDirty(); Kick(220); });
                 break;
             }
             case "media.session":
             {
                 var sid = J.Str(r, "id") ?? "";
                 media.SelectSession(sid);
+                media.MarkDirty();
                 Kick();
                 break;
             }
@@ -2056,11 +2084,35 @@ sealed class RemoteServer : IDisposable
         return false;
     }
 
+    void CheckAutoCollapseExt(long now, bool notifyClients)
+    {
+        if (!DisplayManager.IsActive) return;
+        long ab = Volatile.Read(ref extAbandonedAt);
+        long det = Volatile.Read(ref extStreamDetachedAt);
+        bool abandoned = ab > 0 && now - ab > 12_000;
+        bool detached = det > 0 && now - det > 14_000 && !extScreenStream.HasClients;
+        if (!abandoned && !detached) return;
+
+        Volatile.Write(ref extAbandonedAt, 0);
+        Volatile.Write(ref extStreamDetachedAt, 0);
+        Volatile.Write(ref extOwnerClientId, 0);
+        foreach (var sc in clients.Values.Where(x => x.IsScreen && x.ScreenMon == 1)) Kill(sc);
+        var snap = DisplayManager.Deactivate(forceIfMttVdd: true);
+        if (notifyClients)
+        {
+            Broadcast(ExtMsg(snap));
+            Broadcast(DriversMsg());
+        }
+        Raise();
+    }
+
     async Task StateLoop()
     {
         MediaSnap? lastM = null;
         long lastMAt = 0;
+        long lastMediaPollAt = 0;
         AudioSnap? lastA = null;
+        long lastAudioPollAt = 0;
         ActiveApp? lastAct = null;
         SysSnap? lastSys = null;
         string lastLiveFp = "";
@@ -2106,16 +2158,9 @@ sealed class RemoteServer : IDisposable
                 {
                     if (Input.HasHeldButtons) Input.ReleaseAllHeld();
                     gamepad.CheckWatchdog();
-                    long ab = Volatile.Read(ref extAbandonedAt);
-                    if (DisplayManager.IsActive && ab > 0 && now - ab > 12_000)
-                    {
-                        Volatile.Write(ref extAbandonedAt, 0);
-                        Volatile.Write(ref extOwnerClientId, 0);
-                        foreach (var sc in clients.Values.Where(x => x.IsScreen && x.ScreenMon == 1)) Kill(sc);
-                        DisplayManager.Deactivate();
-                        Raise();
-                    }
+                    CheckAutoCollapseExt(now, notifyClients: false);
                     lastM = null; lastA = null; lastAct = null; lastSys = null; lastLiveFp = "";
+                    lastMediaPollAt = 0; lastAudioPollAt = 0;
                     if (hadAuthed)
                     {
                         hadAuthed = false;
@@ -2128,15 +2173,7 @@ sealed class RemoteServer : IDisposable
                 hadAuthed = true;
 
                 gamepad.CheckWatchdog();
-                long abOnline = Volatile.Read(ref extAbandonedAt);
-                if (DisplayManager.IsActive && abOnline > 0 && now - abOnline > 12_000)
-                {
-                    Volatile.Write(ref extAbandonedAt, 0);
-                    Volatile.Write(ref extOwnerClientId, 0);
-                    foreach (var sc in clients.Values.Where(x => x.IsScreen && x.ScreenMon == 1)) Kill(sc);
-                    DisplayManager.Deactivate();
-                    Raise();
-                }
+                CheckAutoCollapseExt(now, notifyClients: true);
 
                 var act = WindowControl.GetActiveApp();
                 if (act != lastAct) { lastAct = act; Broadcast(ActiveMsg(act)); }
@@ -2166,13 +2203,22 @@ sealed class RemoteServer : IDisposable
                     lastLiveFp = "";
                 }
 
-                var m = await media.SnapshotAsync();
-                var a = await Task.Run(AudioController.Snapshot);
-                if (MediaChanged(lastM, m, now, lastMAt)) { lastM = m; lastMAt = now; BroadcastMedia(m); }
-                if (a != lastA) { lastA = a; Broadcast(AudioMsg(a)); }
+                // Event-driven WinRT GSMTC & WASAPI Volume: respon < 5 ms saat berubah, hemat polling saat diam
+                if (lastM == null || media.ConsumeDirty() || (lastM.Playing && now - lastMediaPollAt >= 2000) || (now - lastMediaPollAt >= 7000))
+                {
+                    lastMediaPollAt = now;
+                    var m = await media.SnapshotAsync();
+                    if (MediaChanged(lastM, m, now, lastMAt)) { lastM = m; lastMAt = now; BroadcastMedia(m); }
+                }
+                if (lastA == null || AudioController.ConsumeDirty() || (now - lastAudioPollAt >= 6000))
+                {
+                    lastAudioPollAt = now;
+                    var a = await Task.Run(AudioController.Snapshot);
+                    if (a != lastA) { lastA = a; Broadcast(AudioMsg(a)); }
+                }
 
-                // Live-sync Kecerahan, Wi-Fi, Bluetooth, & Timer tiap 3 detik saat ada HP terhubung
-                if (now - lastSysCheckAt >= 3000)
+                // Live-sync Kecerahan, Wi-Fi, Bluetooth, & Timer tiap 5 detik saat ada HP terhubung
+                if (now - lastSysCheckAt >= 5000)
                 {
                     lastSysCheckAt = now;
                     var sysSnap = await SystemControl.SnapshotAsync();
@@ -2511,6 +2557,7 @@ sealed class RemoteServer : IDisposable
         AudioController.DefaultOutputChanged -= OnDefaultOutputChanged;
         macros.StateChanged -= OnMacroStateChanged;
         media.ArtUpdated -= OnMediaArtUpdated;
+        media.StateChanged -= OnMediaStateChanged;
         screenStream.ModeChanged -= OnScreenModeChanged;
         extScreenStream.ModeChanged -= OnExtScreenModeChanged;
         screenStream.IdleStopped -= OnScreenIdleStopped;
@@ -2530,7 +2577,7 @@ sealed class RemoteServer : IDisposable
         audioStream.Dispose();
         screenStream.Dispose();
         extScreenStream.Dispose();
-        DisplayManager.Deactivate();
+        DisplayManager.Deactivate(forceIfMttVdd: true);
         Soundboard.StopAll();
         Input.ReleaseAllHeld();
         AudioController.TrimIdle();

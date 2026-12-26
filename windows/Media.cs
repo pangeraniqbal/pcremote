@@ -33,16 +33,57 @@ sealed class MediaController
 
     readonly object gate = new();
     GlobalSystemMediaTransportControlsSessionManager? mgr;
+    GlobalSystemMediaTransportControlsSession? hookedSession;
     string preferredSessionId = "";
+    int dirtyFlag = 1;
 
     // Cache cover album per lagu + pengambilan asinkron di background agar tidak menahan StateLoop saat lagu berganti
     public event Action? ArtUpdated;
+    public event Action? StateChanged;
     string cachedArtTrackKey = "";
     string cachedArtId = "";
     string cachedArtB64 = "";
     string artFetchingKey = "";
     long lastArtMissTick;
     readonly Dictionary<string, string> secondaryTitles = new(StringComparer.OrdinalIgnoreCase);
+
+    public void MarkDirty() => Volatile.Write(ref dirtyFlag, 1);
+    public bool ConsumeDirty() => Interlocked.Exchange(ref dirtyFlag, 0) != 0;
+
+    void NotifyChanged()
+    {
+        Volatile.Write(ref dirtyFlag, 1);
+        try { StateChanged?.Invoke(); } catch { }
+    }
+
+    void OnCurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args) => NotifyChanged();
+    void OnSessionsChanged(GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args) => NotifyChanged();
+    void OnMediaPropsChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args) => NotifyChanged();
+    void OnPlaybackInfoChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args) => NotifyChanged();
+    void OnTimelinePropsChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args) => NotifyChanged();
+
+    void HookSession(GlobalSystemMediaTransportControlsSession? s)
+    {
+        GlobalSystemMediaTransportControlsSession? prev;
+        lock (gate)
+        {
+            if (ReferenceEquals(hookedSession, s)) return;
+            prev = hookedSession;
+            hookedSession = s;
+        }
+        if (prev != null)
+        {
+            try { prev.MediaPropertiesChanged -= OnMediaPropsChanged; } catch { }
+            try { prev.PlaybackInfoChanged -= OnPlaybackInfoChanged; } catch { }
+            try { prev.TimelinePropertiesChanged -= OnTimelinePropsChanged; } catch { }
+        }
+        if (s != null)
+        {
+            try { s.MediaPropertiesChanged += OnMediaPropsChanged; } catch { }
+            try { s.PlaybackInfoChanged += OnPlaybackInfoChanged; } catch { }
+            try { s.TimelinePropertiesChanged += OnTimelinePropsChanged; } catch { }
+        }
+    }
 
     public void SelectSession(string? sessionId)
     {
@@ -52,6 +93,7 @@ sealed class MediaController
             cachedArtTrackKey = "";
             artFetchingKey = "";
         }
+        MarkDirty();
     }
 
     static async Task<T?> WithTimeout<T>(Task<T> task, int ms = 2000)
@@ -84,7 +126,12 @@ sealed class MediaController
         try
         {
             var m = await WithTimeout(GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(), 2000);
-            if (m != null) mgr = m;
+            if (m != null)
+            {
+                try { m.CurrentSessionChanged += OnCurrentSessionChanged; } catch { }
+                try { m.SessionsChanged += OnSessionsChanged; } catch { }
+                mgr = m;
+            }
         }
         catch { }
         return mgr;
@@ -127,6 +174,7 @@ sealed class MediaController
         {
             var m = await Mgr();
             var s = ResolveSession(m, out var all);
+            HookSession(s);
             if (s == null)
             {
                 lock (gate)
@@ -301,6 +349,7 @@ sealed class MediaController
         }
         if (notify)
         {
+            MarkDirty();
             try { ArtUpdated?.Invoke(); } catch { }
         }
     }
@@ -374,6 +423,7 @@ sealed class MediaController
 
     public async Task Cmd(string a)
     {
+        MarkDirty();
         try
         {
             var m = await Mgr();
@@ -396,6 +446,7 @@ sealed class MediaController
 
     public async Task Seek(double sec)
     {
+        MarkDirty();
         try
         {
             var m = await Mgr();

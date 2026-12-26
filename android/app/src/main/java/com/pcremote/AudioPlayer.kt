@@ -780,15 +780,42 @@ class PhoneAudioPlayer(private val ctx: Context) {
             .also { applyTrackBuffer(it, sr, streamMode) }
     }
 
-    private fun shortsToLeBytes(src: ShortArray, stereoSamples: Int, dst: ByteArray): Int {
-        val totalShorts = stereoSamples * 2
-        var o = 0
+    private fun decayShorts(buf: ShortArray, totalShorts: Int, factor: Float) {
         for (i in 0 until totalShorts) {
-            val v = src[i].toInt()
-            dst[o++] = (v and 0xFF).toByte()
-            dst[o++] = ((v shr 8) and 0xFF).toByte()
+            buf[i] = (buf[i].toInt() * factor).toInt().coerceIn(-32768, 32767).toShort()
         }
-        return o
+    }
+
+    private fun fadeInShorts(buf: ShortArray, totalShorts: Int) {
+        val frames = minOf(totalShorts / 2, 48)
+        for (f in 0 until frames) {
+            val gain = f.toFloat() / frames.toFloat()
+            val o = f * 2
+            buf[o] = (buf[o].toInt() * gain).toInt().coerceIn(-32768, 32767).toShort()
+            buf[o + 1] = (buf[o + 1].toInt() * gain).toInt().coerceIn(-32768, 32767).toShort()
+        }
+    }
+
+    /** Memadukan 2 frame stereo terakhir menjadi 1 frame (-0.02 ms) langsung di ShortArray tanpa packing byte. */
+    private fun trimOneFrameSmoothShorts(buf: ShortArray, totalShorts: Int): Int {
+        if (totalShorts < 8) return totalShorts
+        val p1 = totalShorts - 4
+        val p2 = totalShorts - 2
+        buf[p1] = ((buf[p1].toInt() + buf[p2].toInt()) shr 1).toShort()
+        buf[p1 + 1] = ((buf[p1 + 1].toInt() + buf[p2 + 1].toInt()) shr 1).toShort()
+        return totalShorts - 2
+    }
+
+    /** Menyisipkan 1 frame stereo interpolasi halus (+0.02 ms) langsung di ShortArray. */
+    private fun stretchOneFrameSmoothShorts(buf: ShortArray, totalShorts: Int): Int {
+        if (totalShorts < 4 || totalShorts + 2 > buf.size) return totalShorts
+        val p1 = totalShorts - 4
+        val p2 = totalShorts - 2
+        buf[totalShorts] = buf[p2]
+        buf[totalShorts + 1] = buf[p2 + 1]
+        buf[p2] = ((buf[p1].toInt() + buf[totalShorts].toInt()) shr 1).toShort()
+        buf[p2 + 1] = ((buf[p1 + 1].toInt() + buf[totalShorts + 1].toInt()) shr 1).toShort()
+        return totalShorts + 2
     }
 
     private fun decayPcm(buf: ByteArray, len: Int, factor: Float) {
@@ -875,6 +902,7 @@ class PhoneAudioPlayer(private val ctx: Context) {
         val outBuf = ByteArray(4096)
         var lastPcmLen = 1920
         var lastOpusFrames = 480
+        var lastOpusShortsLen = 960
         var lastWasOpus = false
         var lastPktAt = 0L
         var needFadeIn = false
@@ -998,20 +1026,22 @@ class PhoneAudioPlayer(private val ctx: Context) {
 
                 if (gotLen > 0) {
                     var pcmLen = gotLen
+                    var opusShortsLen = 0
                     if (gotOpus) {
                         val dec = opusDec ?: continue
                         val samples = runCatching {
                             dec.decode(opusInBuf, 0, gotLen, opusShorts, 0, gotFrames, false)
                         }.getOrDefault(0)
-                        if (samples <= 0 || samples * 4 > outBuf.size - 8) continue
-                        pcmLen = shortsToLeBytes(opusShorts, samples, outBuf)
+                        if (samples <= 0 || samples * 2 > opusShorts.size - 4) continue
+                        opusShortsLen = samples * 2
                         lastOpusFrames = samples
+                        lastOpusShortsLen = opusShortsLen
                         lastWasOpus = true
                     } else {
                         lastWasOpus = false
+                        lastPcmLen = pcmLen
                     }
 
-                    lastPcmLen = pcmLen
                     if (track == null || curRate != gotRate) {
                         activeTrack = null
                         runCatching { track?.stop() }
@@ -1043,41 +1073,62 @@ class PhoneAudioPlayer(private val ctx: Context) {
                         runCatching { t.play() }
                         needFadeIn = true
                     }
-                    if (needFadeIn) {
-                        fadeInPcm(outBuf, pcmLen)
-                        needFadeIn = false
-                    }
 
                     val highThresh = if (gotOpus) curTarget + 3 else curTarget + 5
                     val lowThresh = maxOf(1, if (gotOpus) curTarget - 2 else curTarget - 3)
-                    val writeLen = when {
-                        ahead >= highThresh -> {
-                            consecLow = 0
-                            trimOneFrameSmooth(outBuf, pcmLen)
+                    if (gotOpus) {
+                        if (needFadeIn) {
+                            fadeInShorts(opusShorts, opusShortsLen)
+                            needFadeIn = false
                         }
-                        ahead <= lowThresh -> {
-                            consecLow++
-                            if (consecLow >= 3) stretchOneFrameSmooth(outBuf, pcmLen) else pcmLen
+                        val writeShorts = when {
+                            ahead >= highThresh -> {
+                                consecLow = 0
+                                trimOneFrameSmoothShorts(opusShorts, opusShortsLen)
+                            }
+                            ahead <= lowThresh -> {
+                                consecLow++
+                                if (consecLow >= 3) stretchOneFrameSmoothShorts(opusShorts, opusShortsLen) else opusShortsLen
+                            }
+                            else -> {
+                                consecLow = 0
+                                opusShortsLen
+                            }
                         }
-                        else -> {
-                            consecLow = 0
-                            pcmLen
+                        t.write(opusShorts, 0, writeShorts, AudioTrack.WRITE_BLOCKING)
+                    } else {
+                        if (needFadeIn) {
+                            fadeInPcm(outBuf, pcmLen)
+                            needFadeIn = false
                         }
+                        val writeLen = when {
+                            ahead >= highThresh -> {
+                                consecLow = 0
+                                trimOneFrameSmooth(outBuf, pcmLen)
+                            }
+                            ahead <= lowThresh -> {
+                                consecLow++
+                                if (consecLow >= 3) stretchOneFrameSmooth(outBuf, pcmLen) else pcmLen
+                            }
+                            else -> {
+                                consecLow = 0
+                                pcmLen
+                            }
+                        }
+                        t.write(outBuf, 0, writeLen, AudioTrack.WRITE_BLOCKING)
                     }
-                    t.write(outBuf, 0, writeLen, AudioTrack.WRITE_BLOCKING)
                 } else if (lostPkt && track != null && curRate > 0) {
                     if (lastWasOpus && opusDec != null) {
                         // True Opus PLC (untuk kasus jarang 2+ paket hilang beruntun di luar jangkauan RED)
                         val recovered = runCatching {
                             opusDec.decode(null, 0, 0, opusShorts, 0, lastOpusFrames, false)
                         }.getOrDefault(0)
-                        if (recovered > 0 && recovered * 4 <= outBuf.size - 8) {
-                            val plcLen = shortsToLeBytes(opusShorts, recovered, outBuf)
-                            lastPcmLen = plcLen
-                            track.write(outBuf, 0, plcLen, AudioTrack.WRITE_BLOCKING)
+                        if (recovered > 0 && recovered * 2 <= opusShorts.size) {
+                            lastOpusShortsLen = recovered * 2
+                            track.write(opusShorts, 0, lastOpusShortsLen, AudioTrack.WRITE_BLOCKING)
                         } else {
-                            decayPcm(outBuf, lastPcmLen, 0.72f)
-                            track.write(outBuf, 0, lastPcmLen, AudioTrack.WRITE_BLOCKING)
+                            decayShorts(opusShorts, lastOpusShortsLen, 0.72f)
+                            track.write(opusShorts, 0, lastOpusShortsLen, AudioTrack.WRITE_BLOCKING)
                         }
                     } else {
                         decayPcm(outBuf, lastPcmLen, 0.72f)
@@ -1085,12 +1136,21 @@ class PhoneAudioPlayer(private val ctx: Context) {
                     }
                 } else if (streamIdle && track != null && curRate > 0) {
                     if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                        decayPcm(outBuf, lastPcmLen, 0.55f)
-                        track.write(outBuf, 0, lastPcmLen, AudioTrack.WRITE_BLOCKING)
-                        decayPcm(outBuf, lastPcmLen, 0.30f)
-                        track.write(outBuf, 0, lastPcmLen, AudioTrack.WRITE_BLOCKING)
-                        outBuf.fill(0, 0, lastPcmLen)
-                        track.write(outBuf, 0, lastPcmLen, AudioTrack.WRITE_BLOCKING)
+                        if (lastWasOpus) {
+                            decayShorts(opusShorts, lastOpusShortsLen, 0.55f)
+                            track.write(opusShorts, 0, lastOpusShortsLen, AudioTrack.WRITE_BLOCKING)
+                            decayShorts(opusShorts, lastOpusShortsLen, 0.30f)
+                            track.write(opusShorts, 0, lastOpusShortsLen, AudioTrack.WRITE_BLOCKING)
+                            opusShorts.fill(0, 0, lastOpusShortsLen)
+                            track.write(opusShorts, 0, lastOpusShortsLen, AudioTrack.WRITE_BLOCKING)
+                        } else {
+                            decayPcm(outBuf, lastPcmLen, 0.55f)
+                            track.write(outBuf, 0, lastPcmLen, AudioTrack.WRITE_BLOCKING)
+                            decayPcm(outBuf, lastPcmLen, 0.30f)
+                            track.write(outBuf, 0, lastPcmLen, AudioTrack.WRITE_BLOCKING)
+                            outBuf.fill(0, 0, lastPcmLen)
+                            track.write(outBuf, 0, lastPcmLen, AudioTrack.WRITE_BLOCKING)
+                        }
                         runCatching { track.pause(); track.flush() }
                     }
                     synchronized(lock) {

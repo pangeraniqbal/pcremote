@@ -204,6 +204,39 @@ static void BlitNv12ToRgb32(
     const uint8_t* srcY, const uint8_t* srcUV, uint32_t srcW, uint32_t srcH, uint32_t srcStride,
     uint8_t* dst, LONG dstPitch, uint32_t dstW, uint32_t dstH)
 {
+    if (srcW == dstW && srcH == dstH && (dstW & 1u) == 0u)
+    {
+        for (uint32_t y = 0; y < dstH; ++y)
+        {
+            const uint8_t* sRowY = srcY + (size_t)y * srcStride;
+            const uint8_t* sRowUV = srcUV + (size_t)(y >> 1) * srcStride;
+            uint32_t* dRow = reinterpret_cast<uint32_t*>(dst + (size_t)y * dstPitch);
+            for (uint32_t x = 0; x < dstW; x += 2u)
+            {
+                int d = (int)sRowUV[x] - 128;
+                int e = (int)sRowUV[x + 1u] - 128;
+                int rv = 409 * e + 128;
+                int gv = -100 * d - 208 * e + 128;
+                int bv = 516 * d + 128;
+
+                int c0 = (int)sRowY[x] - 16;
+                int c0_298 = 298 * (c0 < 0 ? 0 : c0);
+                uint32_t b0 = ClampByte((c0_298 + bv) >> 8);
+                uint32_t g0 = ClampByte((c0_298 + gv) >> 8);
+                uint32_t r0 = ClampByte((c0_298 + rv) >> 8);
+                dRow[x] = 0xFF000000u | (r0 << 16) | (g0 << 8) | b0;
+
+                int c1 = (int)sRowY[x + 1u] - 16;
+                int c1_298 = 298 * (c1 < 0 ? 0 : c1);
+                uint32_t b1 = ClampByte((c1_298 + bv) >> 8);
+                uint32_t g1 = ClampByte((c1_298 + gv) >> 8);
+                uint32_t r1 = ClampByte((c1_298 + rv) >> 8);
+                dRow[x + 1u] = 0xFF000000u | (r1 << 16) | (g1 << 8) | b1;
+            }
+        }
+        return;
+    }
+
     const uint32_t stepX = (srcW << 16) / dstW;
     const uint32_t stepY = (srcH << 16) / dstH;
     const uint32_t srcUvH = srcH / 2;
@@ -274,13 +307,48 @@ static void TransformNv12IntoSlot(
     uint8_t* dstY = dstSlot;
     uint8_t* dstUV = dstSlot + (size_t)outW * outH;
 
-    // Ultra-fast direct path: landscape 16:9 upright, no mirror
-    if (rotDeg == 0 && !mirror && srcW == outW && srcH == outH)
+    // Ultra-fast direct paths: landscape 16:9 matching output resolution (0 / 180, with or without mirror)
+    if (srcW == outW && srcH == outH && (rotDeg == 0 || rotDeg == 180))
     {
+        const bool flipY = (rotDeg == 180);
+        const bool flipX = (rotDeg == 0) ? (mirror != 0) : (mirror == 0);
+        const uint32_t uvH = outH / 2u;
+        const uint32_t uvW = outW / 2u;
+        if (!flipX)
+        {
+            for (uint32_t y = 0; y < outH; ++y)
+            {
+                uint32_t sy = flipY ? (outH - 1u - y) : y;
+                std::memcpy(dstY + (size_t)y * outW, srcY + (size_t)sy * srcStride, outW);
+            }
+            for (uint32_t y = 0; y < uvH; ++y)
+            {
+                uint32_t sy = flipY ? (uvH - 1u - y) : y;
+                std::memcpy(dstUV + (size_t)y * outW, srcUV + (size_t)sy * srcStride, outW);
+            }
+            return;
+        }
         for (uint32_t y = 0; y < outH; ++y)
-            std::memcpy(dstY + (size_t)y * outW, srcY + (size_t)y * srcStride, outW);
-        for (uint32_t y = 0; y < outH / 2; ++y)
-            std::memcpy(dstUV + (size_t)y * outW, srcUV + (size_t)y * srcStride, outW);
+        {
+            uint32_t sy = flipY ? (outH - 1u - y) : y;
+            const uint8_t* sRow = srcY + (size_t)sy * srcStride;
+            uint8_t* dRow = dstY + (size_t)y * outW;
+            for (uint32_t x = 0; x < outW; ++x)
+                dRow[x] = sRow[outW - 1u - x];
+        }
+        for (uint32_t y = 0; y < uvH; ++y)
+        {
+            uint32_t sy = flipY ? (uvH - 1u - y) : y;
+            const uint8_t* sRow = srcUV + (size_t)sy * srcStride;
+            uint8_t* dRow = dstUV + (size_t)y * outW;
+            for (uint32_t x = 0; x < uvW; ++x)
+            {
+                uint32_t sx = (uvW - 1u - x) * 2u;
+                uint32_t dx = x * 2u;
+                dRow[dx] = sRow[sx];
+                dRow[dx + 1u] = sRow[sx + 1u];
+            }
+        }
         return;
     }
 
@@ -1476,6 +1544,10 @@ static wchar_t g_hostShmPath[MAX_PATH] = {};
 
 // H.264 Decoder MFT state (reused across frames, zero per-frame allocations)
 static IMFTransform* g_h264Dec = nullptr;
+static IMFSample* g_decInSample = nullptr;
+static DWORD g_decInCap = 0;
+static IMFSample* g_decOutSample = nullptr;
+static DWORD g_decOutCap = 0;
 static uint32_t g_decCodedW = 0;
 static uint32_t g_decCodedH = 0;
 static uint32_t g_decDispW = 0;
@@ -1636,6 +1708,10 @@ static void DestroyH264DecoderLocked()
         g_h264Dec->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
         SafeRelease(g_h264Dec);
     }
+    SafeRelease(g_decInSample);
+    g_decInCap = 0;
+    SafeRelease(g_decOutSample);
+    g_decOutCap = 0;
     g_decCodedW = g_decCodedH = g_decDispW = g_decDispH = g_decStride = g_decOutSize = 0;
     g_decHintW = g_decHintH = 0;
     g_decProvidesSamples = false;
@@ -1874,8 +1950,52 @@ extern "C" int __stdcall AllDeckVCam_PushH264(
 
     IMFSample* inSample = nullptr;
     IMFMediaBuffer* inBuf = nullptr;
-    if (FAILED(MFCreateSample(&inSample)) || !inSample) return 0;
-    if (FAILED(MFCreateMemoryBuffer((DWORD)len, &inBuf)) || !inBuf) { inSample->Release(); return 0; }
+    bool ownTempIn = false;
+    if (g_decInSample)
+    {
+        g_decInSample->AddRef();
+        if (g_decInSample->Release() == 1)
+        {
+            if (g_decInCap < (DWORD)len)
+            {
+                SafeRelease(g_decInSample);
+                g_decInCap = 0;
+            }
+            else if (SUCCEEDED(g_decInSample->GetBufferByIndex(0, &inBuf)) && inBuf)
+            {
+                inBuf->AddRef();
+                if (inBuf->Release() == 2)
+                {
+                    inSample = g_decInSample;
+                }
+                else
+                {
+                    SafeRelease(inBuf);
+                }
+            }
+        }
+    }
+    if (!inSample)
+    {
+        DWORD cap = std::max<DWORD>((DWORD)len, 131072u);
+        IMFSample* s = nullptr;
+        IMFMediaBuffer* b = nullptr;
+        if (FAILED(MFCreateSample(&s)) || !s) return 0;
+        if (FAILED(MFCreateMemoryBuffer(cap, &b)) || !b) { s->Release(); return 0; }
+        s->AddBuffer(b);
+        inBuf = b; // keep ref until unlocked below
+        if (!g_decInSample)
+        {
+            g_decInSample = s;
+            g_decInCap = cap;
+            inSample = g_decInSample;
+        }
+        else
+        {
+            inSample = s;
+            ownTempIn = true;
+        }
+    }
 
     BYTE* dst = nullptr;
     if (SUCCEEDED(inBuf->Lock(&dst, nullptr, nullptr)) && dst)
@@ -1884,13 +2004,12 @@ extern "C" int __stdcall AllDeckVCam_PushH264(
         inBuf->Unlock();
         inBuf->SetCurrentLength((DWORD)len);
     }
-    inSample->AddBuffer(inBuf);
     inBuf->Release();
     inSample->SetSampleTime(ptsUs > 0 ? ptsUs * 10LL : MFGetSystemTime());
     inSample->SetSampleDuration(333333);
 
     HRESULT hr = g_h264Dec->ProcessInput(0, inSample, 0);
-    inSample->Release();
+    if (ownTempIn) inSample->Release();
     if (FAILED(hr) && hr != MF_E_NOTACCEPTING) return 0;
 
     int produced = 0;
@@ -1901,15 +2020,56 @@ extern "C" int __stdcall AllDeckVCam_PushH264(
         IMFSample* allocSample = nullptr;
         if (!g_decProvidesSamples)
         {
-            if (SUCCEEDED(MFCreateSample(&allocSample)) && allocSample)
+            DWORD needOut = std::max<DWORD>(g_decOutSize, 1920u * 1088u * 3u / 2u);
+            if (g_decOutSample)
             {
-                IMFMediaBuffer* ob = nullptr;
-                if (SUCCEEDED(MFCreateMemoryBuffer(std::max<DWORD>(g_decOutSize, 1920u * 1088u * 3u / 2u), &ob)) && ob)
+                g_decOutSample->AddRef();
+                if (g_decOutSample->Release() == 1)
                 {
-                    allocSample->AddBuffer(ob);
-                    ob->Release();
+                    if (g_decOutCap < needOut)
+                    {
+                        SafeRelease(g_decOutSample);
+                        g_decOutCap = 0;
+                    }
+                    else
+                    {
+                        IMFMediaBuffer* ob = nullptr;
+                        if (SUCCEEDED(g_decOutSample->GetBufferByIndex(0, &ob)) && ob)
+                        {
+                            ob->SetCurrentLength(0);
+                            ob->Release();
+                            odb.pSample = g_decOutSample;
+                        }
+                    }
                 }
-                odb.pSample = allocSample;
+            }
+            if (!odb.pSample)
+            {
+                IMFSample* s = nullptr;
+                IMFMediaBuffer* ob = nullptr;
+                if (SUCCEEDED(MFCreateSample(&s)) && s)
+                {
+                    if (SUCCEEDED(MFCreateMemoryBuffer(needOut, &ob)) && ob)
+                    {
+                        s->AddBuffer(ob);
+                        ob->Release();
+                        if (!g_decOutSample)
+                        {
+                            g_decOutSample = s;
+                            g_decOutCap = needOut;
+                            odb.pSample = g_decOutSample;
+                        }
+                        else
+                        {
+                            allocSample = s;
+                            odb.pSample = allocSample;
+                        }
+                    }
+                    else
+                    {
+                        s->Release();
+                    }
+                }
             }
         }
 

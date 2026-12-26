@@ -53,6 +53,15 @@ static class Program
             MainForm.MigrateLegacyAutoStartSilent();
             return 0;
         }
+        if (args.Contains("--vdd-enable"))
+        {
+            return DriverManager.SetVddDeviceEnabled(true) ? 0 : 1;
+        }
+        if (args.Contains("--vdd-disable") || args.Contains("--vdd-idle-clean"))
+        {
+            DisplayManager.EnsureIdleClean(disableDevice: true);
+            return 0;
+        }
 
         bool waitRestart = args.Contains("--wait-mutex");
         int maxTries = waitRestart ? 30 : 1;

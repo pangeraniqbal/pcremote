@@ -147,7 +147,7 @@ class PhoneMicStreamer(private val ctx: Context) {
         val encoder = runCatching {
             OpusEncoder(SAMPLE_RATE, 1, OpusApplication.OPUS_APPLICATION_VOIP).apply {
                 setBitrate(48000)
-                setComplexity(5)
+                setComplexity(3)
             }
         }.getOrNull()
         if (encoder == null) {

@@ -569,7 +569,7 @@ static class Input
         IntPtr hTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         bool highRes = hTimer != IntPtr.Zero;
         double ticksToMs = 1000.0 / Stopwatch.Frequency;
-        const long Tick4ms = -40_000;   // 4.0 ms (250 Hz) dalam satuan 100 ns
+        const long Tick6ms = -60_000;   // 6.0 ms (~167 Hz — 2.8x layar 60 Hz, 33% lebih hemat CPU dibanding 250 Hz!)
 
         try
         {
@@ -586,7 +586,7 @@ static class Input
                     while (true)
                     {
                         long nowTs = Stopwatch.GetTimestamp();
-                        double dtMs = firstTick ? 4.0 : Math.Clamp((nowTs - lastTs) * ticksToMs, 1.0, 20.0);
+                        double dtMs = firstTick ? 6.0 : Math.Clamp((nowTs - lastTs) * ticksToMs, 1.0, 20.0);
                         firstTick = false;
                         lastTs = nowTs;
 
@@ -633,13 +633,13 @@ static class Input
 
                         if (highRes)
                         {
-                            long due = Tick4ms;
+                            long due = Tick6ms;
                             SetWaitableTimer(hTimer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
                             WaitForSingleObject(hTimer, 20);
                         }
                         else
                         {
-                            Thread.Sleep(3);
+                            Thread.Sleep(5);
                         }
                     }
                 }

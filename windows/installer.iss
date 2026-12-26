@@ -7,7 +7,7 @@
 ; - Uninstall otomatis menghapus driver yang dipasang AllDeck, Task Scheduler Admin, & aturan Firewall
 
 #ifndef MyAppVersion
-  #define MyAppVersion "26.4"
+  #define MyAppVersion "26.5"
 #endif
 
 [Setup]
@@ -69,6 +69,8 @@ Filename: "{app}\AllDeck.exe"; Parameters: "--migrate-autostart"; Flags: runhidd
 Filename: "{app}\AllDeck.exe"; Parameters: "--register-vcam"; Flags: runhidden waituntilterminated; StatusMsg: "Registering Pro Webcam component..."
 ; Pasang otomatis driver ViGEmBus, MttVDD, & VB-CABLE jika belum terpasang (skip otomatis jika sudah ada!)
 Filename: "{app}\AllDeck.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Installing Gamepad, External Display & Wireless Mic drivers (may take 20-50 seconds)..."
+; Pastikan layar #2 virtual (MttVDD) selalu tersembunyi bersih saat idle setelah install / update
+Filename: "{app}\AllDeck.exe"; Parameters: "--vdd-idle-clean"; Flags: runhidden waituntilterminated; StatusMsg: "Finalizing virtual display state..."
 ; Jalankan AllDeck setelah pemasangan / update selesai (di sesi user normal)
 Filename: "{app}\AllDeck.exe"; Description: "Launch AllDeck"; Flags: nowait postinstall skipifsilent runasoriginaluser
 

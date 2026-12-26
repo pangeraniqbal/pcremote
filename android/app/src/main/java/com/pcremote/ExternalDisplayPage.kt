@@ -85,6 +85,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -206,6 +209,19 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
             val r = EXT_RES_PRESETS[resIdx]
             Core.conn.startExtDisplay(r.w, r.h, side, portrait)
         }
+    }
+
+    // Jika HP sempat masuk latar / terkunci > 14 detik lalu dibuka kembali, hidupkan lagi Monitor #2 otomatis
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev ->
+            if (ev == Lifecycle.Event.ON_RESUME && prefsReady && Core.conn.state.value is Conn.Online && !Core.conn.extDisplay.value.active) {
+                val r = EXT_RES_PRESETS[resIdx]
+                Core.conn.startExtDisplay(r.w, r.h, side, portrait)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
     // Auto-hide HUD setelah 4.5 dtk jika tidak ada panel/keyboard terbuka

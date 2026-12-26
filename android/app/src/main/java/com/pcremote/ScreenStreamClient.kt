@@ -546,7 +546,7 @@ class ScreenStreamClient(
                 var queuedAfter = 0
                 val pkt = synchronized(h264QueueLock) {
                     if (decoding && h264Queue.isEmpty()) {
-                        h264QueueLock.wait(if (!hasVideoFrame.value && mediaCodec != null) 40 else 250)
+                        h264QueueLock.wait(if (!hasVideoFrame.value && mediaCodec != null) 40 else 2000)
                     }
                     if (!decoding || h264Queue.isEmpty()) null
                     else {
