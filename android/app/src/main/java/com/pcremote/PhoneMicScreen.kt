@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -89,7 +90,6 @@ fun PhoneMicScreen(onExit: () -> Unit) {
     val micActive by Core.conn.phoneMicActive.collectAsStateWithLifecycle()
     val micMuted by Core.conn.phoneMicMuted.collectAsStateWithLifecycle()
     val micMode by Core.conn.phoneMicMode.collectAsStateWithLifecycle()
-    val micLevel by Core.conn.phoneMicLevel.collectAsStateWithLifecycle()
     val micStatus by Core.conn.phoneMicStatus.collectAsStateWithLifecycle()
     val soundProg by Core.conn.soundProg.collectAsStateWithLifecycle()
     val micPrefs by Core.store.micPrefs.collectAsStateWithLifecycle(initialValue = MicPrefs())
@@ -140,12 +140,6 @@ fun PhoneMicScreen(onExit: () -> Unit) {
             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-
-    val smoothLevel by animateFloatAsState(
-        targetValue = if (micActive && !micMuted) micLevel.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(55),
-        label = "micVuLevel",
-    )
 
     val statusDotColor by animateColorAsState(
         targetValue = when {
@@ -203,36 +197,12 @@ fun PhoneMicScreen(onExit: () -> Unit) {
                 modifier = Modifier.size(ringBoxSize),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val baseR = (btnSize.toPx() * 0.5f)
-                    val maxExtra = (size.minDimension * 0.5f) - baseR
-                    if (micActive) {
-                        val ringColor = if (micMuted) Warn else AccentTint
-                        // Static halo ring
-                        drawCircle(
-                            color = ringColor.copy(alpha = if (micMuted) 0.22f else 0.25f),
-                            radius = baseR + 10.dp.toPx(),
-                            style = Stroke(width = 2.dp.toPx()),
-                        )
-                        if (!micMuted && smoothLevel > 0.01f) {
-                            drawCircle(
-                                color = Accent.copy(alpha = (0.14f + smoothLevel * 0.24f).coerceAtMost(0.42f)),
-                                radius = baseR + maxExtra * (0.28f + smoothLevel * 0.72f),
-                            )
-                            drawCircle(
-                                color = AccentTint.copy(alpha = (0.30f + smoothLevel * 0.55f).coerceAtMost(0.85f)),
-                                radius = baseR + maxExtra * (0.18f + smoothLevel * 0.55f),
-                                style = Stroke(width = 2.5.dp.toPx()),
-                            )
-                        }
-                    } else {
-                        drawCircle(
-                            color = Line.copy(alpha = 0.45f),
-                            radius = baseR + 8.dp.toPx(),
-                            style = Stroke(width = 1.5.dp.toPx()),
-                        )
-                    }
-                }
+                MicVuHaloRing(
+                    micActive = micActive,
+                    micMuted = micMuted,
+                    btnSize = btnSize,
+                    modifier = Modifier.fillMaxSize(),
+                )
 
                 if (ptt && micActive) {
                     Box(
@@ -674,6 +644,55 @@ fun PhoneMicScreen(onExit: () -> Unit) {
                 controlsBlock()
                 Spacer(Modifier.height(16.dp))
             }
+        }
+    }
+}
+
+/**
+ * VU-meter ring terisolasi: hanya composable Canvas ini yang mengamati phoneMicLevel (20–50 Hz),
+ * sehingga seluruh tombol, slider Gain, dan kartu Quick Soundboard di PhoneMicScreen bebas recomposition!
+ */
+@Composable
+private fun MicVuHaloRing(
+    micActive: Boolean,
+    micMuted: Boolean,
+    btnSize: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val micLevel by Core.conn.phoneMicLevel.collectAsStateWithLifecycle()
+    val smoothLevelState = animateFloatAsState(
+        targetValue = if (micActive && !micMuted) micLevel.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(55),
+        label = "micVuLevel",
+    )
+    Canvas(modifier) {
+        val smoothLevel = smoothLevelState.value
+        val baseR = (btnSize.toPx() * 0.5f)
+        val maxExtra = (size.minDimension * 0.5f) - baseR
+        if (micActive) {
+            val ringColor = if (micMuted) Warn else AccentTint
+            drawCircle(
+                color = ringColor.copy(alpha = if (micMuted) 0.22f else 0.25f),
+                radius = baseR + 10.dp.toPx(),
+                style = Stroke(width = 2.dp.toPx()),
+            )
+            if (!micMuted && smoothLevel > 0.01f) {
+                drawCircle(
+                    color = Accent.copy(alpha = (0.14f + smoothLevel * 0.24f).coerceAtMost(0.42f)),
+                    radius = baseR + maxExtra * (0.28f + smoothLevel * 0.72f),
+                )
+                drawCircle(
+                    color = AccentTint.copy(alpha = (0.30f + smoothLevel * 0.55f).coerceAtMost(0.85f)),
+                    radius = baseR + maxExtra * (0.18f + smoothLevel * 0.55f),
+                    style = Stroke(width = 2.5.dp.toPx()),
+                )
+            }
+        } else {
+            drawCircle(
+                color = Line.copy(alpha = 0.45f),
+                radius = baseR + 8.dp.toPx(),
+                style = Stroke(width = 1.5.dp.toPx()),
+            )
         }
     }
 }

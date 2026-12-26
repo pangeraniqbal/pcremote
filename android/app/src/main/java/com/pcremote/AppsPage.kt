@@ -496,31 +496,17 @@ private fun ActiveProgressStrip(
 ) {
     if (!prog.running && !soundProg.playing) return
 
-    var nowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(soundProg.playing, soundProg.startedAt) {
-        if (soundProg.playing) {
-            while (true) {
-                nowMs = SystemClock.elapsedRealtime()
-                delay(50L)
-            }
-        }
-    }
-
     val isMacro = prog.running
     val title = if (isMacro) prog.name.ifBlank { "Macro" } else soundProg.name.ifBlank { "Sound" }
-    val statusText = if (isMacro) {
+    val macroStatus = if (isMacro) {
         when {
             prog.totalLoops == 0 -> "Running · ${prog.step}/${prog.totalSteps} · Loop ${prog.loop} (∞)"
             prog.totalLoops > 1 -> "Running · ${prog.step}/${prog.totalSteps} · ${prog.loop}/${prog.totalLoops}×"
             else -> "Running · ${prog.step}/${prog.totalSteps}"
         }
-    } else {
-        val elapsedSec = ((nowMs - soundProg.startedAt).coerceAtLeast(0L) / 1000.0)
-        val durSec = soundProg.durMs / 1000.0
-        if (soundProg.durMs > 0) "Playing · ${fmtTime(elapsedSec.coerceAtMost(durSec))} / ${fmtTime(durSec)}" else "Playing"
-    }
+    } else ""
 
-    val fraction: Float? = if (isMacro) {
+    val macroFraction: Float? = if (isMacro) {
         if (prog.totalLoops == 0) {
             if (prog.totalSteps > 0) prog.step.toFloat() / prog.totalSteps.toFloat() else null
         } else {
@@ -528,11 +514,16 @@ private fun ActiveProgressStrip(
             val doneOps = ((prog.loop - 1).coerceAtLeast(0) * prog.totalSteps + prog.step).coerceIn(0, totalOps)
             doneOps.toFloat() / totalOps.toFloat()
         }
-    } else if (soundProg.durMs > 0) {
-        val elapsed = (nowMs - soundProg.startedAt).coerceAtLeast(0L)
-        (elapsed.toFloat() / soundProg.durMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        null
+    } else null
+
+    val soundNowState = remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(!isMacro && soundProg.playing, soundProg.startedAt) {
+        if (!isMacro && soundProg.playing) {
+            while (true) {
+                soundNowState.longValue = SystemClock.elapsedRealtime()
+                delay(50L)
+            }
+        }
     }
 
     val rad = if (compact) 14.dp else 18.dp
@@ -573,13 +564,17 @@ private fun ActiveProgressStrip(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    statusText,
-                    color = Muted,
-                    fontSize = if (compact) 11.sp else 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (isMacro) {
+                    Text(
+                        macroStatus,
+                        color = Muted,
+                        fontSize = if (compact) 11.sp else 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    SoundElapsedText(soundProg = soundProg, nowState = soundNowState, compact = compact)
+                }
             }
             Row(
                 Modifier
@@ -605,20 +600,69 @@ private fun ActiveProgressStrip(
                 }
             }
         }
-        if (fraction != null) {
-            LinearProgressIndicator(
-                progress = { fraction },
-                modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
-                color = Accent,
-                trackColor = Line,
-            )
+        if (isMacro) {
+            if (macroFraction != null) {
+                LinearProgressIndicator(
+                    progress = { macroFraction },
+                    modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+                    color = Accent,
+                    trackColor = Line,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+                    color = Accent,
+                    trackColor = Line,
+                )
+            }
         } else {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
-                color = Accent,
-                trackColor = Line,
-            )
+            SoundElapsedBar(soundProg = soundProg, nowState = soundNowState)
         }
+    }
+}
+
+@Composable
+private fun SoundElapsedText(
+    soundProg: SoundProgress,
+    nowState: androidx.compose.runtime.LongState,
+    compact: Boolean,
+) {
+    val nowMs = nowState.longValue
+    val elapsedSec = ((nowMs - soundProg.startedAt).coerceAtLeast(0L) / 1000.0)
+    val durSec = soundProg.durMs / 1000.0
+    val statusText = if (soundProg.durMs > 0) {
+        "Playing · ${fmtTime(elapsedSec.coerceAtMost(durSec))} / ${fmtTime(durSec)}"
+    } else "Playing"
+    Text(
+        statusText,
+        color = Muted,
+        fontSize = if (compact) 11.sp else 12.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun SoundElapsedBar(
+    soundProg: SoundProgress,
+    nowState: androidx.compose.runtime.LongState,
+) {
+    if (soundProg.durMs > 0) {
+        LinearProgressIndicator(
+            progress = {
+                val elapsed = (nowState.longValue - soundProg.startedAt).coerceAtLeast(0L)
+                (elapsed.toFloat() / soundProg.durMs.toFloat()).coerceIn(0f, 1f)
+            },
+            modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+            color = Accent,
+            trackColor = Line,
+        )
+    } else {
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+            color = Accent,
+            trackColor = Line,
+        )
     }
 }
 

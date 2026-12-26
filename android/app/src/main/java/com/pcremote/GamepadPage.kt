@@ -55,7 +55,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,7 +70,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -262,7 +266,7 @@ fun GamepadPage(onExit: () -> Unit) {
     var invertY by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
     var gyroSteer by remember { mutableStateOf(true) }
-    var gyroAngleNorm by remember { mutableFloatStateOf(0f) }
+    val gyroAngleState = remember { mutableFloatStateOf(0f) }
     var rumbleOn by remember { mutableStateOf(true) }
     var ltLock by remember { mutableStateOf(false) }
     var rtLock by remember { mutableStateOf(false) }
@@ -412,7 +416,7 @@ fun GamepadPage(onExit: () -> Unit) {
                     val dead = 0.08f
                     val shaped = if (abs(raw) < dead) 0f else sign(raw) * ((abs(raw) - dead) / (1f - dead))
                     filtered = filtered * 0.55f + shaped * 0.45f
-                    gyroAngleNorm = filtered
+                    gyroAngleState.floatValue = filtered
                     state.setLeftX(filtered)
                 }
                 override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -422,7 +426,7 @@ fun GamepadPage(onExit: () -> Unit) {
             }
             onDispose {
                 sm?.unregisterListener(listener)
-                gyroAngleNorm = 0f
+                gyroAngleState.floatValue = 0f
                 state.setLeftX(0f)
             }
         }
@@ -675,7 +679,7 @@ fun GamepadPage(onExit: () -> Unit) {
                                 GpOptionChip(label = "Gyro Steer", active = gyroSteer) {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     gyroSteer = !gyroSteer
-                                    state.setLeftX(0f)
+                                    state.setLeftStick(0f, 0f)
                                 }
                             }
                             Box(Modifier.width(1.dp).height(18.dp).background(Line))
@@ -940,100 +944,184 @@ fun GamepadPage(onExit: () -> Unit) {
                 }
 
                 else -> {
-                    // RACING (Balap + Gyro Setir & Pedal Gas/Rem Analog)
-                    Row(
+                    // RACING (Ergonomi pro ala CarX Drift / Real Racing 3 / GRID Autosport):
+                    // • Gyro OFF (Joystick): Kiri 100% khusus STEER Joystick besar agar jempol kiri bebas mengarahkan & counter-steer;
+                    //   Kanan = klaster pedal mobil asli (BRAKE LT kiri + GAS RT kanan) + E-Brake (A) & Nitro (X) tepat di atasnya
+                    //   sehingga rem/drift + setir bersamaan berjalan mulus tanpa tabrakan jari!
+                    // • Gyro ON (Tilt Steer): Kiri = BRAKE (LT) besar + E-Brake (A); Kanan = Nitro (X) + GAS (RT) besar;
+                    //   Tengah = Indikator Kemudi Gyro (Canvas zero-recomposition) + BACK · CAM (Y) · START.
+                    val ebrakeSz = (64f * scaleF).dp.coerceIn(52.dp, 68.dp)
+                    val nitroSz = (54f * scaleF).dp.coerceIn(46.dp, 60.dp)
+                    val utilBtnW = (54f * scaleF).dp.coerceIn(46.dp, 62.dp)
+                    val utilBtnH = (34f * scaleF).dp.coerceIn(30.dp, 38.dp)
+                    val pedalGap = (10f * scaleF).dp.coerceIn(8.dp, 12.dp)
+                    val rowGap = (10f * scaleF).dp.coerceIn(7.dp, 12.dp)
+
+                    Box(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .fillMaxHeight()
-                            .padding(top = shoulderH + 14.dp, start = 8.dp, end = 8.dp, bottom = 10.dp)
+                            .padding(top = shoulderH + 6.dp)
                             .alpha(ctrlAlpha),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        // Kiri: Pedal REM (LT analog) + Setir Manual bila Gyro OFF + Kamera (Y)
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            GpAnalogPedal(
-                                label = "BRAKE",
-                                sub = "LT",
-                                fillColor = XboxB,
-                                width = (96f * scaleF).dp.coerceIn(76.dp, 106.dp),
-                                height = (196f * scaleF).dp.coerceIn(150.dp, 214.dp),
-                                onValue = { v -> state.setLeftTrigger(v) },
-                            )
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                        if (!gyroSteer) {
+                            // ---- Mode Joystick (Gyro OFF) ----
+                            val steerSize = (168f * scaleF).dp.coerceIn(132.dp, (availH - 22.dp).coerceAtMost(182.dp))
+                            val maxRightPedalH = (availH - ebrakeSz - rowGap - 20.dp).coerceIn(116.dp, 184.dp)
+                            val gasH = (172f * scaleF).dp.coerceIn(120.dp, maxRightPedalH)
+                            val brakeH = (gasH * 0.88f).coerceAtLeast(108.dp)
+                            val gasW = (100f * scaleF).dp.coerceIn(80.dp, 112.dp)
+                            val brakeW = (90f * scaleF).dp.coerceIn(74.dp, 102.dp)
+
+                            // Sisi Kiri Bawah: Dedicated Floating Steering Joystick (100% bebas untuk jempol kiri)
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = (18f * scaleF).dp, bottom = (10f * scaleF).dp),
                             ) {
-                                GpHoldButton("Camera", width = 76.dp, height = 40.dp, fontSize = 12f, onStateChange = { d ->
-                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.setBit(GP_Y, d)
-                                })
-                                if (!gyroSteer) {
-                                    GpAnalogStick(
-                                        label = "STEER",
-                                        size = (136f * scaleF).dp.coerceIn(112.dp, 146.dp),
-                                        antiDeadzone = 0.08f,
-                                        curveExp = 1.15f,
-                                        onMove = { x, y -> state.setLeftStick(x, y) },
+                                GpAnalogStick(
+                                    label = "STEER",
+                                    size = steerSize,
+                                    antiDeadzone = 0.06f,
+                                    curveExp = 1.15f,
+                                    onMove = { x, y -> state.setLeftStick(x, y) },
+                                )
+                            }
+
+                            // Sisi Kanan Bawah: Klaster Pedal Mobil Asli (BRAKE kiri, GAS kanan) + Drift Arc (Nitro & E-Brake)
+                            Row(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = (10f * scaleF).dp, bottom = (8f * scaleF).dp),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(pedalGap),
+                            ) {
+                                // Kolom Kiri-Kanan: Nitro (X) di atas + Pedal BRAKE (LT) di bawah
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(rowGap),
+                                ) {
+                                    GpColorCircleButton("X", "Nitro", XboxX, nitroSz) { d ->
+                                        if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.setBit(GP_X, d)
+                                    }
+                                    GpAnalogPedal(
+                                        label = "BRAKE",
+                                        sub = "LT",
+                                        fillColor = XboxB,
+                                        width = brakeW,
+                                        height = brakeH,
+                                        onValue = { v -> state.setLeftTrigger(v) },
+                                    )
+                                }
+                                // Kolom Kanan-Luar: E-Brake / Drift (A) di busur jempol kanan atas + Pedal GAS (RT) utama
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(rowGap),
+                                ) {
+                                    GpColorCircleButton("A", "Drift", XboxA, ebrakeSz) { d ->
+                                        if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.setBit(GP_A, d)
+                                    }
+                                    GpAnalogPedal(
+                                        label = "GAS",
+                                        sub = "RT",
+                                        fillColor = XboxA,
+                                        width = gasW,
+                                        height = gasH,
+                                        onValue = { v -> state.setRightTrigger(v) },
                                     )
                                 }
                             }
-                        }
+                        } else {
+                            // ---- Mode Gyro Steer (Tilt-to-Steer, seimbang kiri-kanan) ----
+                            val maxGyroPedalH = (availH - 22.dp).coerceIn(140.dp, 214.dp)
+                            val gasH = (200f * scaleF).dp.coerceIn(146.dp, maxGyroPedalH)
+                            val brakeH = (188f * scaleF).dp.coerceIn(138.dp, maxGyroPedalH)
+                            val pedalW = (102f * scaleF).dp.coerceIn(80.dp, 114.dp)
 
-                        // Tengah: Indikator Kemudi Gyro + Back/Start
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        ) {
-                            if (gyroSteer) {
+                            // Kiri: Pedal BRAKE (LT) utama + E-Brake / Drift (A) tepat di sisi dalam jempol kiri
+                            Row(
+                                Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = (10f * scaleF).dp, bottom = (8f * scaleF).dp),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(pedalGap),
+                            ) {
+                                GpAnalogPedal(
+                                    label = "BRAKE",
+                                    sub = "LT",
+                                    fillColor = XboxB,
+                                    width = pedalW,
+                                    height = brakeH,
+                                    onValue = { v -> state.setLeftTrigger(v) },
+                                )
+                                Box(Modifier.padding(bottom = (10f * scaleF).dp)) {
+                                    GpColorCircleButton("A", "Drift", XboxA, ebrakeSz) { d ->
+                                        if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.setBit(GP_A, d)
+                                    }
+                                }
+                            }
+
+                            // Tengah Atas: Indikator sudut kemudi Gyro (zero-recomposition Canvas)
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = (14f * scaleF).dp),
+                            ) {
                                 GpSteeringIndicator(
-                                    norm = gyroAngleNorm,
+                                    normProvider = { gyroAngleState.floatValue },
                                     width = (204f * scaleF).dp.coerceIn(148.dp, 224.dp),
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GpHoldButton("BACK", width = 64.dp, height = 36.dp, fontSize = 11f, onStateChange = { d ->
-                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.setBit(GP_BACK, d)
-                                })
-                                GpHoldButton("START", width = 64.dp, height = 36.dp, fontSize = 11f, onStateChange = { d ->
-                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.setBit(GP_START, d)
-                                })
+
+                            // Kanan: Nitro (X) di sisi dalam jempol kanan + Pedal GAS (RT) utama
+                            Row(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = (10f * scaleF).dp, bottom = (8f * scaleF).dp),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(pedalGap),
+                            ) {
+                                Box(Modifier.padding(bottom = (10f * scaleF).dp)) {
+                                    GpColorCircleButton("X", "Nitro", XboxX, nitroSz) { d ->
+                                        if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.setBit(GP_X, d)
+                                    }
+                                }
+                                GpAnalogPedal(
+                                    label = "GAS",
+                                    sub = "RT",
+                                    fillColor = XboxA,
+                                    width = pedalW,
+                                    height = gasH,
+                                    onValue = { v -> state.setRightTrigger(v) },
+                                )
                             }
                         }
 
-                        // Kanan: Handbrake (A) + Nitro (X) + Pedal GAS (RT analog)
+                        // Tengah Bawah (bersih di kedua mode): BACK · CAM (Y) · START
                         Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                GpColorCircleButton("X", "Nitro", XboxX, (56f * scaleF).dp.coerceIn(48.dp, 62.dp)) { d ->
-                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.setBit(GP_X, d)
-                                }
-                                GpColorCircleButton("A", "E-Brake", XboxA, (62f * scaleF).dp.coerceIn(54.dp, 68.dp)) { d ->
-                                    if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.setBit(GP_A, d)
-                                }
-                            }
-                            GpAnalogPedal(
-                                label = "GAS",
-                                sub = "RT",
-                                fillColor = XboxA,
-                                width = (104f * scaleF).dp.coerceIn(82.dp, 114.dp),
-                                height = (212f * scaleF).dp.coerceIn(164.dp, 230.dp),
-                                onValue = { v -> state.setRightTrigger(v) },
-                            )
+                            GpHoldButton("BACK", width = utilBtnW, height = utilBtnH, fontSize = 10.5f, onStateChange = { d ->
+                                if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.setBit(GP_BACK, d)
+                            })
+                            GpHoldButton("CAM", width = utilBtnW + 4.dp, height = utilBtnH, fontSize = 10.5f, onStateChange = { d ->
+                                if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.setBit(GP_Y, d)
+                            })
+                            GpHoldButton("START", width = utilBtnW + 2.dp, height = utilBtnH, fontSize = 10.5f, onStateChange = { d ->
+                                if (d) hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.setBit(GP_START, d)
+                            })
                         }
                     }
                 }
@@ -1169,7 +1257,10 @@ private fun GamepadScreenBackdrop(modifier: Modifier = Modifier) {
                                 surfHolder[0] = s
                                 Core.conn.attachScreenSurface(s)
                             }
-                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) { invalidate() }
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                                surfHolder[0]?.let { Core.conn.refreshScreenSurfaceFrameRate(it) }
+                                invalidate()
+                            }
                             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                 surfHolder[0]?.let { Core.conn.detachScreenSurface(it); runCatching { it.release() } }
                                 surfHolder[0] = null
@@ -1590,7 +1681,7 @@ private fun GpColorCircleButton(
     }
 }
 
-/** Pedal Gas / Rem analog (geser vertikal untuk 0–100% progresif, membaca tinggi live di setiap sentuhan). */
+/** Pedal Gas / Rem analog (Canvas draw-phase zero-relayout + kurva progresif mulus 26%..100%). */
 @Composable
 private fun GpAnalogPedal(
     label: String,
@@ -1600,7 +1691,7 @@ private fun GpAnalogPedal(
     height: Dp,
     onValue: (Float) -> Unit,
 ) {
-    var level by remember { mutableFloatStateOf(0f) }
+    val levelState = remember { mutableFloatStateOf(0f) }
     val latestOnValue = rememberUpdatedState(onValue)
     val shape = RoundedCornerShape(18.dp)
 
@@ -1610,42 +1701,55 @@ private fun GpAnalogPedal(
             .height(height)
             .clip(shape)
             .background(Surf)
-            .border(1.5.dp, if (level > 0.05f) fillColor else Line, shape)
             .pointerInput(height) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val h = this.size.height.toFloat().coerceAtLeast(1f)
                     fun eval(y: Float): Float {
-                        val frac = 1f - (y / h).coerceIn(0f, 1f)
-                        return (0.28f + frac * 0.72f).coerceIn(0f, 1f)
+                        // 12% bagian atas langsung 100% penuh agar mudah gas/rem maksimal tanpa jari meleset keluar
+                        val frac = 1f - ((y - h * 0.12f) / (h * 0.80f)).coerceIn(0f, 1f)
+                        return (0.26f + frac * 0.74f).coerceIn(0f, 1f)
                     }
                     val pid = down.id
-                    level = eval(down.position.y)
-                    latestOnValue.value(level)
+                    val v0 = eval(down.position.y)
+                    levelState.floatValue = v0
+                    latestOnValue.value(v0)
                     down.consume()
                     try {
                         while (true) {
                             val ev = awaitPointerEvent()
                             val ch = ev.changes.firstOrNull { it.id == pid } ?: break
                             if (!ch.pressed) { ch.consume(); break }
-                            level = eval(ch.position.y)
-                            latestOnValue.value(level)
+                            val v = eval(ch.position.y)
+                            levelState.floatValue = v
+                            latestOnValue.value(v)
                             ch.consume()
                         }
                     } finally {
-                        level = 0f
+                        levelState.floatValue = 0f
                         latestOnValue.value(0f)
                     }
                 }
             },
     ) {
-        if (level > 0.01f) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(level)
-                    .background(fillColor.copy(alpha = 0.45f)),
+        Canvas(Modifier.fillMaxSize()) {
+            val lvl = levelState.floatValue
+            val rad = 18.dp.toPx()
+            val strokeW = 1.5.dp.toPx()
+            if (lvl > 0.01f) {
+                val fillH = size.height * lvl.coerceIn(0f, 1f)
+                drawRect(
+                    color = fillColor.copy(alpha = 0.45f),
+                    topLeft = Offset(0f, size.height - fillH),
+                    size = Size(size.width, fillH),
+                )
+            }
+            drawRoundRect(
+                color = if (lvl > 0.05f) fillColor else Line,
+                topLeft = Offset(strokeW * 0.5f, strokeW * 0.5f),
+                size = Size(size.width - strokeW, size.height - strokeW),
+                cornerRadius = CornerRadius(rad, rad),
+                style = Stroke(width = strokeW),
             )
         }
         Column(
@@ -1653,20 +1757,31 @@ private fun GpAnalogPedal(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(label, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-            Text(
-                if (level > 0.01f) "${(level * 100).roundToInt()}%" else sub,
-                color = if (level > 0.01f) fillColor else Muted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Text(label, color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+            GpPedalPercentText(levelState = levelState, sub = sub, fillColor = fillColor)
         }
     }
 }
 
-/** Indikator kemudi visual untuk mode Racing + Gyro Setir. */
 @Composable
-private fun GpSteeringIndicator(norm: Float, width: Dp) {
+private fun GpPedalPercentText(
+    levelState: FloatState,
+    sub: String,
+    fillColor: Color,
+) {
+    val pct by remember(levelState) { derivedStateOf { (levelState.floatValue * 100f).roundToInt() } }
+    Text(
+        if (pct > 1) "$pct%" else sub,
+        color = if (pct > 1) fillColor else Muted,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+    )
+}
+
+/** Indikator kemudi visual untuk mode Racing + Gyro Setir (draw-phase only, 0 recomposition saat miringkan HP!). */
+@Composable
+private fun GpSteeringIndicator(normProvider: () -> Float, width: Dp) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Gyro Steer", color = Muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
         Box(
@@ -1679,7 +1794,7 @@ private fun GpSteeringIndicator(norm: Float, width: Dp) {
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 val mid = this.size.width / 2f
-                val targetX = mid + norm.coerceIn(-1f, 1f) * (mid - 8f)
+                val targetX = mid + normProvider().coerceIn(-1f, 1f) * (mid - 8f)
                 drawLine(
                     color = AccentTint,
                     start = Offset(mid, this.size.height / 2f),

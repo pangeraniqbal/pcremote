@@ -2163,9 +2163,9 @@ impl H264ScreenEngine {
         }
 
         let min_gap = if now - self.last_win_change_tick < 1200 {
-            20
+            15
         } else {
-            55
+            35
         };
         if !force_idr && self.has_valid_bgra && now - self.last_win_poll_tick < min_gap {
             return false;
@@ -2218,6 +2218,37 @@ impl H264ScreenEngine {
             self.last_win_change_tick = now;
 
             let bgra = self.bgra_tex.as_ref().unwrap();
+            if copy_w == self.src_w && copy_h == self.src_h {
+                // Fast zero-GetDC GPU upload via UpdateSubresource directly from top-down DIB memory
+                if let (Some(ctx), Ok(bgra_res)) = (&self.d3d_ctx, bgra.cast::<ID3D11Resource>()) {
+                    let src_ptr = self
+                        .win_dib
+                        .bits_ptr
+                        .add((off_y as usize) * (wr.width as usize) + (off_x as usize))
+                        as *const c_void;
+                    ctx.UpdateSubresource(
+                        &bgra_res,
+                        0,
+                        None,
+                        src_ptr,
+                        (wr.width * 4) as u32,
+                        0,
+                    );
+                    if cur_hash != 0 {
+                        if let Ok(surf) = bgra.cast::<IDXGISurface1>() {
+                            if let Ok(dst_dc) = surf.GetDC(false) {
+                                if !dst_dc.is_invalid() {
+                                    let _ = draw_cursor_if_inside(dst_dc, vr.left, vr.top, copy_w, copy_h);
+                                }
+                                let _ = surf.ReleaseDC(None);
+                            }
+                        }
+                    }
+                    self.has_valid_bgra = true;
+                    return true;
+                }
+            }
+
             let Ok(surf) = bgra.cast::<IDXGISurface1>() else {
                 return false;
             };
@@ -2249,7 +2280,9 @@ impl H264ScreenEngine {
                     off_y,
                     SRCCOPY,
                 );
-                let _ = draw_cursor_if_inside(dst_dc, vr.left, vr.top, copy_w, copy_h);
+                if cur_hash != 0 {
+                    let _ = draw_cursor_if_inside(dst_dc, vr.left, vr.top, copy_w, copy_h);
+                }
                 let _ = surf.ReleaseDC(None);
                 self.has_valid_bgra = true;
                 return true;

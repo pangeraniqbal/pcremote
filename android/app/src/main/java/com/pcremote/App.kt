@@ -107,6 +107,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -291,9 +292,11 @@ private fun ScreenMonitorView(
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
     val localDensity = LocalDensity.current
     val pad = remember { PadSender(Core.conn) }
+    val scrollScope = rememberCoroutineScope()
     pad.sens = sens
     pad.natural = natural
     pad.density = localDensity.density
+    DisposableEffect(pad) { onDispose { pad.cancelScrollMomentum() } }
     val hf = LocalHapticFeedback.current
     val landscape = isLandscape()
     val hasContent = if (isH264) hasVideoFrame else frame != null
@@ -536,12 +539,13 @@ private fun ScreenMonitorView(
                             return (vx / dispWpx).coerceIn(0f, 1f) to (vy / dispHpx).coerceIn(0f, 1f)
                         }
 
-                        fun emitAxisCleanScroll(dx: Float, dy: Float, forceFlush: Boolean = false) {
+                        fun emitAxisCleanScroll(dx: Float, dy: Float, forceFlush: Boolean = false, tMs: Long = SystemClock.uptimeMillis()) {
                             val adx = abs(dx)
                             val ady = abs(dy)
                             val sx = if (ady > adx * 2.5f) 0f else dx
                             val sy = if (adx > ady * 2.5f) 0f else dy
                             if (sx != 0f || sy != 0f) {
+                                pad.trackScrollVelocity(sx, sy, tMs)
                                 pad.scroll(sx, sy)
                                 pad.flush(force = forceFlush)
                             }
@@ -549,6 +553,7 @@ private fun ScreenMonitorView(
 
                         awaitEachGesture {
                             val first = awaitFirstDown(requireUnconsumed = true)
+                            pad.cancelScrollMomentum()
                             val t0 = SystemClock.uptimeMillis()
                             val downPos = first.position
                             val downNorm = if (fullscreen && directTouch) toVideoNorm(downPos) else null
@@ -729,6 +734,7 @@ private fun ScreenMonitorView(
                                     }
                                 }
                             } finally {
+                                val doFling = scrolled && !zooming && !padDragging && !absDragging
                                 if (scrolled || (fullscreen && !directTouch)) {
                                     pad.flush(force = true)
                                     pad.resetStroke()
@@ -738,6 +744,9 @@ private fun ScreenMonitorView(
                                     val end = lastAbsNorm ?: downNorm
                                     if (end != null) Core.conn.mouseAbs(end.first, end.second, "up")
                                     else pad.up("left")
+                                }
+                                if (doFling) {
+                                    pad.startScrollMomentum(scrollScope)
                                 }
                             }
 

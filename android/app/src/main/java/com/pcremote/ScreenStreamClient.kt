@@ -466,6 +466,10 @@ class ScreenStreamClient(
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                         }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
+                        }
+                        setInteger(MediaFormat.KEY_FRAME_RATE, 60)
                         setInteger(MediaFormat.KEY_PRIORITY, 0)
                     }
                 }

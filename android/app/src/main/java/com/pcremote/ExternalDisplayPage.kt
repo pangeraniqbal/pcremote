@@ -62,6 +62,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -135,9 +136,11 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
     val natural by Core.store.padNatural.collectAsStateWithLifecycle(initialValue = true)
 
     val pad = remember { PadSender(Core.conn) }
+    val scrollScope = rememberCoroutineScope()
     pad.sens = sens
     pad.natural = natural
     pad.density = localDensity.density
+    DisposableEffect(pad) { onDispose { pad.cancelScrollMomentum() } }
 
     var prefsReady by remember { mutableStateOf(false) }
     var resIdx by remember { mutableIntStateOf(0) } // default 20:9 Tajam (2400x1080)
@@ -421,12 +424,13 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             return (vx / dispWpx).coerceIn(0f, 1f) to (vy / dispHpx).coerceIn(0f, 1f)
                         }
 
-                        fun emitScroll(dx: Float, dy: Float, forceFlush: Boolean = false) {
+                        fun emitScroll(dx: Float, dy: Float, forceFlush: Boolean = false, tMs: Long = SystemClock.uptimeMillis()) {
                             val adx = abs(dx)
                             val ady = abs(dy)
                             val sx = if (ady > adx * 2.5f) 0f else dx
                             val sy = if (adx > ady * 2.5f) 0f else dy
                             if (sx != 0f || sy != 0f) {
+                                pad.trackScrollVelocity(sx, sy, tMs)
                                 pad.scroll(sx, sy)
                                 pad.flush(force = forceFlush)
                             }
@@ -434,6 +438,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
 
                         awaitEachGesture {
                             val first = awaitFirstDown(requireUnconsumed = true)
+                            pad.cancelScrollMomentum()
                             val t0 = SystemClock.uptimeMillis()
                             val downPos = first.position
                             val downNorm = if (directTouch) toVideoNorm(downPos) else null
@@ -581,12 +586,16 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                     }
                                 }
                             } finally {
+                                val doFling = scrolled && !zooming && !padDragging && !absDragging
                                 if (scrolled || !directTouch) { pad.flush(force = true); pad.resetStroke() }
                                 if (padDragging) pad.up("left")
                                 if (absDragging) {
                                     val end = lastAbsNorm ?: downNorm
                                     if (end != null) Core.conn.mouseAbs(end.first, end.second, "up", monitor = 1)
                                     else pad.up("left")
+                                }
+                                if (doFling) {
+                                    pad.startScrollMomentum(scrollScope)
                                 }
                             }
 

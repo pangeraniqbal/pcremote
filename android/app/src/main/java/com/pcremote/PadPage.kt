@@ -60,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -92,10 +93,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -117,6 +122,18 @@ class PadSender(private val c: ConnectionManager) {
     private var smoothVel = 0f
     private var lastMoveAt = 0L
     private var lastFlushAt = 0L
+    private var scrollVelXDpMs = 0f
+    private var scrollVelYDpMs = 0f
+    private var lastScrollTrackAt = 0L
+    @Volatile private var momentumJob: Job? = null
+
+    fun cancelScrollMomentum() {
+        momentumJob?.cancel()
+        momentumJob = null
+        scrollVelXDpMs = 0f
+        scrollVelYDpMs = 0f
+        lastScrollTrackAt = 0L
+    }
 
     fun resetStroke() {
         smoothVel = 0f
@@ -125,6 +142,7 @@ class PadSender(private val c: ConnectionManager) {
     }
 
     fun move(dx: Float, dy: Float, eventTimeMs: Long = SystemClock.uptimeMillis()) {
+        if (momentumJob != null) cancelScrollMomentum()
         val invD = 1f / density.coerceAtLeast(1f)
         val dxDp = dx * invD
         val dyDp = dy * invD
@@ -143,6 +161,68 @@ class PadSender(private val c: ConnectionManager) {
         val k = (if (natural) 5.5f else -5.5f) / density.coerceAtLeast(1f)
         sy += dy * k
         sx -= dx * k
+    }
+
+    /** Mencatat kecepatan scroll (dp/ms) untuk menghasilkan inertia/momentum alami saat jari diangkat. */
+    fun trackScrollVelocity(dx: Float, dy: Float, eventTimeMs: Long = SystemClock.uptimeMillis()) {
+        val prev = lastScrollTrackAt
+        lastScrollTrackAt = eventTimeMs
+        if (prev == 0L) return
+        val dt = eventTimeMs - prev
+        if (dt !in 1L..85L) {
+            if (dt > 85L) {
+                scrollVelXDpMs = 0f
+                scrollVelYDpMs = 0f
+            }
+            return
+        }
+        val invD = 1f / density.coerceAtLeast(1f)
+        val vx = (dx * invD) / dt.toFloat()
+        val vy = (dy * invD) / dt.toFloat()
+        scrollVelXDpMs = scrollVelXDpMs * 0.58f + vx * 0.42f
+        scrollVelYDpMs = scrollVelYDpMs * 0.58f + vy * 0.42f
+    }
+
+    /** Meluncurkan scroll inersia halus bila jari diangkat dengan kecepatan flick (otomatis batal jika jari menyentuh lagi). */
+    fun startScrollMomentum(scope: CoroutineScope, liftTimeMs: Long = SystemClock.uptimeMillis()) {
+        val age = liftTimeMs - lastScrollTrackAt
+        var vx = scrollVelXDpMs
+        var vy = scrollVelYDpMs
+        scrollVelXDpMs = 0f
+        scrollVelYDpMs = 0f
+        lastScrollTrackAt = 0L
+        if (age !in 0L..75L) return
+
+        // Kunci sumbu dominan agar fling vertikal tidak goyang ke samping
+        if (abs(vy) > abs(vx) * 2.2f) vx = 0f
+        else if (abs(vx) > abs(vy) * 2.2f) vy = 0f
+
+        val speed = hypot(vx, vy)
+        if (speed < 0.22f) return
+        val maxSpeed = 2.6f
+        if (speed > maxSpeed) {
+            val s = maxSpeed / speed
+            vx *= s
+            vy *= s
+        }
+
+        momentumJob?.cancel()
+        momentumJob = scope.launch {
+            var curVx = vx
+            var curVy = vy
+            var steps = 0
+            while (isActive && steps < 50) {
+                delay(16L)
+                curVx *= 0.87f
+                curVy *= 0.87f
+                if (hypot(curVx, curVy) < 0.035f) break
+                val d = density.coerceAtLeast(1f)
+                scroll(curVx * 16f * d, curVy * 16f * d)
+                flush(force = true)
+                steps++
+            }
+            momentumJob = null
+        }
     }
 
     fun flush(force: Boolean = true) {
@@ -176,8 +256,14 @@ class PadSender(private val c: ConnectionManager) {
         }
     }
 
-    fun click(b: String) = c.send("mouse.btn") { put("b", b); put("s", "click") }
-    fun down(b: String) = c.send("mouse.btn") { put("b", b); put("s", "down") }
+    fun click(b: String) {
+        cancelScrollMomentum()
+        c.send("mouse.btn") { put("b", b); put("s", "click") }
+    }
+    fun down(b: String) {
+        cancelScrollMomentum()
+        c.send("mouse.btn") { put("b", b); put("s", "down") }
+    }
     fun up(b: String) = c.send("mouse.btn") { put("b", b); put("s", "up") }
     fun holdDown(b: String) {
         if (b == "left") leftBtnHeld = true
@@ -600,7 +686,12 @@ private fun UnifiedTrackpadCard(
     onRecenter: (() -> Unit)? = null,
 ) {
     val hf = LocalHapticFeedback.current
+    val scrollScope = rememberCoroutineScope()
     var clutchDown by remember { mutableStateOf(false) }
+
+    DisposableEffect(pad) {
+        onDispose { pad.cancelScrollMomentum() }
+    }
 
     LaunchedEffect(gyroOn) {
         if (!gyroOn) {
@@ -656,6 +747,7 @@ private fun UnifiedTrackpadCard(
                                     var lastEventTime = downAt
                                     var cancelled = false
 
+                                    pad.cancelScrollMomentum()
                                     pad.resetStroke()
 
                                     fun feedSingleMove(dx: Float, dy: Float, tMs: Long) {
@@ -676,12 +768,13 @@ private fun UnifiedTrackpadCard(
                                         }
                                     }
 
-                                    fun feedScroll(dx: Float, dy: Float) {
+                                    fun feedScroll(dx: Float, dy: Float, tMs: Long) {
                                         if (dx == 0f && dy == 0f) return
                                         sTotalX += dx
                                         sTotalY += dy
                                         if (!scrolled && hypot(sTotalX, sTotalY) > slop) scrolled = true
                                         if (scrolled) {
+                                            pad.trackScrollVelocity(dx, dy, tMs)
                                             pad.scroll(dx, dy)
                                             pad.flush(force = false)
                                         }
@@ -713,7 +806,7 @@ private fun UnifiedTrackpadCard(
                                                     lastCx = cx
                                                     lastCy = cy
                                                 } else {
-                                                    feedScroll(cx - lastCx, cy - lastCy)
+                                                    feedScroll(cx - lastCx, cy - lastCy, lastEventTime)
                                                     lastCx = cx
                                                     lastCy = cy
                                                 }
@@ -745,13 +838,17 @@ private fun UnifiedTrackpadCard(
                                         throw t
                                     } finally {
                                         pad.flush(force = true)
+                                        val doFling = !cancelled && scrolled && !dragging
+                                        val liftAt = lastEventTime
                                         pad.resetStroke()
                                         val wasDrag = dragging
                                         if (dragging) {
                                             dragging = false
                                             pad.up("left")
                                         }
-                                        if (!cancelled) {
+                                        if (doFling) {
+                                            pad.startScrollMomentum(scrollScope, liftAt)
+                                        } else if (!cancelled) {
                                             val dur = (lastEventTime - downAt).coerceAtLeast(0L)
                                             if (!wasDrag && !pad.leftBtnHeld && maxPtr == 1 && !moved && dur < 260L) {
                                                 pad.click("left")
@@ -819,6 +916,7 @@ private fun UnifiedTrackpadCard(
                                     var cancelled = false
 
                                     clutchDown = true
+                                    pad.cancelScrollMomentum()
                                     gyroEngine?.setClutchTouching(true)
 
                                     try {
@@ -855,6 +953,7 @@ private fun UnifiedTrackpadCard(
                                                     sTotalY += dy
                                                     if (!scrolled && hypot(sTotalX, sTotalY) > slop) scrolled = true
                                                     if (scrolled) {
+                                                        pad.trackScrollVelocity(dx, dy, lastEventTime)
                                                         pad.scroll(dx, dy)
                                                         pad.flush(force = false)
                                                     }
@@ -880,7 +979,9 @@ private fun UnifiedTrackpadCard(
                                         gyroEngine?.setClutchTouching(false)
                                         gyroEngine?.setScrollPaused(false)
                                         pad.flush(force = true)
-                                        if (!cancelled) {
+                                        if (!cancelled && scrolled) {
+                                            pad.startScrollMomentum(scrollScope, lastEventTime)
+                                        } else if (!cancelled) {
                                             val dur = (lastEventTime - downAt).coerceAtLeast(0L)
                                             val allowTapClick = !fingerMoved && (!latestHoldMode.value || !movedByGyro)
                                             if (maxPtr == 1 && allowTapClick && !pad.leftBtnHeld && dur < 230L) {
@@ -1028,17 +1129,23 @@ private fun UnifiedTrackpadCard(
                 .background(ScrollStripBg)
                 .pointerInput(pad, gyroEngine) {
                     detectVerticalDragGestures(
-                        onDragStart = { gyroEngine?.setScrollPaused(true) },
+                        onDragStart = {
+                            pad.cancelScrollMomentum()
+                            gyroEngine?.setScrollPaused(true)
+                        },
                         onDragEnd = {
                             gyroEngine?.setScrollPaused(false)
                             pad.flush()
+                            pad.startScrollMomentum(scrollScope)
                         },
                         onDragCancel = {
                             gyroEngine?.setScrollPaused(false)
+                            pad.cancelScrollMomentum()
                             pad.flush()
                         },
                     ) { change, dy ->
                         change.consume()
+                        pad.trackScrollVelocity(0f, dy, change.uptimeMillis)
                         pad.scroll(0f, dy)
                         pad.flush(force = false)
                     }
