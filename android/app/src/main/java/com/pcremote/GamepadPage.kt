@@ -357,7 +357,7 @@ fun GamepadPage(onExit: () -> Unit) {
             prevPreset = preset
             ltLock = false
             rtLock = false
-            gyroAngleNorm = 0f
+            gyroAngleState.floatValue = 0f
             state.resetAll()
         }
     }
