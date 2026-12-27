@@ -71,6 +71,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
@@ -304,7 +305,7 @@ private fun ScreenMonitorView(
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    var directTouch by remember { mutableStateOf(false) }
+    var cursorMode by remember { mutableIntStateOf(0) } // 0 = Pad, 1 = Touch, 2 = None (view-only)
     var showKb by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
     var hudTick by remember { mutableIntStateOf(0) }
@@ -520,7 +521,7 @@ private fun ScreenMonitorView(
             if (!cropEditing) Box(
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(fullscreen, directTouch, boxWpx, boxHpx, dispWpx, dispHpx) {
+                    .pointerInput(fullscreen, cursorMode, boxWpx, boxHpx, dispWpx, dispHpx) {
                         val slop = viewConfiguration.touchSlop
                         val moveSlop = slop * 0.55f
                         var lastTapUp = 0L
@@ -556,8 +557,11 @@ private fun ScreenMonitorView(
                             pad.cancelScrollMomentum()
                             val t0 = SystemClock.uptimeMillis()
                             val downPos = first.position
-                            val downNorm = if (fullscreen && directTouch) toVideoNorm(downPos) else null
-                            val dragCandidate = fullscreen && !directTouch && (t0 - lastTapUp) in 1L..299L
+                            val isPad = cursorMode == 0
+                            val isTouch = cursorMode == 1
+                            val isNone = cursorMode == 2
+                            val downNorm = if (fullscreen && isTouch) toVideoNorm(downPos) else null
+                            val dragCandidate = fullscreen && isPad && (t0 - lastTapUp) in 1L..299L
 
                             var maxPtr = 1
                             var moved = false
@@ -576,11 +580,11 @@ private fun ScreenMonitorView(
                             var sTotal = Offset.Zero
                             var lastAbsSendAt = 0L
                             var lastAbsNorm = downNorm
-                            if (fullscreen && !directTouch) pad.resetStroke()
+                            if (fullscreen && isPad) pad.resetStroke()
 
                             try {
                                 while (true) {
-                                    val waitLong = fullscreen && directTouch && !moved && !longFired && maxPtr == 1 && downNorm != null
+                                    val waitLong = fullscreen && isTouch && !moved && !longFired && maxPtr == 1 && downNorm != null
                                     val event = if (waitLong) {
                                         val rem = (450L - (SystemClock.uptimeMillis() - t0)).coerceAtLeast(1L)
                                         val ev = withTimeoutOrNull(rem) { awaitPointerEvent() }
@@ -632,14 +636,14 @@ private fun ScreenMonitorView(
                                         val spanDelta = abs(curSpan - initSpan)
                                         val panDist = sTotal.getDistance()
 
-                                        if (!fullscreen) {
-                                            // Preview split: 2 jari selalu untuk pinch-zoom & pan
+                                        if (!fullscreen || isNone) {
+                                            // Preview split atau mode None: 2 jari hanya untuk pinch-zoom & pan lokal (tanpa scroll PC)
                                             if (spanDelta > slop * 0.5f || panDist > slop * 0.5f) {
                                                 zooming = true
                                                 moved = true
                                             }
                                         } else if (!scrolled && !zooming) {
-                                            if (!directTouch && scale > 1.05f) {
+                                            if (isPad && scale > 1.05f) {
                                                 // Mode Trackpad saat sedang di-zoom: 2 jari menggeser / mengatur zoom viewport
                                                 if (panDist > slop * 0.6f || spanDelta > slop * 0.6f) {
                                                     zooming = true
@@ -654,7 +658,7 @@ private fun ScreenMonitorView(
                                                 } else if (panDist > slop) {
                                                     scrolled = true
                                                     moved = true
-                                                    if (directTouch) {
+                                                    if (isTouch) {
                                                         toVideoNorm(curCentroid)?.let { (nx, ny) ->
                                                             Core.conn.mouseAbs(nx, ny, "move")
                                                         }
@@ -684,13 +688,15 @@ private fun ScreenMonitorView(
                                             val p = pressed[0]
                                             val d = p.positionChange()
                                             total += d
-                                            if (!fullscreen) {
+                                            if (!fullscreen || isNone) {
                                                 if (!moved && total.getDistance() > slop) moved = true
                                                 if (scale > 1.01f && d != Offset.Zero) {
                                                     offset = clampOffset(offset + d, scale)
                                                     p.consume()
+                                                } else if (isNone && p.positionChanged()) {
+                                                    p.consume()
                                                 }
-                                            } else if (!directTouch) {
+                                            } else if (isPad) {
                                                 if (!moved && total.getDistance() > moveSlop) {
                                                     moved = true
                                                     if (dragCandidate) {
@@ -735,7 +741,7 @@ private fun ScreenMonitorView(
                                 }
                             } finally {
                                 val doFling = scrolled && !zooming && !padDragging && !absDragging
-                                if (scrolled || (fullscreen && !directTouch)) {
+                                if (scrolled || (fullscreen && isPad)) {
                                     pad.flush(force = true)
                                     pad.resetStroke()
                                 }
@@ -763,12 +769,16 @@ private fun ScreenMonitorView(
                                         showHud = next
                                         if (next) hudTick++
                                     }
-                                    maxPtr == 2 && !moved && !scrolled && !zooming && dur < 300L -> {
+                                    !isNone && maxPtr == 2 && !moved && !scrolled && !zooming && dur < 300L -> {
                                         pad.click("right")
                                         hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
                                     maxPtr == 1 && !moved && !padDragging && !absDragging && !longFired && dur < 280L -> {
-                                        if (!directTouch) {
+                                        if (isNone) {
+                                            val next = !showHud
+                                            showHud = next
+                                            if (next) hudTick++
+                                        } else if (isPad) {
                                             pad.click("left")
                                             lastTapUp = SystemClock.uptimeMillis()
                                         } else if (downNorm != null) {
@@ -849,35 +859,44 @@ private fun ScreenMonitorView(
                         horizontalArrangement = Arrangement.spacedBy(if (landscape) 6.dp else 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Mode: Pad vs Sentuh
+                        // Mode Kontrol Kursor: Pad -> Touch -> None
+                        val modeShort = when (cursorMode) {
+                            1 -> "Touch"
+                            2 -> "None"
+                            else -> "Pad"
+                        }
                         Row(
                             Modifier
                                 .height(pillH)
                                 .clip(RoundedCornerShape(pillRad))
-                                .background(if (directTouch) Accent else Surf2)
+                                .background(if (cursorMode == 1) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    directTouch = !directTouch
+                                    val next = (cursorMode + 1) % 3
+                                    cursorMode = next
+                                    if (next == 2) pad.cancelScrollMomentum()
                                     hudTick++
-                                    Core.toasts.tryEmit(if (directTouch) "Direct Touch Mode" else "Trackpad Mode")
+                                    Core.toasts.tryEmit(
+                                        when (next) {
+                                            1 -> "Direct Touch Mode"
+                                            2 -> "Cursor Control: None"
+                                            else -> "Trackpad Mode"
+                                        },
+                                    )
                                 }
                                 .padding(horizontal = pillPad),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
-                                Icons.Default.TouchApp,
-                                contentDescription = if (directTouch) "Direct Touch Mode" else "Trackpad Mode",
-                                tint = Ink,
+                                if (cursorMode == 2) Icons.Default.Block else Icons.Default.TouchApp,
+                                contentDescription = "Cursor mode: $modeShort",
+                                tint = if (cursorMode == 2) Muted else Ink,
                                 modifier = Modifier.size(if (landscape) 18.dp else 16.dp),
                             )
                             Text(
-                                if (landscape) {
-                                    if (directTouch) "Mode: Touch" else "Mode: Pad"
-                                } else {
-                                    if (directTouch) "Touch" else "Pad"
-                                },
-                                color = Ink,
+                                if (landscape) "Mode: $modeShort" else modeShort,
+                                color = if (cursorMode == 2) Muted else Ink,
                                 fontSize = pillFs,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,

@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.OpenWith
@@ -146,7 +147,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
     var resIdx by remember { mutableIntStateOf(0) } // default 20:9 Tajam (2400x1080)
     var side by remember { mutableStateOf("right") }
     var portrait by remember { mutableStateOf(false) }
-    var directTouch by remember { mutableStateOf(true) } // Default Sentuh Langsung seperti touchscreen eksternal!
+    var cursorMode by remember { mutableIntStateOf(1) } // 0 = Pad, 1 = Touch (default), 2 = None (view-only)
     var showKb by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
     var hudPanel by remember { mutableIntStateOf(0) } // 0 = none, 1 = posisi, 2 = resolusi
@@ -155,8 +156,8 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
     var offset by remember { mutableStateOf(Offset.Zero) }
     var lastCfgAt by remember { mutableStateOf(0L) }
 
-    fun saveExtPrefs(r: Int = resIdx, s: String = side, dt: Boolean = directTouch) {
-        Core.scope.launch { Core.store.setExtDisplayPrefs(r, s, dt) }
+    fun saveExtPrefs(r: Int = resIdx, s: String = side, cm: Int = cursorMode) {
+        Core.scope.launch { Core.store.setExtDisplayPrefs(r, s, cm) }
     }
 
     fun applyConfigDebounced(w: Int, h: Int, s: String, p: Boolean) {
@@ -170,7 +171,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
         val saved = Core.store.extDisplayPrefs.first()
         resIdx = saved.resIdx.coerceIn(0, EXT_RES_PRESETS.lastIndex)
         side = saved.side
-        directTouch = saved.directTouch
+        cursorMode = saved.touchMode.coerceIn(0, 2)
         prefsReady = true
     }
 
@@ -401,11 +402,11 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                 }
             }
 
-            // Lapisan gestur sentuh (semua mouseAbs menargetkan monitor = 1!)
+            // Lapisan gestur sentuh (semua mouseAbs menargetkan monitor = 1; mode None = tampilan saja, 0 input kursor PC!)
             Box(
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(directTouch, boxWpx, boxHpx, dispWpx, dispHpx) {
+                    .pointerInput(cursorMode, boxWpx, boxHpx, dispWpx, dispHpx) {
                         val slop = viewConfiguration.touchSlop
                         val moveSlop = slop * 0.55f
                         var lastTapUp = 0L
@@ -441,8 +442,11 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             pad.cancelScrollMomentum()
                             val t0 = SystemClock.uptimeMillis()
                             val downPos = first.position
-                            val downNorm = if (directTouch) toVideoNorm(downPos) else null
-                            val dragCandidate = !directTouch && (t0 - lastTapUp) in 1L..299L
+                            val isPad = cursorMode == 0
+                            val isTouch = cursorMode == 1
+                            val isNone = cursorMode == 2
+                            val downNorm = if (isTouch) toVideoNorm(downPos) else null
+                            val dragCandidate = isPad && (t0 - lastTapUp) in 1L..299L
 
                             var maxPtr = 1
                             var moved = false
@@ -461,11 +465,11 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                             var sTotal = Offset.Zero
                             var lastAbsSendAt = 0L
                             var lastAbsNorm = downNorm
-                            if (!directTouch) pad.resetStroke()
+                            if (isPad) pad.resetStroke()
 
                             try {
                                 while (true) {
-                                    val waitLong = directTouch && !moved && !longFired && maxPtr == 1 && downNorm != null
+                                    val waitLong = isTouch && !moved && !longFired && maxPtr == 1 && downNorm != null
                                     val event = if (waitLong) {
                                         val rem = (450L - (SystemClock.uptimeMillis() - t0)).coerceAtLeast(1L)
                                         val ev = withTimeoutOrNull(rem) { awaitPointerEvent() }
@@ -507,7 +511,12 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                         val panDist = sTotal.getDistance()
 
                                         if (!scrolled && !zooming) {
-                                            if (!directTouch && scale > 1.05f) {
+                                            if (isNone) {
+                                                // Mode None: 2 jari hanya untuk zoom & geser tampilan lokal (tanpa scroll PC)
+                                                if (panDist > slop * 0.5f || spanDelta > slop * 0.5f) {
+                                                    zooming = true; moved = true
+                                                }
+                                            } else if (isPad && scale > 1.05f) {
                                                 if (panDist > slop * 0.6f || spanDelta > slop * 0.6f) {
                                                     zooming = true; moved = true
                                                 }
@@ -517,7 +526,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                                     zooming = true; moved = true
                                                 } else if (panDist > slop) {
                                                     scrolled = true; moved = true
-                                                    if (directTouch) {
+                                                    if (isTouch) {
                                                         toVideoNorm(curCentroid)?.let { (nx, ny) ->
                                                             Core.conn.mouseAbs(nx, ny, "move", monitor = 1)
                                                         }
@@ -545,7 +554,14 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                             val p = pressed[0]
                                             val d = p.positionChange()
                                             total += d
-                                            if (!directTouch) {
+                                            if (isNone) {
+                                                val canPan = (dispWpx * scale > boxWpx + 2f) || (dispHpx * scale > boxHpx + 2f)
+                                                if (!moved && total.getDistance() > slop) moved = true
+                                                if (moved && canPan && d != Offset.Zero) {
+                                                    offset = clampOffset(offset + d, scale)
+                                                }
+                                                if (p.positionChanged()) p.consume()
+                                            } else if (isPad) {
                                                 if (!moved && total.getDistance() > moveSlop) {
                                                     moved = true
                                                     if (dragCandidate) { padDragging = true; pad.down("left") }
@@ -587,7 +603,7 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                 }
                             } finally {
                                 val doFling = scrolled && !zooming && !padDragging && !absDragging
-                                if (scrolled || !directTouch) { pad.flush(force = true); pad.resetStroke() }
+                                if (scrolled || isPad) { pad.flush(force = true); pad.resetStroke() }
                                 if (padDragging) pad.up("left")
                                 if (absDragging) {
                                     val end = lastAbsNorm ?: downNorm
@@ -605,14 +621,16 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                                 maxPtr >= 3 && !moved && dur < 340L -> {
                                     val next = !showHud; showHud = next; hudPanel = 0; if (next) hudTick++
                                 }
-                                maxPtr == 2 && !moved && !scrolled && !zooming && dur < 300L -> {
+                                !isNone && maxPtr == 2 && !moved && !scrolled && !zooming && dur < 300L -> {
                                     pad.click("right")
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                                 maxPtr == 1 && !moved && !padDragging && !absDragging && !longFired && dur < 280L -> {
                                     if (hudPanel != 0) {
                                         hudPanel = 0
-                                    } else if (!directTouch) {
+                                    } else if (isNone) {
+                                        val next = !showHud; showHud = next; hudPanel = 0; if (next) hudTick++
+                                    } else if (isPad) {
                                         pad.click("left")
                                         lastTapUp = SystemClock.uptimeMillis()
                                     } else if (downNorm != null) {
@@ -673,26 +691,49 @@ fun ExternalDisplayPage(onExit: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Mode Sentuh / Pad
+                        // Mode Kontrol Kursor: Pad -> Touch -> None
+                        val modeLabel = when (cursorMode) {
+                            1 -> "Touch"
+                            2 -> "None"
+                            else -> "Pad"
+                        }
                         Row(
                             Modifier
                                 .height(pillH)
                                 .clip(RoundedCornerShape(pillRad))
-                                .background(if (directTouch) Accent else Surf2)
+                                .background(if (cursorMode == 1) Accent else Surf2)
                                 .clickable {
                                     hf.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val next = !directTouch
-                                    directTouch = next
+                                    val next = (cursorMode + 1) % 3
+                                    cursorMode = next
+                                    if (next == 2) pad.cancelScrollMomentum()
                                     hudPanel = 0
                                     hudTick++
-                                    saveExtPrefs(dt = next)
+                                    saveExtPrefs(cm = next)
+                                    Core.toasts.tryEmit(
+                                        when (next) {
+                                            1 -> "Direct Touch Mode"
+                                            2 -> "Cursor Control: None"
+                                            else -> "Trackpad Mode"
+                                        },
+                                    )
                                 }
                                 .padding(horizontal = pillPad),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Default.TouchApp, null, tint = Ink, modifier = Modifier.size(16.dp))
-                            Text(if (directTouch) "Touch" else "Pad", color = Ink, fontSize = pillFs, fontWeight = FontWeight.SemiBold)
+                            Icon(
+                                if (cursorMode == 2) Icons.Default.Block else Icons.Default.TouchApp,
+                                null,
+                                tint = if (cursorMode == 2) Muted else Ink,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                modeLabel,
+                                color = if (cursorMode == 2) Muted else Ink,
+                                fontSize = pillFs,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
 
                         // Keyboard

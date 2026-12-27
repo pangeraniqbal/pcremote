@@ -483,7 +483,7 @@ fun GamepadPage(onExit: () -> Unit) {
             val scaleF = minOf(maxWidth.value / 780f, availH.value / 304f).coerceIn(0.68f, 1.08f)
             val stickSize = (138f * scaleF).dp
             val rightStickSize = (134f * scaleF).dp
-            val dpadSize = (112f * scaleF).dp
+            val dpadSize = (124f * scaleF).dp
             val abxySize = (144f * scaleF).dp
             val clickStickW = (46f * scaleF).dp.coerceIn(40.dp, 52.dp)
             val clickStickH = (28f * scaleF).dp.coerceIn(24.dp, 30.dp)
@@ -826,11 +826,11 @@ fun GamepadPage(onExit: () -> Unit) {
                             })
                         }
 
-                        // Sisi Kiri Bawah-Dalam (selaras geser kanan sedikit mengikuti stick kiri, mirip Xbox asli): D-Pad 8-arah
+                        // Sisi Kiri Bawah-Dalam (dibesarkan sedikit & naik sedikit agar nyaman dijangkau ibu jari kiri): D-Pad 8-arah
                         Box(
                             Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(start = (96f * scaleF).dp, bottom = (4f * scaleF).dp),
+                                .padding(start = (96f * scaleF).dp, bottom = (16f * scaleF).dp),
                         ) {
                             GpDpad(size = dpadSize, onChange = { mask -> state.setDpadMask(mask) })
                         }
@@ -857,11 +857,11 @@ fun GamepadPage(onExit: () -> Unit) {
                             })
                         }
 
-                        // Sisi Kanan Atas: ABXY Diamond (sedikit turun & sedikit ke kiri sejajar ergonomi stick kiri)
+                        // Sisi Kanan Atas: ABXY Diamond (geser ke kiri sedikit agar lebih nyaman dijangkau ibu jari kanan)
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(end = (28f * scaleF).dp, top = (16f * scaleF).dp),
+                                .padding(end = (46f * scaleF).dp, top = (16f * scaleF).dp),
                         ) {
                             GpAbxyCluster(
                                 size = abxySize,

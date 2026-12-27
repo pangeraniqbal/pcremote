@@ -7,7 +7,7 @@
 ; - Uninstall otomatis menghapus driver yang dipasang AllDeck, Task Scheduler Admin, & aturan Firewall
 
 #ifndef MyAppVersion
-  #define MyAppVersion "27.2"
+  #define MyAppVersion "27.3"
 #endif
 
 [Setup]

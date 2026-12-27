@@ -12,8 +12,8 @@ android {
         applicationId = "com.pcremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 60
-        versionName = "27.2"
+        versionCode = 61
+        versionName = "27.3"
     }
 
     val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")

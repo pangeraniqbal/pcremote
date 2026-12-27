@@ -48,7 +48,7 @@ data class RestoreSummary(val apps: Int, val macros: Int, val hotkeys: Int, val 
 data class ExtDisplayPrefs(
     val resIdx: Int = 0,
     val side: String = "right",
-    val directTouch: Boolean = true,
+    val touchMode: Int = 1, // 0 = Pad, 1 = Touch, 2 = None
 )
 data class GamepadPrefs(
     val preset: Int = 0,
@@ -94,6 +94,7 @@ class Store(private val ctx: Context) {
         val EXT_RES_IDX = intPreferencesKey("ext_res_idx")
         val EXT_SIDE = stringPreferencesKey("ext_side")
         val EXT_DIRECT = booleanPreferencesKey("ext_direct_touch")
+        val EXT_TOUCH_MODE = intPreferencesKey("ext_touch_mode")
         val GP_PRESET = intPreferencesKey("gp_preset")
         val GP_CAM_SENS = intPreferencesKey("gp_cam_sens")
         val GP_INVERT_Y = booleanPreferencesKey("gp_invert_y")
@@ -294,21 +295,25 @@ class Store(private val ctx: Context) {
             "left", "top", "bottom" -> p[K.EXT_SIDE]!!
             else -> "right"
         }
+        val mode = p[K.EXT_TOUCH_MODE]?.coerceIn(0, 2)
+            ?: if (p[K.EXT_DIRECT] ?: true) 1 else 0
         ExtDisplayPrefs(
             resIdx = (p[K.EXT_RES_IDX] ?: 0).coerceIn(0, 4),
             side = side,
-            directTouch = p[K.EXT_DIRECT] ?: true,
+            touchMode = mode,
         )
     }
-    suspend fun setExtDisplayPrefs(resIdx: Int, side: String, directTouch: Boolean) {
+    suspend fun setExtDisplayPrefs(resIdx: Int, side: String, touchMode: Int) {
         val cleanSide = when (side) {
             "left", "top", "bottom" -> side
             else -> "right"
         }
+        val cleanMode = touchMode.coerceIn(0, 2)
         ctx.ds.edit {
             it[K.EXT_RES_IDX] = resIdx.coerceIn(0, 4)
             it[K.EXT_SIDE] = cleanSide
-            it[K.EXT_DIRECT] = directTouch
+            it[K.EXT_TOUCH_MODE] = cleanMode
+            it[K.EXT_DIRECT] = cleanMode == 1
         }
     }
 
@@ -451,7 +456,8 @@ class Store(private val ctx: Context) {
         val vLang = prefs[K.VOICE_LANG] ?: "id-ID"
         val extRes = (prefs[K.EXT_RES_IDX] ?: 0).coerceIn(0, 4)
         val extSide = prefs[K.EXT_SIDE] ?: "right"
-        val extDirect = prefs[K.EXT_DIRECT] ?: true
+        val extTouchMode = prefs[K.EXT_TOUCH_MODE]?.coerceIn(0, 2)
+            ?: if (prefs[K.EXT_DIRECT] ?: true) 1 else 0
         val gpPreset = (prefs[K.GP_PRESET] ?: 0).coerceIn(0, 2)
         val gpCamSens = (prefs[K.GP_CAM_SENS] ?: 1).coerceIn(0, 2)
         val gpInvertY = prefs[K.GP_INVERT_Y] ?: false
@@ -506,7 +512,8 @@ class Store(private val ctx: Context) {
                 JSONObject()
                     .put("resIdx", extRes)
                     .put("side", extSide)
-                    .put("directTouch", extDirect),
+                    .put("touchMode", extTouchMode)
+                    .put("directTouch", extTouchMode == 1),
             )
             .put(
                 "gamepad",
@@ -620,10 +627,15 @@ class Store(private val ctx: Context) {
                 setScreenCodec(o.optString("screenCodec", "auto"))
             }
             o.optJSONObject("extDisplay")?.let { ed ->
+                val tm = if (ed.has("touchMode")) {
+                    ed.optInt("touchMode", 1).coerceIn(0, 2)
+                } else {
+                    if (ed.optBoolean("directTouch", true)) 1 else 0
+                }
                 setExtDisplayPrefs(
                     resIdx = ed.optInt("resIdx", 0),
                     side = ed.optString("side", "right"),
-                    directTouch = ed.optBoolean("directTouch", true),
+                    touchMode = tm,
                 )
             }
             o.optJSONObject("gamepad")?.let { gp ->
