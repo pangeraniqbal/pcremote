@@ -1,9 +1,12 @@
 package com.pcremote
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +17,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 
@@ -46,6 +50,38 @@ object Net {
                         (b[2].toInt() and 0xFF) == b2
                 }
             }
+        }.getOrDefault(false)
+    }
+
+    /** Cek apakah ada antarmuka jaringan USB Tethering / RNDIS / NCM / Ethernet yang aktif (UP) dengan IPv4 privat. */
+    fun hasUsbTetherInterface(): Boolean = runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        ifaces.any { ni ->
+            if (!ni.isUp || ni.isLoopback) return@any false
+            val n = ni.name.lowercase()
+            if (!(n.startsWith("rndis") || n.startsWith("usb") || n.startsWith("ncm") || n.startsWith("eth"))) {
+                return@any false
+            }
+            ni.interfaceAddresses.any { ia ->
+                val addr = ia.address as? Inet4Address ?: return@any false
+                val b = addr.address
+                val b0 = b[0].toInt() and 0xFF
+                val b1 = b[1].toInt() and 0xFF
+                (b0 == 192 && b1 == 168) || b0 == 10 || (b0 == 172 && b1 in 16..31)
+            }
+        }
+    }.getOrDefault(false)
+
+    /**
+     * Cek apakah HP tersambung ke komputer lewat kabel USB data (melewati charger dinding AC / wireless!).
+     * Mengembalikan true jika pengisian berasal dari port USB host ATAU antarmuka USB Tethering sedang aktif.
+     */
+    fun isUsbDataPlugged(ctx: Context): Boolean {
+        if (hasUsbTetherInterface()) return true
+        return runCatching {
+            val sticky = ctx.applicationContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val plugged = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+            (plugged and BatteryManager.BATTERY_PLUGGED_USB) != 0
         }.getOrDefault(false)
     }
 
@@ -121,6 +157,13 @@ object Net {
     }
 }
 
+private class UsbIfaceInfo(
+    val local: Inet4Address,
+    val broadcast: InetAddress?,
+    val prefix: ByteArray,
+    val selfLast: Int,
+)
+
 /** Mencari PC lewat UDP broadcast ke port 45820. Bila gagal (VPN/AP isolation), pakai IP manual. */
 object Discovery {
     const val PORT = 45820
@@ -178,6 +221,93 @@ object Discovery {
                     }
                 } catch (e: Exception) {
                     // lanjut ke jalur jaringan default
+                }
+                if (found.isNotEmpty() && (onlyId == null || found.containsKey(onlyId))) break
+            }
+            found.values.toList()
+        }
+
+    /**
+     * Pindai PC KHUSUS pada antarmuka USB Tethering / RNDIS / NCM / Ethernet (tetap bekerja walau Wi-Fi aktif!).
+     * Mengikat DatagramSocket ke IP lokal antarmuka USB sehingga paket probe keluar langsung lewat kabel USB.
+     */
+    suspend fun scanUsbOnly(ctx: Context, onlyId: String? = null, timeoutMs: Long = 800): List<Found> =
+        withContext(Dispatchers.IO) {
+            val usbIfaces = buildList<UsbIfaceInfo> {
+                runCatching {
+                    for (ni in NetworkInterface.getNetworkInterfaces().toList()) {
+                        if (!ni.isUp || ni.isLoopback) continue
+                        val n = ni.name.lowercase()
+                        if (!(n.startsWith("rndis") || n.startsWith("usb") || n.startsWith("ncm") || n.startsWith("eth"))) {
+                            continue
+                        }
+                        for (ia in ni.interfaceAddresses) {
+                            val addr = ia.address as? Inet4Address ?: continue
+                            val b = addr.address
+                            val b0 = b[0].toInt() and 0xFF
+                            val b1 = b[1].toInt() and 0xFF
+                            val isPrivate = (b0 == 192 && b1 == 168) || b0 == 10 || (b0 == 172 && b1 in 16..31)
+                            if (!isPrivate) continue
+                            add(UsbIfaceInfo(addr, ia.broadcast, byteArrayOf(b[0], b[1], b[2], 0), b[3].toInt() and 0xFF))
+                        }
+                    }
+                }
+            }
+            if (usbIfaces.isEmpty()) return@withContext emptyList()
+
+            val found = LinkedHashMap<String, Found>()
+            val payload = "PCREMOTE_DISCOVER".toByteArray()
+            val perIface = (timeoutMs / usbIfaces.size).coerceAtLeast(350L)
+
+            for (uif in usbIfaces) {
+                if (!isActive) break
+                try {
+                    DatagramSocket(InetSocketAddress(uif.local, 0)).use { s ->
+                        s.broadcast = true
+                        s.soTimeout = 120
+                        val bcastTargets = buildList<InetAddress> {
+                            uif.broadcast?.let { add(it) }
+                            runCatching { add(InetAddress.getByName("255.255.255.255")) }
+                        }
+                        val startAt = SystemClock.elapsedRealtime()
+                        val end = startAt + perIface
+                        var lastSend = 0L
+                        var swept = false
+                        val buf = ByteArray(512)
+                        while (isActive && SystemClock.elapsedRealtime() < end) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastSend >= 220) {
+                                lastSend = now
+                                for (t in bcastTargets) {
+                                    runCatching { s.send(DatagramPacket(payload, payload.size, t, PORT)) }
+                                }
+                            }
+                            if (!swept && now - startAt >= 120 && found.isEmpty()) {
+                                swept = true
+                                val ip = uif.prefix.clone()
+                                for (h in 1..254) {
+                                    if (h == uif.selfLast) continue
+                                    ip[3] = h.toByte()
+                                    runCatching {
+                                        s.send(DatagramPacket(payload, payload.size, InetAddress.getByAddress(ip), PORT))
+                                    }
+                                }
+                            }
+                            try {
+                                val p = DatagramPacket(buf, buf.size)
+                                s.receive(p)
+                                val o = JSONObject(String(p.data, 0, p.length))
+                                val id = o.optString("id")
+                                val host = p.address?.hostAddress
+                                if (id.isEmpty() || host == null) continue
+                                found[id] = Found(id, o.optString("name", "PC"), host, o.optInt("port", PORT))
+                                if (onlyId != null && id == onlyId) return@withContext found.values.toList()
+                            } catch (_: SocketTimeoutException) {
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
                 }
                 if (found.isNotEmpty() && (onlyId == null || found.containsKey(onlyId))) break
             }

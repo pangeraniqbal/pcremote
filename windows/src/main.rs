@@ -17,6 +17,7 @@ mod screen_h264;
 mod server;
 mod simd;
 mod ui;
+mod usb_adb;
 mod webcam;
 
 use std::sync::Arc;
@@ -115,11 +116,11 @@ fn main() {
 
     // Elevated CLI helper modes used by Inno Setup installer & 1-click UI actions
     if has_arg("--install-drivers") {
-        let (ok, _) = drivers::install_missing_drivers(true, true, true, true);
+        let (ok, _) = drivers::install_missing_drivers(true, true, true, true, true);
         std::process::exit(if ok { 0 } else { 1 });
     }
     if has_arg("--install-vbcable") {
-        let (ok, _) = drivers::install_missing_drivers(false, false, true, false);
+        let (ok, _) = drivers::install_missing_drivers(false, false, true, false, false);
         std::process::exit(if ok { 0 } else { 1 });
     }
     if has_arg("--register-vcam") {
@@ -190,6 +191,7 @@ fn main() {
         }
     };
     server.start();
+    usb_adb::start();
 
     let mg_rel = Arc::clone(&mutex_guard);
     ui::run_app(
@@ -201,6 +203,7 @@ fn main() {
         Arc::new(move || mg_rel.release()),
     );
 
+    usb_adb::shutdown();
     rt.shutdown_timeout(Duration::from_secs(2));
     mutex_guard.release();
     if com_ok {

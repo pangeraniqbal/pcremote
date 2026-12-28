@@ -487,7 +487,7 @@ fun PairScreen(reason: String?) {
 
                 if (host == "127.0.0.1") {
                     Text(
-                        "Make sure you ran: adb reverse tcp:45820 tcp:45820",
+                        "Plug in USB cable with USB Debugging enabled (AllDeck links automatically).",
                         color = Muted,
                         fontSize = 12.sp,
                     )

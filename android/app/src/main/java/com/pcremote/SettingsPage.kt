@@ -628,7 +628,7 @@ fun SettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Version", color = Muted, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
-                        Text("AllDeck v27.4", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("AllDeck v27.5", color = Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -732,7 +732,7 @@ fun SettingsPage(onBack: () -> Unit) {
                     Text("Use USB / ADB (127.0.0.1)", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
                 Text(
-                    "USB Tethering: enter your PC's USB IP. ADB Cable: run adb reverse tcp:45820 tcp:45820 then select 127.0.0.1.",
+                    "USB cable (ADB with USB Debugging) & USB Tethering connect automatically — manual IP is only needed if auto-detect is blocked.",
                     color = Muted,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,

@@ -51,7 +51,7 @@ use crate::screen::{FrameBuf, ScreenSink, ScreenStreamer, ScreenTarget};
 use crate::webcam::{self, WebcamState};
 
 pub const PORT: u16 = 45820;
-pub const APP_VERSION: &str = "27.4";
+pub const APP_VERSION: &str = "27.5";
 
 type HmacSha256 = Hmac<Sha256>;
 

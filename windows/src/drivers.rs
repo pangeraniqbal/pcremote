@@ -40,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use crate::config::{app_data_dir, program_data_dir};
 use crate::display;
 use crate::native::to_wide;
+use crate::usb_adb;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const VIGEM_URL: &str = "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe";
@@ -48,6 +49,7 @@ const VBCABLE_URLS: &[&str] = &[
     "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip",
     "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip",
 ];
+const ADB_ZIP_URL: &str = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
 const VDD_DIR: &str = r"C:\VirtualDisplayDriver";
 const VDD_HW_ID: &str = r"Root\MttVDD";
 const VCAM_CLSID: &str = "{B8A4E210-7C41-4F92-9A55-D31E8B740C62}";
@@ -63,9 +65,11 @@ pub struct DriverStatus {
     pub vdd_installed: bool,
     pub vbcable_installed: bool,
     pub vcam_installed: bool,
+    pub adb_installed: bool,
     pub vigem_by_us: bool,
     pub vdd_by_us: bool,
     pub vbcable_by_us: bool,
+    pub adb_by_us: bool,
 }
 
 impl DriverStatus {
@@ -73,6 +77,7 @@ impl DriverStatus {
         self.vigem_installed
             && self.vdd_installed
             && self.vbcable_installed
+            && self.adb_installed
             && (!is_win11() || self.vcam_installed)
     }
 }
@@ -86,6 +91,8 @@ struct MarkerState {
     vdd_by_us: bool,
     #[serde(default)]
     vbcable_by_us: bool,
+    #[serde(default)]
+    adb_by_us: bool,
 }
 
 // Hooks filled by Stage 3/4 modules (audio_mic & webcam) to keep modules decoupled
@@ -575,9 +582,11 @@ pub fn get_status() -> DriverStatus {
         vdd_installed: is_vdd_installed(),
         vbcable_installed: is_vbcable_installed(),
         vcam_installed: is_vcam_registered(),
+        adb_installed: usb_adb::is_adb_available(),
         vigem_by_us: m.vigem_by_us,
         vdd_by_us: m.vdd_by_us,
         vbcable_by_us: m.vbcable_by_us,
+        adb_by_us: m.adb_by_us,
     }
 }
 
@@ -639,7 +648,7 @@ pub fn winhttp_request(
     let port = comps.nPort;
 
     unsafe {
-        let ua_w = to_wide("AllDeck/27.4 (Windows)");
+        let ua_w = to_wide("AllDeck/27.5 (Windows)");
         let h_sess = WinHttpOpen(
             PCWSTR(ua_w.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -795,6 +804,7 @@ pub fn install_missing_drivers(
     install_vdd: bool,
     install_vbcable: bool,
     install_vcam: bool,
+    install_adb: bool,
 ) -> (bool, String) {
     if !is_elevated() {
         return (false, "Administrator privileges are required.".into());
@@ -846,10 +856,77 @@ pub fn install_missing_drivers(
         }
     }
 
+    if install_adb && !usb_adb::is_adb_available() {
+        match install_adb_tools() {
+            Ok(()) => {
+                marker.adb_by_us = true;
+                save_marker(&marker);
+            }
+            Err(e) => errs.push(format!("USB Plug & Play (ADB): {e}")),
+        }
+    }
+
     if errs.is_empty() {
-        (true, "Gamepad, External Display, Wireless Mic & Pro Webcam components are ready.".into())
+        (true, "Gamepad, External Display, Wireless Mic, Pro Webcam & USB Plug & Play components are ready.".into())
     } else {
         (false, errs.join("\n"))
+    }
+}
+
+/// Download official Google Android Platform-Tools ZIP and extract ONLY the 3 minimal
+/// user-mode ADB runtime files (`adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`) into
+/// `%ProgramData%\AllDeck\adb\`. Zero kernel driver, automatically removed on uninstall.
+fn install_adb_tools() -> Result<(), String> {
+    let zip_path = std::env::temp_dir().join(format!("AllDeck_ADB_{}.zip", std::process::id()));
+    let adb_dir = usb_adb::managed_adb_dir();
+    let res = (|| -> Result<(), String> {
+        download_to_file(ADB_ZIP_URL, &zip_path)?;
+        fs::create_dir_all(&adb_dir).map_err(|e| e.to_string())?;
+        let file = File::open(&zip_path).map_err(|e| e.to_string())?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let wanted = ["adb.exe", "adbwinapi.dll", "adbwinusbapi.dll"];
+        let mut extracted = 0usize;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            if entry.is_dir() {
+                continue;
+            }
+            let Some(fname) = entry
+                .enclosed_name()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            else {
+                continue;
+            };
+            if wanted.iter().any(|w| fname.eq_ignore_ascii_case(w)) {
+                let dst = adb_dir.join(&fname);
+                let mut out = File::create(&dst).map_err(|e| e.to_string())?;
+                std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                extracted += 1;
+            }
+        }
+        if extracted < 3 || !adb_dir.join("adb.exe").is_file() {
+            return Err("ADB binaries missing from Platform-Tools archive.".into());
+        }
+        // Ensure standard non-Admin users can always run managed adb.exe
+        let _ = run_quiet(
+            "icacls.exe",
+            &[&adb_dir.to_string_lossy(), "/grant", "*S-1-5-32-545:(OI)(CI)RX"],
+        );
+        Ok(())
+    })();
+    let _ = fs::remove_file(&zip_path);
+    res
+}
+
+fn uninstall_adb_tools() {
+    usb_adb::stop_managed_adb_server();
+    let dir = usb_adb::managed_adb_dir();
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    let user_dir = app_data_dir().join("adb");
+    if user_dir.exists() {
+        let _ = fs::remove_dir_all(&user_dir);
     }
 }
 
@@ -1054,8 +1131,13 @@ pub fn uninstall_drivers(only_owned_by_us: bool, cleanup_system: bool) -> (bool,
     let rm_vdd = !only_owned_by_us || marker.vdd_by_us;
     let rm_vigem = !only_owned_by_us || marker.vigem_by_us;
     let rm_vb = !only_owned_by_us || marker.vbcable_by_us;
+    let rm_adb = !only_owned_by_us || marker.adb_by_us;
 
     unregister_vcam();
+    if rm_adb {
+        uninstall_adb_tools();
+        marker.adb_by_us = false;
+    }
     if rm_vb {
         uninstall_vbcable();
         marker.vbcable_by_us = false;

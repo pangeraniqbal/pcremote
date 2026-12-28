@@ -66,6 +66,7 @@ use crate::config::{Config, Device, PinGuard};
 use crate::drivers::{self, DriverStatus};
 use crate::native::{schedule_memory_trim, to_wide};
 use crate::server::{RemoteServer, APP_VERSION, PORT};
+use crate::usb_adb;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -925,10 +926,13 @@ unsafe extern "system" fn main_wnd_proc(
             if let Some((s, after)) = srv {
                 s.notify_drivers_changed();
                 if installing {
+                    if after.adb_installed {
+                        usb_adb::trigger_sync(true);
+                    }
                     if after.all_installed() {
                         show_info(
                             hwnd,
-                            "Gamepad, External Display, Wireless Mic & Pro Webcam components are installed and ready!",
+                            "Gamepad, External Display, Wireless Mic, Pro Webcam & USB Plug & Play components are installed and ready!",
                         );
                     } else if !ok {
                         show_info(
@@ -976,6 +980,15 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Some(s) = srv {
                     s.on_power_resume();
                 }
+                usb_adb::trigger_sync(true);
+            }
+            return LRESULT(1);
+        }
+
+        0x0219 /* WM_DEVICECHANGE */ => {
+            // DBT_DEVNODES_CHANGED (0x0007), DBT_DEVICEARRIVAL (0x8000), DBT_DEVICEREMOVECOMPLETE (0x8004)
+            if wparam.0 == 0x0007 || wparam.0 == 0x8000 || wparam.0 == 0x8004 {
+                usb_adb::trigger_sync(false);
             }
             return LRESULT(1);
         }
@@ -1217,8 +1230,8 @@ fn apply_driver_status_ui(app: &mut UiApp, st: DriverStatus) {
     if st.all_installed() {
         app.driver_right_text = "Ready ✓".to_string();
         app.driver_right_color = COL_GOOD;
-    } else if st.vigem_installed || st.vdd_installed || st.vbcable_installed || st.vcam_installed {
-        let mut missing = Vec::with_capacity(4);
+    } else if st.vigem_installed || st.vdd_installed || st.vbcable_installed || st.vcam_installed || st.adb_installed {
+        let mut missing = Vec::with_capacity(5);
         if !st.vigem_installed {
             missing.push("Gamepad");
         }
@@ -1230,6 +1243,9 @@ fn apply_driver_status_ui(app: &mut UiApp, st: DriverStatus) {
         }
         if drivers::is_win11() && !st.vcam_installed {
             missing.push("Webcam");
+        }
+        if !st.adb_installed {
+            missing.push("USB");
         }
         app.driver_right_text = format!("Install {} ›", missing.join("/"));
         app.driver_right_color = COL_ACCENT_TINT;
@@ -2068,7 +2084,8 @@ fn do_manage_drivers(hwnd: HWND) {
              • Gamepad Mode (ViGEmBus Xbox 360)\n\
              • External Display Mode (Virtual Display Driver)\n\
              • Wireless Pro Mic & Soundboard Injector (VB-CABLE)\n\
-             • Pro Webcam 1080p (Windows 11 Native Virtual Camera)\n\n\
+             • Pro Webcam 1080p (Windows 11 Native Virtual Camera)\n\
+             • USB Plug & Play Auto-Bridge (Official Google ADB)\n\n\
              • Mic & Webcam stay completely hidden and never steal defaults while idle.\n\
              • Automatically removed completely when AllDeck is uninstalled.",
             "AllDeck — Install Extra Drivers",
@@ -2097,7 +2114,7 @@ fn do_manage_drivers(hwnd: HWND) {
     } else {
         if !ask_yes_no(
             hwnd,
-            "Gamepad (ViGEmBus), External Display, Wireless Mic (VB-CABLE), & Pro Webcam components are installed.\n\n\
+            "Gamepad (ViGEmBus), External Display, Wireless Mic (VB-CABLE), Pro Webcam & USB Plug & Play (ADB) components are installed.\n\n\
              Do you want to remove all extra components completely?",
             "AllDeck — Drivers Installed",
         ) {

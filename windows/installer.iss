@@ -7,7 +7,7 @@
 ; - Uninstall otomatis menghapus driver yang dipasang AllDeck, Task Scheduler Admin, & aturan Firewall
 
 #ifndef MyAppVersion
-  #define MyAppVersion "27.4"
+  #define MyAppVersion "27.5"
 #endif
 
 [Setup]
@@ -39,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
-Name: "drivers"; Description: "Automatically install Gamepad (ViGEmBus), External Display (Virtual Display) && Wireless Mic (VB-CABLE, auto-hidden when idle)"; GroupDescription: "Extra Drivers (requires internet, automatically removed completely on uninstall):"
+Name: "drivers"; Description: "Automatically install Gamepad (ViGEmBus), External Display (Virtual Display), Wireless Mic (VB-CABLE) && USB Plug && Play (ADB)"; GroupDescription: "Extra Drivers (requires internet, automatically removed completely on uninstall):"
 
 [InstallDelete]
 ; Bersihkan executable & pintasan lama dari versi PC Remote agar tidak terjadi duplikat
@@ -68,7 +68,7 @@ Filename: "{app}\AllDeck.exe"; Parameters: "--migrate-autostart"; Flags: runhidd
 ; Daftarkan komponen Pro Webcam Windows 11 (offline, 0 kamera aktif saat idle, otomatis dihapus saat uninstall)
 Filename: "{app}\AllDeck.exe"; Parameters: "--register-vcam"; Flags: runhidden waituntilterminated; StatusMsg: "Registering Pro Webcam component..."
 ; Pasang otomatis driver ViGEmBus, MttVDD, & VB-CABLE jika belum terpasang (skip otomatis jika sudah ada!)
-Filename: "{app}\AllDeck.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Installing Gamepad, External Display & Wireless Mic drivers (may take 20-50 seconds)..."
+Filename: "{app}\AllDeck.exe"; Parameters: "--install-drivers"; Tasks: drivers; Flags: runhidden waituntilterminated; StatusMsg: "Installing Gamepad, External Display, Wireless Mic & USB Plug & Play components (may take 20-50 seconds)..."
 ; Pastikan layar #2 virtual (MttVDD) selalu tersembunyi bersih saat idle setelah install / update
 Filename: "{app}\AllDeck.exe"; Parameters: "--vdd-idle-clean"; Flags: runhidden waituntilterminated; StatusMsg: "Finalizing virtual display state..."
 ; Jalankan AllDeck setelah pemasangan / update selesai (di sesi user normal)

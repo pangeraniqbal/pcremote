@@ -1,7 +1,10 @@
 package com.pcremote
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -23,6 +26,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -36,6 +40,7 @@ import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -50,6 +55,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import kotlin.math.abs
@@ -548,8 +554,12 @@ class ConnectionManager(
     }
 
     @Volatile private var lastNetKickAt = 0L
+    @Volatile private var preferredUsbHost: String? = null
+    @Volatile private var lastUsbSwitchAt = 0L
+    private var usbReceiver: BroadcastReceiver? = null
+    private var usbProbeJob: Job? = null
 
-    // ------------------------------------------------------------------ network monitor (Wi-Fi + USB Ethernet)
+    // ------------------------------------------------------------------ network & USB plug-and-play monitor (Wi-Fi + USB ADB + USB Tethering)
     private fun registerNetWatch() {
         runCatching {
             val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -576,14 +586,67 @@ class ConnectionManager(
                 val ethCb = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         val now = SystemClock.elapsedRealtime()
-                        if (state.value is Conn.Lost && now - lastNetKickAt > 1500L) {
+                        if (state.value is Conn.Lost && now - lastNetKickAt > 1200L) {
                             lastNetKickAt = now
                             scope.launch { reconnectNow() }
+                        } else if (state.value is Conn.Online && linkType.value == "Wi-Fi") {
+                            scheduleUsbAutoSwitch(preferTetherOnly = true, fast = true)
+                        }
+                    }
+
+                    override fun onLost(network: Network) {
+                        if (linkType.value == "USB LAN") {
+                            onUsbDisconnected()
                         }
                     }
                 }
                 cm.registerNetworkCallback(ethReq, ethCb)
                 ethNetCallback = ethCb
+            }
+            if (usbReceiver == null) {
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_POWER_CONNECTED)
+                    addAction(Intent.ACTION_POWER_DISCONNECTED)
+                    addAction("android.hardware.usb.action.USB_STATE")
+                    addAction("android.net.conn.TETHER_STATE_CHANGED")
+                }
+                val rx = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        val action = intent?.action ?: return
+                        when (action) {
+                            Intent.ACTION_POWER_DISCONNECTED -> onUsbDisconnected()
+                            Intent.ACTION_POWER_CONNECTED -> {
+                                // Verifikasi BATTERY_PLUGGED_USB dilakukan setelah jeda 500ms agar sticky intent sempat terbarui
+                                // (charger dinding AC / wireless otomatis dilewati dengan 0 paket probe!).
+                                scheduleUsbAutoSwitch(preferTetherOnly = false, fast = false)
+                            }
+                            "android.hardware.usb.action.USB_STATE" -> {
+                                val usbConn = intent.getBooleanExtra("connected", false)
+                                val rndisOn = intent.getBooleanExtra("rndis", false)
+                                if (!usbConn) {
+                                    onUsbDisconnected()
+                                } else {
+                                    scheduleUsbAutoSwitch(preferTetherOnly = false, fast = rndisOn)
+                                }
+                            }
+                            "android.net.conn.TETHER_STATE_CHANGED" -> {
+                                if (Net.hasUsbTetherInterface()) {
+                                    scheduleUsbAutoSwitch(preferTetherOnly = true, fast = true)
+                                } else if (linkType.value == "USB LAN") {
+                                    onUsbDisconnected()
+                                }
+                            }
+                        }
+                    }
+                }
+                val appCtx = ctx.applicationContext
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.registerReceiver(rx, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    appCtx.registerReceiver(rx, filter)
+                }
+                usbReceiver = rx
             }
         }
     }
@@ -593,10 +656,129 @@ class ConnectionManager(
         netCallback = null
         val ethCb = ethNetCallback
         ethNetCallback = null
+        val rx = usbReceiver
+        usbReceiver = null
         runCatching {
             val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             if (cb != null) cm.unregisterNetworkCallback(cb)
             if (ethCb != null) cm.unregisterNetworkCallback(ethCb)
+        }
+        if (rx != null) {
+            runCatching { ctx.applicationContext.unregisterReceiver(rx) }
+        }
+    }
+
+    /**
+     * Verifikasi cepat (~15-35 ms lewat USB) lewat TLS handshake + pin sidik jari sertifikat bahwa
+     * target (127.0.0.1 ADB atau IP USB Tethering) benar-benar server AllDeck PC yang terpasang,
+     * sehingga tidak pernah salah memutus Wi-Fi saat adb reverse basi atau dicolok ke PC lain.
+     */
+    private suspend fun probeVerifiedEndpoint(host: String, port: Int, expectedFp: String?): Boolean =
+        withTimeoutOrNull(480L) {
+            withContext(Dispatchers.IO) {
+                var rawSock: Socket? = null
+                var sslSock: SSLSocket? = null
+                try {
+                    val trust = PinTrust(expectedFp)
+                    val sc = SSLContext.getInstance("TLS")
+                    sc.init(null, arrayOf<TrustManager>(trust), null)
+                    val sf = Net.networkForHost(ctx, host, preferWifiBind = false)?.socketFactory
+                        ?: SocketFactory.getDefault()
+                    val s = sf.createSocket()
+                    rawSock = s
+                    s.tcpNoDelay = true
+                    s.connect(InetSocketAddress(host, port), 260)
+                    val ssl = sc.socketFactory.createSocket(s, host, port, true) as SSLSocket
+                    sslSock = ssl
+                    ssl.soTimeout = 350
+                    ssl.startHandshake()
+                    !trust.mismatch && (expectedFp.isNullOrBlank() || trust.seen == expectedFp)
+                } catch (_: Throwable) {
+                    false
+                } finally {
+                    runCatching { sslSock?.close() }
+                    runCatching { rawSock?.close() }
+                }
+            }
+        } == true
+
+    /**
+     * Deteksi jalur kabel USB aktif untuk PC yang sudah dipairing:
+     * 1. Prioritaskan USB Tethering / RNDIS jika aktif (mendukung UDP native + TCP penuh).
+     * 2. Jalur Auto-ADB Plug & Play (`127.0.0.1:45820`) yang disiapkan otomatis oleh AllDeck Windows.
+     */
+    private suspend fun detectAvailableUsbHost(saved: Saved): String? {
+        if (Net.hasUsbTetherInterface()) {
+            val hit = Discovery.scanUsbOnly(ctx, saved.serverId, 750L).firstOrNull { it.id == saved.serverId }
+            if (hit != null && probeVerifiedEndpoint(hit.host, hit.port, saved.fp)) {
+                return hit.host
+            }
+        }
+        if (probeVerifiedEndpoint("127.0.0.1", saved.port, saved.fp)) {
+            return "127.0.0.1"
+        }
+        return null
+    }
+
+    /** Jadwalkan pengecekan otomatis saat kabel USB / USB Tethering terhubung untuk pindah mulus dari Wi-Fi -> USB. */
+    private fun scheduleUsbAutoSwitch(preferTetherOnly: Boolean, fast: Boolean) {
+        if (state.value is Conn.Unpaired || webcamActive.value) return
+        if (state.value is Conn.Online && (linkType.value == "USB/ADB" || linkType.value == "USB LAN")) return
+        usbProbeJob?.cancel()
+        usbProbeJob = scope.launch {
+            val delays = if (fast) {
+                longArrayOf(250L, 900L, 1800L, 3200L)
+            } else {
+                longArrayOf(500L, 1200L, 1800L, 2800L, 4200L)
+            }
+            for (d in delays) {
+                delay(d)
+                if (state.value is Conn.Unpaired || webcamActive.value) return@launch
+                if (state.value is Conn.Online && (linkType.value == "USB/ADB" || linkType.value == "USB LAN")) {
+                    return@launch
+                }
+                if (!preferTetherOnly && !Net.isUsbDataPlugged(ctx)) return@launch
+                if (preferTetherOnly && !Net.hasUsbTetherInterface()) return@launch
+
+                val saved = store.saved() ?: return@launch
+                val usbHost = if (preferTetherOnly) {
+                    val hit = Discovery.scanUsbOnly(ctx, saved.serverId, 750L)
+                        .firstOrNull { it.id == saved.serverId }
+                    if (hit != null && probeVerifiedEndpoint(hit.host, hit.port, saved.fp)) hit.host else null
+                } else {
+                    detectAvailableUsbHost(saved)
+                }
+
+                if (usbHost != null) {
+                    if (state.value is Conn.Online && curHost == usbHost) return@launch
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUsbSwitchAt < 900L) return@launch
+                    lastUsbSwitchAt = now
+                    preferredUsbHost = usbHost
+                    usbProbeJob = null
+                    reconnectNow(rediscoverFirst = false)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** Saat kabel USB dicabut / USB Tethering dimatikan: langsung kembali mulus ke IP Wi-Fi tersimpan (< 1 dtk). */
+    private fun onUsbDisconnected() {
+        usbProbeJob?.cancel()
+        usbProbeJob = null
+        val hadUsb = preferredUsbHost != null ||
+            Net.isLoopback(curHost) ||
+            Net.isUsbSubnet(curHost) ||
+            linkType.value == "USB/ADB" ||
+            linkType.value == "USB LAN"
+        preferredUsbHost = null
+        if (!hadUsb || state.value is Conn.Unpaired) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastUsbSwitchAt < 900L) return
+        lastUsbSwitchAt = now
+        if (state.value is Conn.Online || state.value is Conn.Connecting) {
+            reconnectNow(rediscoverFirst = false)
         }
     }
 
@@ -610,6 +792,8 @@ class ConnectionManager(
 
     fun stop() {
         sessionGen.incrementAndGet()
+        usbProbeJob?.cancel()
+        usbProbeJob = null
         pingCheckJob?.cancel()
         pingCheckJob = null
         job?.cancel()
@@ -650,7 +834,12 @@ class ConnectionManager(
     fun onAppResume() {
         val s = state.value
         when (s) {
-            is Conn.Online -> pingNow()
+            is Conn.Online -> {
+                pingNow()
+                if (linkType.value == "Wi-Fi" && Net.isUsbDataPlugged(ctx)) {
+                    scheduleUsbAutoSwitch(preferTetherOnly = false, fast = true)
+                }
+            }
             is Conn.Lost -> {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastResumeReconnectAt > 2000L) {
@@ -685,6 +874,7 @@ class ConnectionManager(
             liveWindows.value = emptyList()
             liveIconCache.clear()
             AudioStreamService.stop(ctx)
+            preferredUsbHost = null
             stop()
             store.clearSaved()
             state.value = Conn.Unpaired(reason)
@@ -734,6 +924,7 @@ class ConnectionManager(
         if (h.isEmpty()) return
         scope.launch {
             val s = store.saved() ?: return@launch
+            preferredUsbHost = null
             store.save(s.copy(host = h))
             reconnectNow(rediscoverFirst = false)
         }
@@ -752,6 +943,7 @@ class ConnectionManager(
             liveWindows.value = emptyList()
             liveIconCache.clear()
             AudioStreamService.stop(ctx)
+            preferredUsbHost = null
             send("unpair")
             delay(200)
             stop()
@@ -778,16 +970,27 @@ class ConnectionManager(
         var fails = 0
         var lostSinceAt = 0L
 
-        if (rediscoverFirst && sessionGen.get() == myGen) {
+        if (preferredUsbHost == null && Net.isUsbDataPlugged(ctx) && sessionGen.get() == myGen) {
+            val usbHit = detectAvailableUsbHost(cur)
+            if (usbHit != null) {
+                preferredUsbHost = usbHit
+            } else {
+                scheduleUsbAutoSwitch(preferTetherOnly = false, fast = false)
+            }
+        }
+
+        if (rediscoverFirst && preferredUsbHost == null && sessionGen.get() == myGen) {
             rediscover(cur, 1200)?.let { cur = it }
         }
 
         while (sessionGen.get() == myGen) {
             currentCoroutineContext().ensureActive()
+            val usbOverride = preferredUsbHost
+            val dialHost = usbOverride ?: cur.host
             val closed = CompletableDeferred<Unit>()
             val hello = JSONObject().put("t", "hello").put("id", id).put("token", cur.token).put("name", Build.MODEL)
             val useWifiBind = if (fails % 2 == 0) lastGoodWifiBind else !lastGoodWifiBind
-            val o = open(cur.host, cur.port, cur.fp, hello, closed, useWifiBind)
+            val o = open(dialHost, cur.port, cur.fp, hello, closed, useWifiBind)
 
             if (sessionGen.get() != myGen) {
                 o.ws.cancel()
@@ -805,7 +1008,7 @@ class ConnectionManager(
                     lostSinceAt = 0L
                     state.value = Conn.Online
                     acquireLock()
-                    curHost = cur.host
+                    curHost = dialHost
                     curPort = cur.port
                     curFp = cur.fp
                     curDeviceId = id
@@ -814,7 +1017,7 @@ class ConnectionManager(
                     curUdpKey = r.udpKey
                     serverVer.value = r.ver
                     applyScreenCodecPreference(restartIfNeeded = false)
-                    linkType.value = Net.detectLinkType(ctx, cur.host)
+                    linkType.value = Net.detectLinkType(ctx, dialHost)
                     synchronized(jitterLock) {
                         jitterCount = 0; jitterIdx = 0; lastJitterPublishAt = 0L
                         wantUpSince = 0L; wantDownSince = 0L; prevPingRttMs = -1L
@@ -822,19 +1025,19 @@ class ConnectionManager(
                     measuredJitterMs.value = 0
                     recomputeStreamMode(force = true)
                     if (r.ver.isBlank()) {
-                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v27.4 on PC")
+                        errors.tryEmit("AllDeck on Windows is outdated — install AllDeck v27.5 on PC")
                     } else if (isBlackScreenLegacyServer(r.ver)) {
-                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v27.4 for crisp H.264")
+                        errors.tryEmit("AllDeck on Windows is still v${r.ver} (safe JPEG mode) — update to v27.5 for crisp H.264")
                     }
-                    val loopbackHost = Net.isLoopback(cur.host)
+                    val loopbackHost = Net.isLoopback(dialHost)
                     if (!loopbackHost) {
-                        startUdp(cur.host, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
+                        startUdp(dialHost, cur.port, r.udpSid, r.udpKey, preferWifiBind = useWifiBind)
                     } else {
                         stopUdp()
                     }
                     if (audioStream.value) {
                         AudioStreamService.sync(ctx)
-                        val hostSnap = cur.host
+                        val hostSnap = dialHost
                         val portSnap = cur.port
                         val fpSnap = cur.fp
                         val tokSnap = cur.token
@@ -852,7 +1055,7 @@ class ConnectionManager(
                     }
                     if (phoneMicActive.value) {
                         AudioStreamService.sync(ctx)
-                        val hostSnap = cur.host
+                        val hostSnap = dialHost
                         val portSnap = cur.port
                         val sidSnap = r.udpSid
                         val keySnap = r.udpKey
@@ -870,7 +1073,7 @@ class ConnectionManager(
                         send("mic.sound_route") { put("toMic", true) }
                     }
                     if (extScreenActive.value || screenStream.value) {
-                        val hostSnap = cur.host
+                        val hostSnap = dialHost
                         val portSnap = cur.port
                         val fpSnap = cur.fp
                         val tokSnap = cur.token
@@ -939,7 +1142,7 @@ class ConnectionManager(
                                                 closed.complete(Unit)
                                                 break
                                             }
-                                            val hSnap = cur.host; val pSnap = cur.port; val fSnap = cur.fp; val tSnap = cur.token
+                                            val hSnap = dialHost; val pSnap = cur.port; val fSnap = cur.fp; val tSnap = cur.token
                                             streamExec.execute {
                                                 if (sessionGen.get() == myGen && audioStream.value) {
                                                     audioPlayer.start(hSnap, pSnap, fSnap, id, tSnap, r.udpSid, r.udpKey, lastGoodWifiBind) { m ->
@@ -960,7 +1163,7 @@ class ConnectionManager(
                                         stuckScreenTicks++
                                         val monSnap = if (extScreenActive.value) 1 else 0
                                         if (stuckScreenTicks == 2 || stuckScreenTicks == 5 || !screenClient.isRunning()) {
-                                            val hSnap = cur.host; val pSnap = cur.port; val fSnap = cur.fp; val tSnap = cur.token
+                                            val hSnap = dialHost; val pSnap = cur.port; val fSnap = cur.fp; val tSnap = cur.token
                                             streamExec.execute {
                                                 if (sessionGen.get() == myGen && (extScreenActive.value || screenStream.value)) {
                                                     screenClient.start(hSnap, pSnap, fSnap, id, tSnap, preferWifiBind = lastGoodWifiBind, mon = monSnap)
@@ -1052,6 +1255,15 @@ class ConnectionManager(
                 is Open.Fail -> {
                     o.ws.cancel()
                     if (sessionGen.get() != myGen) return
+                    // Bila jalur USB sementara gagal / kabel dicabut, langsung jatuh balik instan ke IP Wi-Fi tersimpan!
+                    if (usbOverride != null) {
+                        preferredUsbHost = null
+                        if (curHost == dialHost) curHost = ""
+                        if (linkType.value == "USB/ADB" || linkType.value == "USB LAN") linkType.value = "Wi-Fi"
+                        if (dialHost != cur.host) {
+                            continue
+                        }
+                    }
                     fails++
                     if (lostSinceAt == 0L) lostSinceAt = SystemClock.elapsedRealtime()
                     state.value = if (fails < 3) Conn.Connecting else Conn.Lost
@@ -1064,8 +1276,15 @@ class ConnectionManager(
                     }
                     // Reset total mesin HTTP tiap 5x gagal agar Dispatcher/Pool tidak pernah penuh/macet walau PC mati berjam-jam.
                     if (fails % 5 == 0) resetHttpEngine()
-                    // IP PC mungkin berubah (DHCP) atau jaringan berpindah: langsung scan ulang sejak gagal pertama!
-                    if (fails == 1 || fails % 2 == 1) rediscover(cur)?.let { cur = it }
+                    // IP PC mungkin berubah (DHCP) atau kabel USB baru siap: cek USB dulu bila tercolok, lalu scan jaringan!
+                    if (fails == 1 || fails % 2 == 1) {
+                        val usbNow = if (Net.isUsbDataPlugged(ctx)) detectAvailableUsbHost(cur) else null
+                        if (usbNow != null) {
+                            preferredUsbHost = usbNow
+                            continue
+                        }
+                        rediscover(cur)?.let { cur = it }
+                    }
                     delay(backoff(fails))
                 }
             }
@@ -1074,6 +1293,11 @@ class ConnectionManager(
 
     private suspend fun rediscover(s: Saved, timeoutMs: Long = 1500): Saved? {
         val f = Discovery.scan(ctx, timeoutMs, s.serverId).firstOrNull { it.id == s.serverId } ?: return null
+        // Jangan timpa IP Wi-Fi tersimpan dengan IP USB Tethering sementara agar saat kabel dicabut langsung balik Wi-Fi!
+        if (Net.isUsbSubnet(f.host) && !Net.isLoopback(s.host) && !Net.isUsbSubnet(s.host)) {
+            preferredUsbHost = f.host
+            return null
+        }
         if (f.host == s.host && f.port == s.port) return null
         val n = s.copy(host = f.host, port = f.port)
         store.save(n)
@@ -2286,7 +2510,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(20_000L) { waiter.await() }
         if (res == null) {
             pendingSnaps.remove(reqId)
-            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v27.4 is running on Windows")
+            return SnapResponse(ok = false, action = action, err = "PC timed out — make sure AllDeck v27.5 is running on Windows")
         }
         return res
     }
@@ -2310,7 +2534,7 @@ class ConnectionManager(
         val res = withTimeoutOrNull(8000L) { waiter.await() }
         if (res == null) {
             pendingHandoffSends.remove(reqId)
-            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v27.4)")
+            return HandoffSendResponse(ok = false, err = "PC did not respond (update Windows AllDeck to v27.5)")
         }
         return res
     }
