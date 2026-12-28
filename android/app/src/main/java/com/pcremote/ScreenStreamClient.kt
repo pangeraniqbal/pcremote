@@ -128,6 +128,7 @@ class ScreenStreamClient(
     @Volatile private var lastRxAt = 0L
     @Volatile private var streamMode: StreamMode = StreamMode.BALANCED
     @Volatile private var lastH264RxMs = 0L
+    @Volatile private var lastH264TxMs = -1
     private val rxAckCounter = AtomicInteger(0)
     var onJitterSample: ((Int) -> Unit)? = null
 
@@ -137,10 +138,18 @@ class ScreenStreamClient(
         activeWs?.send("{\"t\":\"stream.mode\",\"mode\":\"${eff.key}\"}")
     }
 
-    private fun targetBufferFrames(): Int = when (streamMode) {
-        StreamMode.REALTIME -> 0
-        StreamMode.BALANCED, StreamMode.AUTO -> 4   // ~67 ms bantalan pacing halus
-        StreamMode.SMOOTH -> 9                      // ~150 ms bantalan pacing ultra-halus
+    private fun targetBufferFrames(): Int = if (targetMon == 1) {
+        when (streamMode) {
+            StreamMode.REALTIME -> 0
+            StreamMode.BALANCED, StreamMode.AUTO -> 1   // ~16.7 ms (1 VSync) agar kursor Monitor #2 responsif & mulus
+            StreamMode.SMOOTH -> 3                      // ~50 ms bantalan halus tanpa delay kursor 150 ms
+        }
+    } else {
+        when (streamMode) {
+            StreamMode.REALTIME -> 0
+            StreamMode.BALANCED, StreamMode.AUTO -> 3   // ~50 ms bantalan pacing halus
+            StreamMode.SMOOTH -> 7                      // ~117 ms bantalan pacing ultra-halus
+        }
     }
 
     private fun maxQueueFrames(): Int = when (streamMode) {
@@ -264,6 +273,7 @@ class ScreenStreamClient(
         h264SessionFailed = false
         h264NeedIdr = true
         lastH264RxMs = 0L
+        lastH264TxMs = -1
         rxAckCounter.set(0)
         decoding = true
 
@@ -340,17 +350,30 @@ class ScreenStreamClient(
                 ((bytes[11].toLong() and 0xFFL) shl 24)
             val flags = bytes[12].toInt() and 0xFF
             val isIdr = (flags and 1) != 0
+            val hasTxTs = (flags and 4) != 0
+            val txMs = if (hasTxTs) {
+                (bytes[14].toInt() and 0xFF) or ((bytes[15].toInt() and 0xFF) shl 8)
+            } else {
+                -1
+            }
             if (w !in 64..4096 || h !in 64..4096) return
 
             if (!isH264.value) isH264.value = true
-            // Ukur jitter kedatangan paket saat layar bergerak kontinu (< 120 ms) untuk mesin Auto-Jitter
+            // Ukur jitter transit jaringan sejati (RFC 3550: |rxGap - txGap|) agar jeda diam kursor tidak dianggap jitter!
             val rxNow = SystemClock.elapsedRealtime()
             val prevRx = lastH264RxMs
+            val prevTx = lastH264TxMs
             lastH264RxMs = rxNow
+            lastH264TxMs = txMs
             if (prevRx > 0L) {
-                val gap = rxNow - prevRx
-                if (gap in 1L..120L) {
-                    onJitterSample?.invoke(abs(gap - 17L).toInt().coerceAtMost(200))
+                val rxGap = rxNow - prevRx
+                if (hasTxTs && prevTx >= 0) {
+                    val txGap = (txMs - prevTx) and 0xFFFF
+                    if (txGap in 1..250 && rxGap in 0L..400L) {
+                        onJitterSample?.invoke(abs(rxGap - txGap).toInt().coerceAtMost(200))
+                    }
+                } else if (rxGap in 1L..45L) {
+                    onJitterSample?.invoke(abs(rxGap - 17L).toInt().coerceAtMost(200))
                 }
             }
             // Kirim ACK segera saat tiba agar Windows mengukur RTT jaringan murni (bukan delay buffer playout!)
@@ -499,12 +522,14 @@ class ScreenStreamClient(
         var fpsCount = 0
         var fpsWindowStart = SystemClock.elapsedRealtime()
         var lastBeatNs = 0L
-        var motionStreak = 0
+        var codecInFlight = 0
+        var emptyDrainAttempts = 0
         var waitFirstSince = 0L
         var waitIdrRetries = 0
 
-        fun drainOutputs(mc: MediaCodec, pktW: Int, pktH: Int, firstTimeoutUs: Long, presentNs: Long = 0L): Boolean {
+        fun drainOutputs(mc: MediaCodec, pktW: Int, pktH: Int, firstTimeoutUs: Long): Int {
             var latestOutIdx = -1
+            var drained = 0
             var timeoutUs = firstTimeoutUs
             while (true) {
                 val outIdx = mc.dequeueOutputBuffer(bufInfo, timeoutUs)
@@ -514,6 +539,7 @@ class ScreenStreamClient(
                         mc.releaseOutputBuffer(latestOutIdx, false)
                     }
                     latestOutIdx = outIdx
+                    drained++
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val of = runCatching { mc.outputFormat }.getOrNull()
                     if (of != null) {
@@ -536,12 +562,7 @@ class ScreenStreamClient(
                 }
             }
             if (latestOutIdx >= 0) {
-                if (presentNs > 0L) {
-                    val nowNs = System.nanoTime()
-                    mc.releaseOutputBuffer(latestOutIdx, presentNs.coerceIn(nowNs, nowNs + 22_000_000L))
-                } else {
-                    mc.releaseOutputBuffer(latestOutIdx, true)
-                }
+                mc.releaseOutputBuffer(latestOutIdx, true)
                 if (!hasVideoFrame.value) hasVideoFrame.value = true
                 fpsCount++
                 val nowMs = SystemClock.elapsedRealtime()
@@ -551,9 +572,8 @@ class ScreenStreamClient(
                     fpsCount = 0
                     fpsWindowStart = nowMs
                 }
-                return true
             }
-            return false
+            return drained
         }
 
         try {
@@ -561,7 +581,8 @@ class ScreenStreamClient(
                 var queuedAfter = 0
                 val pkt = synchronized(h264QueueLock) {
                     if (decoding && h264Queue.isEmpty()) {
-                        h264QueueLock.wait(if (!hasVideoFrame.value && mediaCodec != null) 40 else 2000)
+                        val waitMs = if ((!hasVideoFrame.value || codecInFlight > 0) && mediaCodec != null) 6L else 2000L
+                        h264QueueLock.wait(waitMs)
                     }
                     if (!decoding || h264Queue.isEmpty()) null
                     else {
@@ -572,17 +593,27 @@ class ScreenStreamClient(
                 }
                 if (pkt == null) {
                     if (!decoding || h264SessionFailed || !isH264.value) continue
-                    // Kuras frame pertama yang mungkin baru selesai didekode MediaCodec saat layar statis!
+                    // Kuras frame tersisa di MediaCodec (termasuk frame terakhir saat kursor berhenti!)
                     var askIdr = false
                     var doFb = false
                     synchronized(codecLock) {
                         val mc = mediaCodec
                         val surf = activeSurface
-                        if (mc != null && surf != null && surf.isValid && !hasVideoFrame.value) {
-                            if (runCatching { drainOutputs(mc, codecW, codecH, 0L, 0L) }.getOrDefault(false)) {
+                        if (mc != null && surf != null && surf.isValid && (!hasVideoFrame.value || codecInFlight > 0)) {
+                            val d = runCatching { drainOutputs(mc, codecW, codecH, 0L) }.getOrDefault(0)
+                            if (d > 0) {
+                                codecInFlight = (codecInFlight - d).coerceAtLeast(0)
+                                emptyDrainAttempts = 0
                                 consecErrors = 0
                                 waitFirstSince = 0L
                                 waitIdrRetries = 0
+                            } else if (codecInFlight > 0) {
+                                emptyDrainAttempts++
+                                if (emptyDrainAttempts >= 8) {
+                                    // Decoder menahan frame / paket non-display: kembali tidur 2000ms (0% CPU idle)
+                                    codecInFlight = 0
+                                    emptyDrainAttempts = 0
+                                }
                             }
                         }
                         if (connected.value && surf != null && surf.isValid && !hasVideoFrame.value) {
@@ -608,6 +639,7 @@ class ScreenStreamClient(
                     continue
                 }
                 val moreQueued = queuedAfter > 0
+                emptyDrainAttempts = 0
 
                 if (h264SessionFailed) continue
                 val payloadLen = pkt.data.size - 16
@@ -615,28 +647,28 @@ class ScreenStreamClient(
 
                 if (pkt.isIdr) extractSpsPps(pkt.data, 16, payloadLen)
 
-                // Playout pacing adaptif (bebas lock!) — menstabilkan burst TCP menjadi irama 60.0 FPS presisi tanpa bias waktu decode
+                // Playout pacing responsif tanpa starvation 48.7 FPS:
+                // - Setelah diam (> 120 ms) atau frame tunggal normal: tampil instan 0 ms
+                // - Saat burst TCP datang beruntun: sebar mulus pada irama 60.00 Hz agar tidak saling menimpa di 1 VSync
                 val targetF = targetBufferFrames()
-                if (targetF > 0) {
-                    val nowNs = System.nanoTime()
-                    val sincePrevNs = if (lastBeatNs == 0L) Long.MAX_VALUE else nowNs - lastBeatNs
-                    if (sincePrevNs > 180_000_000L) {
-                        // Frame pertama setelah layar diam (> 180 ms): render instan 0 ms agar klik/ketik langsung tampil!
-                        motionStreak = 0
-                        lastBeatNs = nowNs
-                    } else {
-                        motionStreak = minOf(motionStreak + 1, 60)
-                        if (motionStreak >= 3) {
-                            val paceNs = when {
-                                queuedAfter == 0 -> 20_500_000L             // bangun bantalan perlahan tanpa jeda terlihat
-                                queuedAfter < targetF - 1 -> 18_500_000L    // isi bantalan halus
-                                queuedAfter <= targetF + 2 -> 16_666_667L   // irama 60.0 FPS presisi
-                                queuedAfter <= targetF + 6 -> 14_200_000L   // kejar burst ringan tanpa buang frame
-                                else -> 11_000_000L                         // kuras burst besar mulus
-                            }
+                val nowNs = System.nanoTime()
+                val sincePrevNs = if (lastBeatNs == 0L) Long.MAX_VALUE else nowNs - lastBeatNs
+                if (sincePrevNs > 120_000_000L) {
+                    lastBeatNs = nowNs
+                } else {
+                    if (targetF > 0 || queuedAfter > 0) {
+                        val paceNs = when {
+                            queuedAfter == 0 -> if (sincePrevNs < 14_500_000L) 16_200_000L else 0L
+                            targetF == 0 -> if (queuedAfter <= 2) 15_500_000L else 12_000_000L
+                            queuedAfter < targetF -> 17_000_000L
+                            queuedAfter <= targetF + 1 -> 16_666_667L
+                            queuedAfter <= targetF + 4 -> 14_500_000L
+                            else -> 11_000_000L
+                        }
+                        if (paceNs > 0L) {
                             val dueNs = lastBeatNs + paceNs
                             val waitNs = dueNs - nowNs
-                            if (waitNs in 400_000L..24_000_000L && decoding) {
+                            if (waitNs in 400_000L..18_000_000L && decoding) {
                                 LockSupport.parkNanos(waitNs)
                                 lastBeatNs = dueNs
                             } else {
@@ -645,12 +677,11 @@ class ScreenStreamClient(
                         } else {
                             lastBeatNs = nowNs
                         }
+                    } else {
+                        lastBeatNs = nowNs
                     }
-                    if (!decoding) break
-                } else {
-                    motionStreak = 0
-                    lastBeatNs = 0L
                 }
+                if (!decoding) break
 
                 var needFallback = false
                 var wantIdr = false
@@ -683,14 +714,14 @@ class ScreenStreamClient(
                                 else wantIdr = true
                                 return@synchronized
                             }
+                            codecInFlight = 0
                             codecReconfigured = true
                         }
 
-                        // Timestamp VSync monotonik 60.00 Hz untuk SurfaceFlinger di mode pacing (hilangkan micro-judder LTPO)
-                        val renderNs = if (!codecReconfigured && targetF > 0 && motionStreak >= 3 && lastBeatNs > 0L) lastBeatNs + 6_000_000L else 0L
-
-                        // Kuras output siap secara non-blocking SEBELUM mengisi input baru (bebas stall 10 ms!)
-                        if (drainOutputs(mc, pkt.w, pkt.h, 0L, renderNs)) {
+                        // Kuras output siap secara non-blocking SEBELUM mengisi input baru
+                        val preDrained = drainOutputs(mc, pkt.w, pkt.h, 0L)
+                        if (preDrained > 0) {
+                            codecInFlight = (codecInFlight - preDrained).coerceAtLeast(0)
                             consecErrors = 0
                             decodedOk = true
                         }
@@ -704,21 +735,24 @@ class ScreenStreamClient(
                                 ptsUs += 16_667L
                                 val flags = if (pkt.isIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                                 mc.queueInputBuffer(inIdx, 0, payloadLen, ptsUs, flags)
+                                codecInFlight++
                                 h264NeedIdr = false
                             } else {
                                 mc.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
                             }
                         }
 
-                        // Untuk frame pertama (belum ada gambar tampil) atau tepat setelah ganti orientasi/resolusi,
-                        // tunggu lebih sabar agar frame perdana langsung muncul mulus tanpa jeda pacing lama
+                        // Tunggu singkat (<= 8 ms) bila belum ada frame tampil di VSync ini agar frame baru
+                        // langsung muncul tanpa tertahan 16.67 ms di dalam MediaCodec!
                         if (!decodedOk) {
                             val postTimeoutUs = when {
                                 !hasVideoFrame.value || codecReconfigured -> 35_000L
-                                targetF > 0 || !moreQueued -> 2_000L
+                                !moreQueued -> 8_000L
                                 else -> 0L
                             }
-                            if (drainOutputs(mc, pkt.w, pkt.h, postTimeoutUs, renderNs)) {
+                            val postDrained = drainOutputs(mc, pkt.w, pkt.h, postTimeoutUs)
+                            if (postDrained > 0) {
+                                codecInFlight = (codecInFlight - postDrained).coerceAtLeast(0)
                                 consecErrors = 0
                                 decodedOk = true
                             }
@@ -729,6 +763,7 @@ class ScreenStreamClient(
                         }
                     } catch (_: Throwable) {
                         releaseCodecLocked()
+                        codecInFlight = 0
                         h264NeedIdr = true
                         consecErrors++
                         if (consecErrors >= 3) needFallback = true
@@ -736,7 +771,6 @@ class ScreenStreamClient(
                     }
                 }
                 if (codecReconfigured) {
-                    motionStreak = 0
                     lastBeatNs = System.nanoTime()
                 }
 

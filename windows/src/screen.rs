@@ -32,7 +32,7 @@ use crate::native::{tick_ms, HighResTimer, MmcssGuard, RectI};
 use crate::screen_h264::H264ScreenEngine;
 use crate::simd;
 
-pub type FrameBuf = Arc<Vec<u8>>;
+pub type FrameBuf = tokio_tungstenite::tungstenite::Bytes;
 
 #[link(name = "user32")]
 extern "system" {
@@ -1033,14 +1033,17 @@ impl ScreenStreamer {
             self.set_mode(engine.mode_label());
             self.idr_requested.store(true, Ordering::Release);
             let mut next_due = Instant::now();
+            let mut has_emitted_frame = false;
             let mut last_idr_tick = 0i64;
             let mut last_motion_tick = 0i64;
             let mut startup_kick_at = 0i64;
             let mut static_refine_pending = false;
+            let mut motion_burst_frames = 0u32;
             let mut idr_flush_left = 0i32;
             let mut do_fallback_jpeg = false;
 
             while !stop.load(Ordering::Acquire) && self.any_h264_sinks() {
+                let iter_start = Instant::now();
                 if self.rebuild_requested.swap(false, Ordering::AcqRel) {
                     for s in self.sinks.iter() {
                         if s.value().use_h264() {
@@ -1084,9 +1087,13 @@ impl ScreenStreamer {
                 if do_startup_kick {
                     startup_kick_at = 0;
                 }
+                // Only emit a static-refine IDR after real sustained motion settles for 850ms
+                // (prevents 240ms giant IDR spikes on every brief mouse pause!)
                 let do_static_refine = static_refine_pending
+                    && motion_burst_frames >= 10
                     && last_motion_tick > 0
-                    && (now_tick - last_motion_tick >= 240);
+                    && (now_tick - last_motion_tick >= 850)
+                    && (now_tick - last_idr_tick >= 2500);
                 if do_static_refine {
                     static_refine_pending = false;
                 }
@@ -1097,11 +1104,56 @@ impl ScreenStreamer {
                     || do_startup_kick;
                 let is_idle_screen =
                     last_motion_tick > 0 && (now_tick - last_motion_tick >= 1000) && !want_idr;
+                let throttle_rtt = if lvl == 2 {
+                    180
+                } else if lvl == 0 {
+                    110
+                } else {
+                    140
+                };
+                let frame_period = if rtt > throttle_rtt {
+                    Duration::from_micros(33_333)
+                } else {
+                    Duration::from_micros(16_667)
+                };
+
+                // Precision 60.00 Hz deadline + instant External Display cursor-crossing wakeup:
+                // - Idle External Display (mon > 0): 8ms wait (0-8ms cursor crossing detection vs old 42ms!)
+                // - Active with cursor on monitor: wait up to next 16.67ms beat so cursor motion locks 60.00 FPS
+                // - earliest_emit prevents 125-1000Hz hardware cursor polls from flooding > 60 FPS
+                let (wait_ms, earliest_emit) = if want_idr {
+                    (2u32, None)
+                } else if is_idle_screen {
+                    (if self.monitor_index > 0 { 8u32 } else { 16u32 }, None)
+                } else {
+                    let now_ts = Instant::now();
+                    // Anchor earliest_emit to phase-locked next_due (NOT post-encode wall time!)
+                    // so encode latency never stretches 16.67ms into 17.5ms (keeps exact 60.00 FPS!)
+                    let min_at = if has_emitted_frame && next_due > now_ts {
+                        next_due.checked_sub(Duration::from_micros(2_200))
+                    } else {
+                        None
+                    };
+                    let w = if engine.cursor_is_inside_monitor() {
+                        if next_due > now_ts {
+                            ((next_due - now_ts).as_millis() as u32).clamp(1, 15)
+                        } else {
+                            12
+                        }
+                    } else if self.monitor_index > 0 {
+                        12
+                    } else {
+                        18
+                    };
+                    (w, min_at)
+                };
+
                 let mut got_idr_this_call = false;
 
                 let (got_frame, fatal_err, need_rebuild) = engine.capture_and_encode(
                     want_idr,
-                    if is_idle_screen { 32 } else { 18 },
+                    wait_ms,
+                    earliest_emit,
                     |f| {
                         if f.is_idr {
                             last_idr_tick = tick_ms();
@@ -1111,15 +1163,28 @@ impl ScreenStreamer {
                         for s in self.sinks.iter() {
                             if s.value().use_h264() {
                                 s.value()
-                                    .publish_h264(f.seq, Arc::clone(&f.packet), f.is_idr);
+                                    .publish_h264(f.seq, f.packet.clone(), f.is_idr);
                             }
                         }
                     },
                 );
 
-                if got_frame && !do_static_refine && !do_startup_kick {
-                    last_motion_tick = tick_ms();
-                    static_refine_pending = !got_idr_this_call;
+                if got_frame {
+                    let now_ts = Instant::now();
+                    has_emitted_frame = true;
+                    if next_due + frame_period < now_ts || next_due > now_ts + frame_period * 2 {
+                        next_due = now_ts + frame_period;
+                    } else {
+                        next_due += frame_period;
+                    }
+                    if !do_static_refine && !do_startup_kick {
+                        last_motion_tick = tick_ms();
+                        motion_burst_frames = motion_burst_frames.saturating_add(1);
+                        static_refine_pending = !got_idr_this_call;
+                    }
+                    if got_idr_this_call {
+                        motion_burst_frames = 0;
+                    }
                 }
                 if want_idr && !got_idr_this_call && idr_flush_left > 0 {
                     idr_flush_left -= 1;
@@ -1161,35 +1226,19 @@ impl ScreenStreamer {
                     rebuild_count = 0;
                 }
 
-                let throttle_rtt = if lvl == 2 {
-                    180
-                } else if lvl == 0 {
-                    110
-                } else {
-                    140
-                };
-                if rtt > throttle_rtt && got_frame && !self.idr_requested.load(Ordering::Acquire) {
-                    let period = Duration::from_micros(33_333);
-                    let now_ts = Instant::now();
-                    next_due += period;
-                    if next_due + period < now_ts {
-                        next_due = now_ts;
+                if !got_frame && !self.idr_requested.load(Ordering::Acquire) {
+                    // Only sleep if capture returned quickly (<2ms); when AcquireNextFrame already
+                    // slept 8-18ms in the kernel, do NOT stack another idle sleep on top!
+                    if iter_start.elapsed() < Duration::from_millis(2) {
+                        let sleep_100ns = if is_idle_screen && self.monitor_index == 0 {
+                            80_000
+                        } else if engine.is_using_dxgi() {
+                            15_000
+                        } else {
+                            25_000
+                        };
+                        wait_100ns(&timer, sleep_100ns);
                     }
-                    if next_due > now_ts {
-                        let rem = next_due - now_ts;
-                        if rem > Duration::from_micros(1500) {
-                            wait_100ns(&timer, (rem.as_nanos() / 100) as i64);
-                        }
-                    }
-                } else if !got_frame && !self.idr_requested.load(Ordering::Acquire) {
-                    let sleep_100ns = if is_idle_screen {
-                        100_000
-                    } else if engine.is_using_dxgi() {
-                        15_000
-                    } else {
-                        25_000
-                    };
-                    wait_100ns(&timer, sleep_100ns);
                 }
             }
             drop(engine);
@@ -1290,10 +1339,10 @@ impl ScreenStreamer {
                             pkt.extend_from_slice(&(job.h as u16).to_le_bytes());
                             pkt.extend_from_slice(&seq.to_le_bytes());
                             pkt.extend_from_slice(&jpg_buf);
-                            let fb = Arc::new(pkt);
+                            let fb = FrameBuf::from(pkt);
                             for s in me_enc.sinks.iter() {
                                 if !s.value().use_h264() {
-                                    s.value().publish_jpeg(seq, Arc::clone(&fb));
+                                    s.value().publish_jpeg(seq, fb.clone());
                                 }
                             }
                         }

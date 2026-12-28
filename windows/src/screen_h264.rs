@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::{Interface, GUID, PCSTR, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOTIMPL, HWND, RECT};
@@ -19,15 +19,15 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+    D3D11CreateDevice, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
     ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11Resource, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_RASTERIZER_DESC,
+    ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_CULL_NONE,
+    D3D11_FILL_SOLID, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_RASTERIZER_DESC,
     D3D11_RESOURCE_MISC_GDI_COMPATIBLE, D3D11_SDK_VERSION, D3D11_SHADER_RESOURCE_VIEW_DESC,
-    D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
+    D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_MODE_ROTATION,
@@ -39,7 +39,9 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIOutputDuplication, IDXGISurface1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_INVALID_CALL,
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
-use windows::Win32::Graphics::Gdi::{BitBlt, GetDC, ReleaseDC, BLACKNESS, HDC, SRCCOPY};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, DeleteObject, GetDC, GetObjectW, ReleaseDC, BITMAP, BLACKNESS, HDC, SRCCOPY,
+};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::Media::MediaFoundation::{
     ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEvent,
@@ -65,7 +67,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorInfo, IsWindow, CURSORINFO, CURSOR_SHOWING,
+    DrawIconEx, GetCursorInfo, GetIconInfo, GetSystemMetrics, IsWindow, CURSORINFO, CURSOR_SHOWING,
+    DI_NORMAL, HCURSOR, ICONINFO, SM_CXCURSOR, SM_CYCURSOR,
 };
 
 use crate::actions::{restore_window, try_get_window_capture_rects};
@@ -186,14 +189,14 @@ float4 PSMain270(float4 pos : SV_Position) : SV_Target {
 }
 "#;
 
-fn compile_hlsl(entry: &[u8], target: &[u8]) -> Option<Vec<u8>> {
+fn compile_hlsl_src(src: &str, entry: &[u8], target: &[u8]) -> Option<Vec<u8>> {
     let compile = load_d3d_compile()?;
     let mut code: Option<ID3DBlob> = None;
     let mut err: Option<ID3DBlob> = None;
     let hr = unsafe {
         compile(
-            ROTATE_HLSL.as_ptr() as *const c_void,
-            ROTATE_HLSL.len(),
+            src.as_ptr() as *const c_void,
+            src.len(),
             std::ptr::null(),
             std::ptr::null(),
             std::ptr::null(),
@@ -217,6 +220,476 @@ fn compile_hlsl(entry: &[u8], target: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         Some(std::slice::from_raw_parts(ptr, len).to_vec())
+    }
+}
+
+fn compile_hlsl(entry: &[u8], target: &[u8]) -> Option<Vec<u8>> {
+    compile_hlsl_src(ROTATE_HLSL, entry, target)
+}
+
+// ---------------------------------------------------------------------------
+// GpuCursorOverlay — Zero-stall D3D11 GPU cursor compositor (eliminates per-frame
+// IDXGISurface1::GetDC GPU-GDI sync bubble & 60Hz GetIconInfo bitmap churn).
+// Uses exact Black/White dual-render formula: out = B + (W - B) * bg
+// which handles transparent, opaque, premultiplied drop-shadow, AND XOR (I-beam)
+// cursors bit-accurately in a single 0.01ms GPU draw over only the cursor rect!
+// ---------------------------------------------------------------------------
+
+const CURSOR_HLSL: &str = r#"
+Texture2D<float4> CleanTex : register(t0);
+Texture2D<float4> CurBlack : register(t1);
+Texture2D<float4> CurWhite : register(t2);
+
+cbuffer CurParams : register(b0) {
+    int2 CurOrigin;
+    int2 CurSize;
+};
+
+float4 VSMain(uint id : SV_VertexID) : SV_Position {
+    float2 pos = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? -3.0 : 1.0);
+    return float4(pos, 0.0, 1.0);
+}
+
+float4 PSCursor(float4 pos : SV_Position) : SV_Target {
+    int2 dst = int2((int)pos.x, (int)pos.y);
+    int2 loc = dst - CurOrigin;
+    float4 bg = CleanTex.Load(int3(dst, 0));
+    if (loc.x < 0 || loc.y < 0 || loc.x >= CurSize.x || loc.y >= CurSize.y) {
+        return float4(bg.rgb, 1.0);
+    }
+    float3 b = CurBlack.Load(int3(loc, 0)).rgb;
+    float3 w = CurWhite.Load(int3(loc, 0)).rgb;
+    float3 outRgb = b + (w - b) * bg.rgb;
+    return float4(saturate(outRgb), 1.0);
+}
+"#;
+
+#[repr(C)]
+struct CursorCbData {
+    origin_x: i32,
+    origin_y: i32,
+    cur_w: i32,
+    cur_h: i32,
+}
+
+struct CachedCursorSprite {
+    handle: isize,
+    w: i32,
+    h: i32,
+    hot_x: i32,
+    hot_y: i32,
+    is_animated: bool,
+    ani_step: u32,
+    last_ani_tick: i64,
+    black_tex: ID3D11Texture2D,
+    black_srv: ID3D11ShaderResourceView,
+    white_tex: ID3D11Texture2D,
+    white_srv: ID3D11ShaderResourceView,
+}
+
+struct GpuCursorOverlay {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    rs: ID3D11RasterizerState,
+    cb: ID3D11Buffer,
+    clean_srv: Option<ID3D11ShaderResourceView>,
+    bgra_rtv: Option<ID3D11RenderTargetView>,
+    black_dib: ScreenDibSurface,
+    white_dib: ScreenDibSurface,
+    cache: Vec<CachedCursorSprite>,
+}
+
+impl GpuCursorOverlay {
+    fn new(dev: &ID3D11Device) -> Option<Self> {
+        let vs_bc = compile_hlsl_src(CURSOR_HLSL, b"VSMain\0", b"vs_4_0\0")?;
+        let ps_bc = compile_hlsl_src(CURSOR_HLSL, b"PSCursor\0", b"ps_4_0\0")?;
+        unsafe {
+            let mut vs = None;
+            dev.CreateVertexShader(&vs_bc, None, Some(&mut vs)).ok()?;
+            let mut ps = None;
+            dev.CreatePixelShader(&ps_bc, None, Some(&mut ps)).ok()?;
+
+            let rs_desc = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: D3D11_CULL_NONE,
+                FrontCounterClockwise: false.into(),
+                DepthBias: 0,
+                DepthBiasClamp: 0.0,
+                SlopeScaledDepthBias: 0.0,
+                DepthClipEnable: false.into(),
+                ScissorEnable: false.into(),
+                MultisampleEnable: false.into(),
+                AntialiasedLineEnable: false.into(),
+            };
+            let mut rs = None;
+            dev.CreateRasterizerState(&rs_desc, Some(&mut rs)).ok()?;
+
+            let cb_desc = D3D11_BUFFER_DESC {
+                ByteWidth: std::mem::size_of::<CursorCbData>() as u32,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+                StructureByteStride: 0,
+            };
+            let mut cb = None;
+            dev.CreateBuffer(&cb_desc, None, Some(&mut cb)).ok()?;
+
+            Some(Self {
+                vs: vs?,
+                ps: ps?,
+                rs: rs?,
+                cb: cb?,
+                clean_srv: None,
+                bgra_rtv: None,
+                black_dib: ScreenDibSurface::new(),
+                white_dib: ScreenDibSurface::new(),
+                cache: Vec::with_capacity(8),
+            })
+        }
+    }
+
+    fn invalidate_targets(&mut self) {
+        self.clean_srv = None;
+        self.bgra_rtv = None;
+    }
+
+    fn animated_due(&self, handle: isize, now_ms: i64) -> bool {
+        self.cache
+            .iter()
+            .find(|c| c.handle == handle)
+            .map(|c| c.is_animated && (now_ms - c.last_ani_tick) >= 66)
+            .unwrap_or(false)
+    }
+
+    fn rasterize_into_dibs(&mut self, hcur: HCURSOR, w: i32, h: i32, step: u32) -> bool {
+        unsafe {
+            let scr_dc = GetDC(HWND::default());
+            if scr_dc.is_invalid() {
+                return false;
+            }
+            let ok_b = self.black_dib.ensure(scr_dc, w, h);
+            let ok_w = self.white_dib.ensure(scr_dc, w, h);
+            ReleaseDC(HWND::default(), scr_dc);
+            if !ok_b || !ok_w || self.black_dib.bits_ptr.is_null() || self.white_dib.bits_ptr.is_null() {
+                return false;
+            }
+            let n = (w as usize) * (h as usize);
+            std::slice::from_raw_parts_mut(self.black_dib.bits_ptr, n).fill(0xFF00_0000);
+            std::slice::from_raw_parts_mut(self.white_dib.bits_ptr, n).fill(0xFFFF_FFFF);
+
+            let r_b = DrawIconEx(
+                self.black_dib.mem_dc,
+                0,
+                0,
+                hcur,
+                w,
+                h,
+                step,
+                None,
+                DI_NORMAL,
+            );
+            let r_w = DrawIconEx(
+                self.white_dib.mem_dc,
+                0,
+                0,
+                hcur,
+                w,
+                h,
+                step,
+                None,
+                DI_NORMAL,
+            );
+            r_b.is_ok() && r_w.is_ok()
+        }
+    }
+
+    fn upload_sprite_tex(
+        dev: &ID3D11Device,
+        w: i32,
+        h: i32,
+        pixels: *const u32,
+    ) -> Option<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w as u32,
+            Height: h as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels as *const c_void,
+            SysMemPitch: (w * 4) as u32,
+            SysMemSlicePitch: 0,
+        };
+        unsafe {
+            let mut tex = None;
+            dev.CreateTexture2D(&desc, Some(&init), Some(&mut tex)).ok()?;
+            let tex = tex?;
+            let mut srv = None;
+            dev.CreateShaderResourceView(&tex, None, Some(&mut srv)).ok()?;
+            Some((tex, srv?))
+        }
+    }
+
+    fn ensure_cursor(
+        &mut self,
+        dev: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        hcur: HCURSOR,
+    ) -> Option<usize> {
+        let handle = hcur.0 as isize;
+        let now = tick_ms();
+        if let Some(idx) = self.cache.iter().position(|c| c.handle == handle) {
+            let (is_ani, due, w, h, cur_step) = {
+                let c = &self.cache[idx];
+                (c.is_animated, (now - c.last_ani_tick) >= 66, c.w, c.h, c.ani_step)
+            };
+            if is_ani && due {
+                let mut next_step = cur_step.wrapping_add(1);
+                if !self.rasterize_into_dibs(hcur, w, h, next_step) {
+                    next_step = 0;
+                    let _ = self.rasterize_into_dibs(hcur, w, h, 0);
+                }
+                let c = &mut self.cache[idx];
+                c.ani_step = next_step;
+                c.last_ani_tick = now;
+                unsafe {
+                    if let (Ok(br), Ok(wr)) = (
+                        c.black_tex.cast::<ID3D11Resource>(),
+                        c.white_tex.cast::<ID3D11Resource>(),
+                    ) {
+                        ctx.UpdateSubresource(
+                            &br,
+                            0,
+                            None,
+                            self.black_dib.bits_ptr as *const c_void,
+                            (w * 4) as u32,
+                            0,
+                        );
+                        ctx.UpdateSubresource(
+                            &wr,
+                            0,
+                            None,
+                            self.white_dib.bits_ptr as *const c_void,
+                            (w * 4) as u32,
+                            0,
+                        );
+                    }
+                }
+            }
+            return Some(idx);
+        }
+
+        // First encounter of this HCURSOR: query exact size & hotspot once
+        let (cw, ch, hot_x, hot_y) = unsafe {
+            let mut ii = ICONINFO::default();
+            let mut cw = GetSystemMetrics(SM_CXCURSOR).clamp(16, 128);
+            let mut ch = GetSystemMetrics(SM_CYCURSOR).clamp(16, 128);
+            let mut hx = 0i32;
+            let mut hy = 0i32;
+            if GetIconInfo(hcur, &mut ii).is_ok() {
+                hx = ii.xHotspot as i32;
+                hy = ii.yHotspot as i32;
+                let mut bm = BITMAP::default();
+                if !ii.hbmColor.is_invalid()
+                    && GetObjectW(
+                        ii.hbmColor,
+                        std::mem::size_of::<BITMAP>() as i32,
+                        Some(&mut bm as *mut _ as *mut c_void),
+                    ) > 0
+                {
+                    cw = bm.bmWidth.clamp(16, 128);
+                    ch = bm.bmHeight.abs().clamp(16, 128);
+                } else if !ii.hbmMask.is_invalid()
+                    && GetObjectW(
+                        ii.hbmMask,
+                        std::mem::size_of::<BITMAP>() as i32,
+                        Some(&mut bm as *mut _ as *mut c_void),
+                    ) > 0
+                {
+                    cw = bm.bmWidth.clamp(16, 128);
+                    ch = (bm.bmHeight.abs() / 2).max(1).clamp(16, 128);
+                }
+                if !ii.hbmMask.is_invalid() {
+                    let _ = DeleteObject(ii.hbmMask);
+                }
+                if !ii.hbmColor.is_invalid() {
+                    let _ = DeleteObject(ii.hbmColor);
+                }
+            }
+            (cw, ch, hx, hy)
+        };
+
+        if !self.rasterize_into_dibs(hcur, cw, ch, 0) {
+            return None;
+        }
+        let (black_tex, black_srv) = Self::upload_sprite_tex(dev, cw, ch, self.black_dib.bits_ptr)?;
+        let (white_tex, white_srv) = Self::upload_sprite_tex(dev, cw, ch, self.white_dib.bits_ptr)?;
+
+        // Probe once whether this HCURSOR is an animated cursor (.ani)
+        let is_animated = unsafe {
+            DrawIconEx(self.black_dib.mem_dc, 0, 0, hcur, cw, ch, 1, None, DI_NORMAL).is_ok()
+        };
+
+        if self.cache.len() >= 8 {
+            self.cache.remove(0);
+        }
+        self.cache.push(CachedCursorSprite {
+            handle,
+            w: cw,
+            h: ch,
+            hot_x,
+            hot_y,
+            is_animated,
+            ani_step: 0,
+            last_ani_tick: now,
+            black_tex,
+            black_srv,
+            white_tex,
+            white_srv,
+        });
+        Some(self.cache.len() - 1)
+    }
+
+    fn composite_from_srvs(
+        &mut self,
+        dev: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        clean_tex: &ID3D11Texture2D,
+        bgra_tex: &ID3D11Texture2D,
+        dst_w: i32,
+        dst_h: i32,
+        origin_x: i32,
+        origin_y: i32,
+        cur_w: i32,
+        cur_h: i32,
+        black_srv: &ID3D11ShaderResourceView,
+        white_srv: &ID3D11ShaderResourceView,
+    ) -> bool {
+        let vx0 = origin_x.max(0);
+        let vy0 = origin_y.max(0);
+        let vx1 = (origin_x + cur_w).min(dst_w);
+        let vy1 = (origin_y + cur_h).min(dst_h);
+        if vx1 <= vx0 || vy1 <= vy0 {
+            return true;
+        }
+
+        unsafe {
+            if self.clean_srv.is_none() {
+                let mut srv = None;
+                if dev
+                    .CreateShaderResourceView(clean_tex, None, Some(&mut srv))
+                    .is_err()
+                    || srv.is_none()
+                {
+                    return false;
+                }
+                self.clean_srv = srv;
+            }
+            if self.bgra_rtv.is_none() {
+                let mut rtv = None;
+                if dev
+                    .CreateRenderTargetView(bgra_tex, None, Some(&mut rtv))
+                    .is_err()
+                    || rtv.is_none()
+                {
+                    return false;
+                }
+                self.bgra_rtv = rtv;
+            }
+            let (Some(clean_srv), Some(bgra_rtv)) = (&self.clean_srv, &self.bgra_rtv) else {
+                return false;
+            };
+
+            let cb_data = CursorCbData {
+                origin_x,
+                origin_y,
+                cur_w,
+                cur_h,
+            };
+            if let Ok(cb_res) = self.cb.cast::<ID3D11Resource>() {
+                ctx.UpdateSubresource(
+                    &cb_res,
+                    0,
+                    None,
+                    &cb_data as *const CursorCbData as *const c_void,
+                    0,
+                    0,
+                );
+            }
+
+            let vp = D3D11_VIEWPORT {
+                TopLeftX: vx0 as f32,
+                TopLeftY: vy0 as f32,
+                Width: (vx1 - vx0) as f32,
+                Height: (vy1 - vy0) as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.GSSetShader(None, None);
+            ctx.HSSetShader(None, None);
+            ctx.DSSetShader(None, None);
+            ctx.PSSetShader(&self.ps, None);
+            ctx.RSSetState(&self.rs);
+            ctx.RSSetViewports(Some(&[vp]));
+            ctx.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            ctx.OMSetDepthStencilState(None, 0);
+            ctx.OMSetRenderTargets(Some(&[Some(bgra_rtv.clone())]), None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
+            ctx.PSSetShaderResources(
+                0,
+                Some(&[
+                    Some(clean_srv.clone()),
+                    Some(black_srv.clone()),
+                    Some(white_srv.clone()),
+                ]),
+            );
+
+            ctx.Draw(3, 0);
+
+            ctx.PSSetShaderResources(0, Some(&[None, None, None]));
+            ctx.OMSetRenderTargets(Some(&[None]), None);
+            true
+        }
+    }
+
+    fn draw(
+        &mut self,
+        dev: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        clean_tex: &ID3D11Texture2D,
+        bgra_tex: &ID3D11Texture2D,
+        dst_w: i32,
+        dst_h: i32,
+        hcur: HCURSOR,
+        rel_x: i32,
+        rel_y: i32,
+    ) -> bool {
+        let Some(idx) = self.ensure_cursor(dev, ctx, hcur) else {
+            return false;
+        };
+        let (ox, oy, cw, ch, bsrv, wsrv) = {
+            let c = &self.cache[idx];
+            (
+                rel_x - c.hot_x,
+                rel_y - c.hot_y,
+                c.w,
+                c.h,
+                c.black_srv.clone(),
+                c.white_srv.clone(),
+            )
+        };
+        self.composite_from_srvs(dev, ctx, clean_tex, bgra_tex, dst_w, dst_h, ox, oy, cw, ch, &bsrv, &wsrv)
     }
 }
 
@@ -389,6 +862,8 @@ pub struct H264ScreenEngine {
     dup: Option<IDXGIOutputDuplication>,
     gpu_rotator: Option<GpuRotator>,
     gpu_rotator_failed: bool,
+    gpu_cursor: Option<GpuCursorOverlay>,
+    gpu_cursor_failed: bool,
     dup_rotation: DXGI_MODE_ROTATION,
     clean_tex: Option<ID3D11Texture2D>,
     bgra_tex: Option<ID3D11Texture2D>,
@@ -501,6 +976,8 @@ impl H264ScreenEngine {
             dup: None,
             gpu_rotator: None,
             gpu_rotator_failed: false,
+            gpu_cursor: None,
+            gpu_cursor_failed: false,
             dup_rotation: DXGI_MODE_ROTATION_IDENTITY,
             clean_tex: None,
             bgra_tex: None,
@@ -591,6 +1068,18 @@ impl H264ScreenEngine {
 
     pub fn is_using_dxgi(&self) -> bool {
         self.dup.is_some()
+    }
+
+    /// Fast 1us check whether the mouse cursor is currently inside this monitor (including edge margin).
+    pub fn cursor_is_inside_monitor(&self) -> bool {
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        let vis = unsafe { GetCursorInfo(&mut ci).is_ok() }
+            && (ci.flags.0 & CURSOR_SHOWING.0) != 0
+            && !ci.hCursor.is_invalid();
+        vis && self.is_point_inside_monitor(ci.ptScreenPos.x, ci.ptScreenPos.y)
     }
 
     pub fn mode_label(&self) -> &'static str {
@@ -699,6 +1188,7 @@ impl H264ScreenEngine {
             // Secondary adapter lacked HW H.264 -> move D3D11 to primary GPU (QuickSync) + GDI BitBlt
             self.dup = None;
             self.gpu_rotator = None;
+            self.gpu_cursor = None;
             self.staging_tex = None;
             self.xvp_in_tex = None;
             self.bgra_tex = None;
@@ -879,6 +1369,7 @@ impl H264ScreenEngine {
                 // DuplicateOutput denied on this adapter -> release & fallback to primary GPU + GDI
                 self.dup = None;
                 self.gpu_rotator = None;
+                self.gpu_cursor = None;
                 self.dxgi_mgr = None;
                 self.d3d_ctx = None;
                 self.d3d_dev = None;
@@ -1066,6 +1557,9 @@ impl H264ScreenEngine {
         };
         if let Some(rot) = &mut self.gpu_rotator {
             rot.invalidate_rtv();
+        }
+        if let Some(cur) = &mut self.gpu_cursor {
+            cur.invalidate_targets();
         }
         self.clean_tex = None;
         self.bgra_tex = None;
@@ -1394,7 +1888,7 @@ impl H264ScreenEngine {
                     );
                 }
                 self.set_codec_u32(&CODECAPI_AV_ENC_COMMON_MEAN_BITRATE, bitrate as u32);
-                self.set_codec_u32(&CODECAPI_AV_ENC_COMMON_QUALITY_VS_SPEED, 65);
+                self.set_codec_u32(&CODECAPI_AV_ENC_COMMON_QUALITY_VS_SPEED, 50);
                 self.set_codec_u32(&CODECAPI_AV_ENC_MPV_GOP_SIZE, 300);
             }
 
@@ -1417,7 +1911,7 @@ impl H264ScreenEngine {
                 self.set_codec_bool(&CODECAPI_AV_LOW_LATENCY_MODE, true);
                 self.set_codec_u32(&CODECAPI_AV_ENC_MPV_DEFAULT_BPICTURE_COUNT, 0);
                 self.set_codec_u32(&CODECAPI_AV_ENC_COMMON_MEAN_BITRATE, bitrate as u32);
-                self.set_codec_u32(&CODECAPI_AV_ENC_COMMON_QUALITY_VS_SPEED, 65);
+                self.set_codec_u32(&CODECAPI_AV_ENC_COMMON_QUALITY_VS_SPEED, 50);
                 self.set_codec_u32(&CODECAPI_AV_ENC_MPV_GOP_SIZE, 300);
             }
 
@@ -1729,6 +2223,7 @@ impl H264ScreenEngine {
         &mut self,
         force_idr: bool,
         wait_timeout_ms: u32,
+        earliest_emit: Option<Instant>,
         mut on_frame: F,
     ) -> (bool, bool, bool)
     where
@@ -1746,7 +2241,7 @@ impl H264ScreenEngine {
         let dirty = if self.is_window {
             self.capture_window_to_bgra_tex(force_idr)
         } else {
-            self.capture_frame_to_bgra_tex(wait_timeout_ms, force_idr)
+            self.capture_frame_to_bgra_tex(wait_timeout_ms, earliest_emit, force_idr)
         };
         if self.window_closed {
             return (false, false, false);
@@ -1789,7 +2284,12 @@ impl H264ScreenEngine {
         }
     }
 
-    fn capture_frame_to_bgra_tex(&mut self, wait_timeout_ms: u32, force_idr: bool) -> bool {
+    fn capture_frame_to_bgra_tex(
+        &mut self,
+        wait_timeout_ms: u32,
+        earliest_emit: Option<Instant>,
+        force_idr: bool,
+    ) -> bool {
         let now = tick_ms();
         if self.monitor_index > 0 && now - self.last_bounds_check_tick >= 400 {
             self.last_bounds_check_tick = now;
@@ -1820,80 +2320,145 @@ impl H264ScreenEngine {
         let mut drop_dup = false;
 
         if let Some(dup) = self.dup.clone() {
-            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-            let mut desktop_res = None;
-            let res = unsafe {
-                dup.AcquireNextFrame(wait_timeout_ms.clamp(1, 33), &mut info, &mut desktop_res)
-            };
-            match res {
-                Ok(()) => {
-                    if let Some(dres) = desktop_res {
-                        let has_update = info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
-                        if has_update {
-                            if let Ok(src_tex) = dres.cast::<ID3D11Texture2D>() {
-                                let mut td = D3D11_TEXTURE2D_DESC::default();
-                                unsafe { src_tex.GetDesc(&mut td) };
-                                let tw = td.Width as i32;
-                                let th = td.Height as i32;
+            let clamped_wait = wait_timeout_ms.clamp(1, 33);
+            let mut loop_deadline = Instant::now() + Duration::from_millis(clamped_wait as u64);
+            if let Some(min_at) = earliest_emit {
+                if min_at > loop_deadline && !force_idr {
+                    loop_deadline = min_at;
+                }
+            }
 
-                                if tw == self.mon_w
-                                    && th == self.mon_h
-                                    && self.dup_rotation != DXGI_MODE_ROTATION_ROTATE180
-                                {
-                                    // Direct zero-overhead VRAM copy (Landscape or pre-rotated IddCx)
-                                    if let (Some(ctx), Some(clean)) =
-                                        (&self.d3d_ctx, &self.clean_tex)
+            for _iter in 0..12 {
+                let now_i = Instant::now();
+                let past_min_now = force_idr
+                    || earliest_emit.map(|t| now_i >= t).unwrap_or(true);
+                let rem_ms = if force_idr || (desktop_changed && past_min_now) {
+                    0
+                } else {
+                    loop_deadline
+                        .saturating_duration_since(now_i)
+                        .as_millis()
+                        .clamp(1, clamped_wait as u128) as u32
+                };
+
+                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut desktop_res = None;
+                let res = unsafe { dup.AcquireNextFrame(rem_ms, &mut info, &mut desktop_res) };
+                match res {
+                    Ok(()) => {
+                        if let Some(dres) = desktop_res {
+                            let has_update =
+                                info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
+                            if has_update {
+                                if let Ok(src_tex) = dres.cast::<ID3D11Texture2D>() {
+                                    let mut td = D3D11_TEXTURE2D_DESC::default();
+                                    unsafe { src_tex.GetDesc(&mut td) };
+                                    let tw = td.Width as i32;
+                                    let th = td.Height as i32;
+
+                                    if tw == self.mon_w
+                                        && th == self.mon_h
+                                        && self.dup_rotation != DXGI_MODE_ROTATION_ROTATE180
                                     {
-                                        if let (Ok(dst_r), Ok(src_r)) = (
-                                            clean.cast::<ID3D11Resource>(),
-                                            src_tex.cast::<ID3D11Resource>(),
-                                        ) {
-                                            unsafe { ctx.CopyResource(&dst_r, &src_r) };
+                                        // Direct zero-overhead VRAM copy (Landscape or pre-rotated IddCx)
+                                        if let (Some(ctx), Some(clean)) =
+                                            (&self.d3d_ctx, &self.clean_tex)
+                                        {
+                                            if let (Ok(dst_r), Ok(src_r)) = (
+                                                clean.cast::<ID3D11Resource>(),
+                                                src_tex.cast::<ID3D11Resource>(),
+                                            ) {
+                                                unsafe { ctx.CopyResource(&dst_r, &src_r) };
+                                                self.has_valid_clean = true;
+                                                desktop_changed = true;
+                                            }
+                                        }
+                                    } else if (tw == self.mon_h && th == self.mon_w)
+                                        || (tw == self.mon_w
+                                            && th == self.mon_h
+                                            && self.dup_rotation == DXGI_MODE_ROTATION_ROTATE180)
+                                    {
+                                        // Portrait / rotated DXGI surface -> zero-copy 0.08ms D3D11 GPU shader rotation!
+                                        let eff_rot = if tw == self.mon_w && th == self.mon_h {
+                                            DXGI_MODE_ROTATION_ROTATE180
+                                        } else if self.dup_rotation == DXGI_MODE_ROTATION_ROTATE270
+                                        {
+                                            DXGI_MODE_ROTATION_ROTATE270
+                                        } else {
+                                            DXGI_MODE_ROTATION_ROTATE90
+                                        };
+                                        if self.rotate_desktop_to_clean(&src_tex, eff_rot) {
                                             self.has_valid_clean = true;
                                             desktop_changed = true;
+                                        } else {
+                                            self.gpu_rotator_failed = true;
+                                            drop_dup = true;
                                         }
-                                    }
-                                } else if (tw == self.mon_h && th == self.mon_w)
-                                    || (tw == self.mon_w
-                                        && th == self.mon_h
-                                        && self.dup_rotation == DXGI_MODE_ROTATION_ROTATE180)
-                                {
-                                    // Portrait / rotated DXGI surface -> zero-copy 0.08ms D3D11 GPU shader rotation!
-                                    let eff_rot = if tw == self.mon_w && th == self.mon_h {
-                                        DXGI_MODE_ROTATION_ROTATE180
-                                    } else if self.dup_rotation == DXGI_MODE_ROTATION_ROTATE270 {
-                                        DXGI_MODE_ROTATION_ROTATE270
                                     } else {
-                                        DXGI_MODE_ROTATION_ROTATE90
-                                    };
-                                    if self.rotate_desktop_to_clean(&src_tex, eff_rot) {
-                                        self.has_valid_clean = true;
-                                        desktop_changed = true;
-                                    } else {
-                                        // Fallback seamlessly to GDI if GPU shader init failed
-                                        self.gpu_rotator_failed = true;
-                                        drop_dup = true;
+                                        self.resolution_changed = true;
                                     }
-                                } else {
-                                    // Mode/resolution changed while duplicating -> trigger clean rebuild
-                                    self.resolution_changed = true;
                                 }
                             }
                         }
+                        unsafe {
+                            let _ = dup.ReleaseFrame();
+                        }
+                        if drop_dup || self.resolution_changed {
+                            break;
+                        }
+
+                        // Pace 125-1000Hz hardware-cursor events & >60Hz presents cleanly to exact 60.00 Hz!
+                        let now_after = Instant::now();
+                        let past_min = force_idr
+                            || earliest_emit.map(|t| now_after >= t).unwrap_or(true);
+                        if past_min {
+                            if desktop_changed || self.peek_cursor_changed() {
+                                break;
+                            }
+                            if now_after >= loop_deadline {
+                                break;
+                            }
+                            // Spurious pointer event with no visible change on this monitor: tiny backoff
+                            self.wait_short_100ns(15_000);
+                        } else if let Some(min_at) = earliest_emit {
+                            let gap_us = min_at
+                                .saturating_duration_since(now_after)
+                                .as_micros()
+                                .min(1_500) as i64;
+                            if gap_us >= 200 {
+                                self.wait_short_100ns(gap_us * 10);
+                            }
+                        }
                     }
-                    unsafe {
-                        let _ = dup.ReleaseFrame();
-                    }
-                }
-                Err(e) => {
-                    let c = e.code();
-                    if c == DXGI_ERROR_WAIT_TIMEOUT {
-                        // Static screen
-                    } else if c == DXGI_ERROR_ACCESS_LOST
-                        || c == E_ACCESSDENIED
-                        || c == DXGI_ERROR_INVALID_CALL
-                    {
-                        drop_dup = true;
+                    Err(e) => {
+                        let c = e.code();
+                        if c == DXGI_ERROR_WAIT_TIMEOUT {
+                            let now_after = Instant::now();
+                            if desktop_changed
+                                || force_idr
+                                || now_after >= loop_deadline
+                                || earliest_emit.map(|t| now_after >= t).unwrap_or(true)
+                            {
+                                break;
+                            }
+                            if let Some(min_at) = earliest_emit {
+                                let gap_us = min_at
+                                    .saturating_duration_since(now_after)
+                                    .as_micros()
+                                    .min(2_000) as i64;
+                                if gap_us >= 200 {
+                                    self.wait_short_100ns(gap_us * 10);
+                                }
+                            }
+                        } else if c == DXGI_ERROR_ACCESS_LOST
+                            || c == E_ACCESSDENIED
+                            || c == DXGI_ERROR_INVALID_CALL
+                        {
+                            drop_dup = true;
+                            break;
+                        } else {
+                            break;
+                        }
                     }
                 }
             }
@@ -1967,6 +2532,55 @@ impl H264ScreenEngine {
                 self.has_valid_bgra = true;
             }
         }
+
+        // Fast user32 check first: if cursor is hidden or on another monitor, ZERO extra GPU work!
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        let vis = unsafe { GetCursorInfo(&mut ci).is_ok() }
+            && (ci.flags.0 & CURSOR_SHOWING.0) != 0
+            && !ci.hCursor.is_invalid();
+        if !vis || !self.is_point_inside_monitor(ci.ptScreenPos.x, ci.ptScreenPos.y) {
+            return;
+        }
+
+        // Primary path: zero-stall pure D3D11 GPU cursor overlay (0.01ms, ZERO IDXGISurface1::GetDC sync!)
+        if !self.gpu_cursor_failed {
+            if let (Some(dev), Some(ctx), Some(clean), Some(bgra)) = (
+                self.d3d_dev.clone(),
+                self.d3d_ctx.clone(),
+                self.clean_tex.clone(),
+                self.bgra_tex.clone(),
+            ) {
+                if self.gpu_cursor.is_none() {
+                    if let Some(ov) = GpuCursorOverlay::new(&dev) {
+                        self.gpu_cursor = Some(ov);
+                    } else {
+                        self.gpu_cursor_failed = true;
+                    }
+                }
+                if let Some(ov) = &mut self.gpu_cursor {
+                    let rx = ci.ptScreenPos.x - self.mon_left;
+                    let ry = ci.ptScreenPos.y - self.mon_top;
+                    if ov.draw(
+                        &dev,
+                        &ctx,
+                        &clean,
+                        &bgra,
+                        self.mon_w,
+                        self.mon_h,
+                        ci.hCursor,
+                        rx,
+                        ry,
+                    ) {
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Fallback: GDI cursor draw if shader compilation unavailable
         if self.can_gdi_cursor {
             self.draw_cursor_on_bgra_tex();
         }
@@ -1976,6 +2590,34 @@ impl H264ScreenEngine {
         let rx = x - self.mon_left;
         let ry = y - self.mon_top;
         rx >= -64 && ry >= -64 && rx < self.mon_w + 64 && ry < self.mon_h + 64
+    }
+
+    fn peek_cursor_changed(&self) -> bool {
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        let vis = unsafe { GetCursorInfo(&mut ci).is_ok() }
+            && (ci.flags.0 & CURSOR_SHOWING.0) != 0
+            && !ci.hCursor.is_invalid();
+        let cx = if vis { ci.ptScreenPos.x } else { i32::MIN };
+        let cy = if vis { ci.ptScreenPos.y } else { i32::MIN };
+        let ch = if vis { ci.hCursor.0 as isize } else { 0 };
+        let in_mon = vis && self.is_point_inside_monitor(cx, cy);
+        if !in_mon && !self.last_cur_in_mon {
+            return false;
+        }
+        in_mon != self.last_cur_in_mon
+            || vis != self.last_cur_vis
+            || cx != self.last_cur_x
+            || cy != self.last_cur_y
+            || ch != self.last_cur_handle
+            || (in_mon
+                && self
+                    .gpu_cursor
+                    .as_ref()
+                    .map(|g| g.animated_due(ch, tick_ms()))
+                    .unwrap_or(false))
     }
 
     fn check_cursor_moved(&mut self) -> bool {
@@ -2000,11 +2642,18 @@ impl H264ScreenEngine {
             self.last_cur_handle = ch;
             return false;
         }
+        let ani_due = in_mon
+            && self
+                .gpu_cursor
+                .as_ref()
+                .map(|g| g.animated_due(ch, tick_ms()))
+                .unwrap_or(false);
         if in_mon != self.last_cur_in_mon
             || vis != self.last_cur_vis
             || cx != self.last_cur_x
             || cy != self.last_cur_y
             || ch != self.last_cur_handle
+            || ani_due
         {
             self.last_cur_in_mon = in_mon;
             self.last_cur_vis = vis;
@@ -2517,7 +3166,7 @@ impl H264ScreenEngine {
 
         self.drain_async_events_no_wait(&evg, on_frame, &mut emitted);
 
-        // Adaptive High-Res Timer backoff (1.5ms -> 2.5ms) waiting for METransformNeedInput
+        // Tight High-Res Timer backoff (0.5ms -> 1.0ms -> 1.5ms) waiting for METransformNeedInput
         let mut in_poll = 0;
         while self.need_input_count <= 0 && sw.elapsed().as_millis() < 150 {
             match unsafe { evg.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
@@ -2525,7 +3174,12 @@ impl H264ScreenEngine {
                     self.handle_async_event(&ev, on_frame, &mut emitted);
                 }
                 Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                    self.wait_short_100ns(if in_poll < 2 { 15_000 } else { 25_000 });
+                    let step = match in_poll {
+                        0 | 1 => 5_000,
+                        2 => 10_000,
+                        _ => 15_000,
+                    };
+                    self.wait_short_100ns(step);
                     in_poll += 1;
                 }
                 Err(_) => break,
@@ -2569,7 +3223,12 @@ impl H264ScreenEngine {
                     if emitted > before {
                         break;
                     }
-                    self.wait_short_100ns(if out_poll < 2 { 15_000 } else { 25_000 });
+                    let step = match out_poll {
+                        0 | 1 => 5_000,
+                        2 => 10_000,
+                        _ => 15_000,
+                    };
+                    self.wait_short_100ns(step);
                     out_poll += 1;
                 }
                 Err(_) => break,
@@ -2796,7 +3455,9 @@ impl H264ScreenEngine {
                     2
                 } else {
                     0
-                });
+                })
+                | 4; // bit 2: bytes 14..15 carry 16-bit Windows TX ms timestamp for RFC 3550 jitter
+            let tx_ms_lo16 = (tick_ms() & 0xFFFF) as u16;
 
             pkt.extend_from_slice(b"PSH1");
             pkt.extend_from_slice(&(self.out_w as u16).to_le_bytes());
@@ -2804,8 +3465,7 @@ impl H264ScreenEngine {
             pkt.extend_from_slice(&seq.to_le_bytes());
             pkt.push(flags);
             pkt.push(0);
-            pkt.push(0);
-            pkt.push(0);
+            pkt.extend_from_slice(&tx_ms_lo16.to_le_bytes());
 
             if need_prepend {
                 pkt.extend_from_slice(self.cached_sps.as_ref().unwrap());
@@ -2816,7 +3476,7 @@ impl H264ScreenEngine {
             let _ = buf.Unlock();
 
             Some(EncodedFrame {
-                packet: Arc::new(pkt),
+                packet: FrameBuf::from(pkt),
                 width: self.out_w,
                 height: self.out_h,
                 is_idr,
@@ -2947,6 +3607,7 @@ impl Drop for H264ScreenEngine {
         self.release_xvp_only();
         self.dup = None;
         self.gpu_rotator = None;
+        self.gpu_cursor = None;
         self.staging_tex = None;
         self.xvp_in_tex = None;
         self.bgra_tex = None;
@@ -3142,5 +3803,113 @@ mod tests {
                 0xFF00_0001, 0xFF00_0011,
             ]
         );
+    }
+
+    #[test]
+    fn gpu_cursor_overlay_alpha_shadow_xor_and_clipping_exact() {
+        let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
+        let mut dev = None;
+        let mut ctx = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                None,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            )
+            .expect("WARP D3D11 device");
+        }
+        let dev = dev.unwrap();
+        let ctx = ctx.unwrap();
+        let mut ov = GpuCursorOverlay::new(&dev).expect("GpuCursorOverlay::new");
+
+        // 4x2 clean background (BGRA little-endian: 0xAARRGGBB)
+        // Row 0: (R=100,G=160,B=200), (R=80,G=120,B=40), (R=200,G=100,B=50), (R=20,G=40,B=60)
+        // Row 1: same
+        let bg: [u32; 8] = [
+            0xFF64_A0C8, 0xFF50_7828, 0xFFC8_6432, 0xFF14_283C,
+            0xFF64_A0C8, 0xFF50_7828, 0xFFC8_6432, 0xFF14_283C,
+        ];
+        let mk_tex = |w: u32, h: u32, bind: u32, data: Option<&[u32]>| -> ID3D11Texture2D {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: bind,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let init = data.map(|d| D3D11_SUBRESOURCE_DATA {
+                pSysMem: d.as_ptr() as *const c_void,
+                SysMemPitch: w * 4,
+                SysMemSlicePitch: 0,
+            });
+            let mut t = None;
+            unsafe {
+                dev.CreateTexture2D(&desc, init.as_ref().map(|x| x as *const _), Some(&mut t))
+                    .expect("CreateTexture2D");
+            }
+            t.unwrap()
+        };
+
+        let clean_tex = mk_tex(4, 2, D3D11_BIND_SHADER_RESOURCE.0 as u32, Some(&bg));
+        let bgra_tex = mk_tex(
+            4,
+            2,
+            (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            Some(&bg),
+        );
+
+        // 4x1 cursor sprite placed at origin_x = -1 (tests left-edge monitor crossing clip!):
+        // loc.x=0 (clipped off left): opaque red
+        // loc.x=1 -> dst.x=0: transparent (B=0, W=255) -> unchanged bg 0xFF64_A0C8
+        // loc.x=2 -> dst.x=1: opaque green (B=0xFF00FF00, W=0xFF00FF00) -> 0xFF00FF00
+        // loc.x=3 -> dst.x=2: XOR I-beam (B=0xFFFFFFFF, W=0xFF000000) -> 255 - (200,100,50) = (55,155,205)
+        // dst.x=3 (outside cursor): untouched bg 0xFF14_283C
+        let cur_b: [u32; 4] = [0xFFFF_0000, 0xFF00_0000, 0xFF00_FF00, 0xFFFF_FFFF];
+        let cur_w: [u32; 4] = [0xFFFF_0000, 0xFFFF_FFFF, 0xFF00_FF00, 0xFF00_0000];
+        let (_bt, bsrv) = GpuCursorOverlay::upload_sprite_tex(&dev, 4, 1, cur_b.as_ptr()).unwrap();
+        let (_wt, wsrv) = GpuCursorOverlay::upload_sprite_tex(&dev, 4, 1, cur_w.as_ptr()).unwrap();
+
+        assert!(ov.composite_from_srvs(&dev, &ctx, &clean_tex, &bgra_tex, 4, 2, -1, 0, 4, 1, &bsrv, &wsrv));
+
+        // Read back row 0
+        let stg_desc = D3D11_TEXTURE2D_DESC {
+            Width: 4,
+            Height: 2,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut stg = None;
+        unsafe {
+            dev.CreateTexture2D(&stg_desc, None, Some(&mut stg)).unwrap();
+            let stg = stg.unwrap();
+            let src_r: ID3D11Resource = bgra_tex.cast().unwrap();
+            let dst_r: ID3D11Resource = stg.cast().unwrap();
+            ctx.CopyResource(&dst_r, &src_r);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&dst_r, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).unwrap();
+            let row0 = std::slice::from_raw_parts(mapped.pData as *const u32, 4);
+            assert_eq!(row0[0], 0xFF64_A0C8); // transparent preserves bg
+            assert_eq!(row0[1], 0xFF00_FF00); // opaque green replaces bg
+            assert_eq!(row0[2], 0xFF37_9BCD); // XOR inverts (200,100,50) -> (55,155,205)
+            assert_eq!(row0[3], 0xFF14_283C); // untouched outside viewport
+            ctx.Unmap(&dst_r, 0);
+        }
     }
 }

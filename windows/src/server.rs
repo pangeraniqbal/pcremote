@@ -47,11 +47,11 @@ use crate::handoff::{self, FileReceiver, HandoffContext};
 use crate::input;
 use crate::media::{MediaController, MediaSnap};
 use crate::native::{schedule_memory_trim, set_busy_check, tick_ms};
-use crate::screen::{ScreenSink, ScreenStreamer, ScreenTarget};
+use crate::screen::{FrameBuf, ScreenSink, ScreenStreamer, ScreenTarget};
 use crate::webcam::{self, WebcamState};
 
 pub const PORT: u16 = 45820;
-pub const APP_VERSION: &str = "27.3";
+pub const APP_VERSION: &str = "27.4";
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -138,7 +138,7 @@ impl AudioSink {
 enum WsOut {
     Text(String),
     Binary(Vec<u8>),
-    BinaryArc(Arc<Vec<u8>>),
+    BinaryArc(FrameBuf),
     Close,
 }
 
@@ -1078,7 +1078,7 @@ impl RemoteServer {
                 let ws_msg = match msg.payload {
                     WsOut::Text(s) => Message::Text(s.into()),
                     WsOut::Binary(b) => Message::Binary(b.into()),
-                    WsOut::BinaryArc(arc) => Message::Binary((*arc).clone().into()),
+                    WsOut::BinaryArc(b) => Message::Binary(b),
                     WsOut::Close => {
                         let _ = tokio::time::timeout(
                             Duration::from_millis(500),
